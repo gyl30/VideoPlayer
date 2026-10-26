@@ -1,0 +1,11 @@
+.git
+.github
+.cache
+.agents
+.codex
+build
+build-*
+dist
+manual-test-media
+*.user
+*.swp

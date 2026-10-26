@@ -14,6 +14,7 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
+option(VIDEOPLAYER_STATIC_MEDIA "Link the configured FFmpeg and SDL2 static libraries" OFF)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
     message(FATAL_ERROR "AddressSanitizer (ASan) and ThreadSanitizer (TSan) cannot be enabled at the same time.")
@@ -105,6 +106,16 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL Svg)
 find_package(SDL2 REQUIRED)
 find_package(PkgConfig REQUIRED)
 
+if(VIDEOPLAYER_STATIC_MEDIA)
+    if(CMAKE_VERSION VERSION_LESS 3.22)
+        message(FATAL_ERROR "Static FFmpeg linking requires CMake 3.22 or newer")
+    endif()
+    if(NOT TARGET SDL2::SDL2-static)
+        message(FATAL_ERROR "SDL2 static target SDL2::SDL2-static is unavailable")
+    endif()
+    set(PKG_CONFIG_ARGN --static)
+endif()
+
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavformat 
     libavcodec 
@@ -112,6 +123,24 @@ pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavfilter
     libswscale
 )
+
+if(VIDEOPLAYER_STATIC_MEDIA)
+    get_target_property(ffmpeg_link_libraries PkgConfig::FFMPEG INTERFACE_LINK_LIBRARIES)
+    foreach(component IN ITEMS avfilter avformat avcodec swresample swscale avutil)
+        set(static_archive_found FALSE)
+        foreach(library_dir IN LISTS FFMPEG_LIBRARY_DIRS)
+            set(static_archive "${library_dir}/lib${component}.a")
+            list(FIND ffmpeg_link_libraries "${static_archive}" static_archive_index)
+            if(NOT static_archive_index EQUAL -1 AND EXISTS "${static_archive}")
+                set(static_archive_found TRUE)
+                break()
+            endif()
+        endforeach()
+        if(NOT static_archive_found)
+            message(FATAL_ERROR "Static media requires ${component} from FFMPEG_LIBRARY_DIRS as a static archive")
+        endif()
+    endforeach()
+endif()
 
 add_executable(VideoPlayer
     log.cpp
@@ -153,18 +182,22 @@ target_include_directories(VideoPlayer SYSTEM PRIVATE
     third/spdlog/include
 )
 
-target_link_directories(VideoPlayer PRIVATE
-    ${FFMPEG_LIBRARY_DIRS}
-)
+if(NOT VIDEOPLAYER_STATIC_MEDIA)
+    target_link_directories(VideoPlayer PRIVATE ${FFMPEG_LIBRARY_DIRS})
+endif()
 
 target_link_libraries(VideoPlayer PRIVATE
     Qt6::Widgets
     Qt6::OpenGLWidgets
     Qt6::OpenGL
     Qt6::Svg
-    SDL2::SDL2
     PkgConfig::FFMPEG
 )
+if(VIDEOPLAYER_STATIC_MEDIA)
+    target_link_libraries(VideoPlayer PRIVATE SDL2::SDL2-static)
+else()
+    target_link_libraries(VideoPlayer PRIVATE SDL2::SDL2)
+endif()
 
 if(WIN32)
     set_target_properties(VideoPlayer PROPERTIES WIN32_EXECUTABLE TRUE)
@@ -235,6 +268,9 @@ if(UNIX AND NOT APPLE)
         endif()
         string(REGEX MATCH "^[^: \n]+" svg_plugin_package "${svg_plugin_owner}")
         set(CPACK_DEBIAN_PACKAGE_DEPENDS "qt6-qpa-plugins, ${svg_plugin_package}, fonts-noto-cjk")
+        if(VIDEOPLAYER_STATIC_MEDIA)
+            string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", libasound2 (>= 1.2.0), libpulse0")
+        endif()
 
         file(READ "/etc/os-release" package_os_release)
         string(REGEX MATCH "(^|\n)ID=\"?([a-z0-9_-]+)" unused "${package_os_release}")
