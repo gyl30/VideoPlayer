@@ -20,6 +20,7 @@
 #include <QResizeEvent>
 #include <Qt>
 #include <QString>
+#include <QUrl>
 #include <cstdint>
 #include <thread>
 #include <memory>
@@ -45,6 +46,9 @@ class main_window : public QMainWindow
    public:
     explicit main_window(QWidget *parent = nullptr);
     ~main_window() override;
+
+    // 激活窗口，把文件或目录加入当前播放列表并播放第一个。
+    void open_media(const QList<QUrl> &urls);
 
    protected:
     void closeEvent(QCloseEvent *event) override;
@@ -76,6 +80,7 @@ class main_window : public QMainWindow
     void on_create_playlist();
 
    private:
+    void play_opened_media(const QList<QUrl> &urls);
     void stop_play();
     bool start_play(const std::string &filepath);
     void open_files_into_playlist(const QString &playlist_id);
@@ -95,9 +100,12 @@ class main_window : public QMainWindow
     bool is_cursor_in_playlist_panel() const;
     bool is_playlist_region_object(const QObject *watched) const;
     void play_playlist_item(const QString &playlist_id, int row, bool allow_resume_prompt = true);
+    bool start_playlist_item(const QString &playlist_id, int row, bool allow_resume_prompt);
+    void show_open_error(const QString &message);
     void play_playlist_row(int row, bool allow_resume_prompt = true);
     void update_playlist_buttons();
     void update_playlist_header_buttons();
+    bool continue_sequential_playback();
     void finish_playback();
     void install_playback_shortcuts(QWidget *target);
     void play_selected_playlist_item();
@@ -211,6 +219,7 @@ class main_window : public QMainWindow
     QString media_title_full_text_;
     int media_title_scroll_offset_ = 0;
     int last_saved_progress_second_ = -1;
+    bool keep_saved_progress_ = false;
     int current_playback_row_ = -1;
     uint64_t playback_generation_ = 0;
     double playback_rate_ = 1.0;

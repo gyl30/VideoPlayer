@@ -3,6 +3,34 @@
 #include <thread>
 #include <chrono>
 
+namespace
+{
+// 裁掉目标之前的采样，使音频恰好从目标处开始。
+void trim_audio_start(media_frame &frame, int64_t target, int skipped_samples)
+{
+    AVFrame *raw = frame.raw();
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+    const int channels = raw->ch_layout.nb_channels;
+#else
+    const int channels = raw->channels;
+#endif
+    const auto format = static_cast<AVSampleFormat>(raw->format);
+    const bool planar = av_sample_fmt_is_planar(format) != 0;
+    const int planes = planar ? channels : 1;
+    const ptrdiff_t offset = static_cast<ptrdiff_t>(skipped_samples) * av_get_bytes_per_sample(format) * (planar ? 1 : channels);
+    for (int plane = 0; plane < planes; ++plane)
+    {
+        if (raw->extended_data != raw->data && plane < AV_NUM_DATA_POINTERS)
+        {
+            raw->data[plane] += offset;
+        }
+        raw->extended_data[plane] += offset;
+    }
+    raw->nb_samples -= skipped_samples;
+    frame.set_timestamp(target);
+}
+}  // namespace
+
 decoder::~decoder()
 {
     LOG_INFO("decoder destroying name {}", name_);
@@ -100,6 +128,7 @@ bool decoder::open_codec_context(bool try_hardware)
 
             hw_pix_fmt_ = config->pix_fmt;
             hw_device_type_ = config->device_type;
+            context->pkt_timebase = time_base_;
             context->opaque = this;
             context->get_format = get_hw_format;
             context->hw_device_ctx = av_buffer_ref(device_ctx);
@@ -140,6 +169,8 @@ bool decoder::open_codec_context(bool try_hardware)
         return false;
     }
 
+    codec_ctx_->pkt_timebase = time_base_;
+    codec_ctx_->thread_count = 0;
     if (avcodec_open2(codec_ctx_, codec, nullptr) < 0)
     {
         LOG_ERROR("decoder avcodec open2 failed name {}", name_);
@@ -166,11 +197,13 @@ bool decoder::open(const AVCodecParameters *par,
                    safe_queue<std::shared_ptr<media_packet>> *packet_queue,
                    safe_queue<std::shared_ptr<media_frame>> *frame_queue,
                    const std::string &name,
-                   bool try_hardware_decode)
+                   bool try_hardware_decode,
+                   AVRational time_base)
 {
     packet_queue_ = packet_queue;
     frame_queue_ = frame_queue;
     name_ = name;
+    time_base_ = time_base;
     video_decoder_ = (par != nullptr && par->codec_type == AVMEDIA_TYPE_VIDEO);
 
     if (par == nullptr)
@@ -197,6 +230,70 @@ bool decoder::open(const AVCodecParameters *par,
     return true;
 }
 
+int64_t decoder::discard_target(std::optional<double> seconds) const
+{
+    if (!seconds.has_value() || time_base_.num <= 0)
+    {
+        return AV_NOPTS_VALUE;
+    }
+    return av_rescale_q(static_cast<int64_t>(*seconds * AV_TIME_BASE), AV_TIME_BASE_Q, time_base_);
+}
+
+bool decoder::precedes_target(media_frame &frame, int64_t target) const
+{
+    const int64_t timestamp = frame.timestamp();
+    if (timestamp == AV_NOPTS_VALUE || timestamp >= target)
+    {
+        return false;
+    }
+    const int sample_rate = frame.raw()->sample_rate;
+    if (video_decoder_ || sample_rate <= 0)
+    {
+        return true;
+    }
+
+    const int64_t skipped_samples = av_rescale_q(target - timestamp, time_base_, AVRational{1, sample_rate});
+    if (skipped_samples >= frame.raw()->nb_samples)
+    {
+        return true;
+    }
+    trim_audio_start(frame, target, static_cast<int>(skipped_samples));
+    return false;
+}
+
+std::shared_ptr<media_frame> decoder::to_software_frame(const std::shared_ptr<media_frame> &frame) const
+{
+    if (frame->raw()->hw_frames_ctx == nullptr)
+    {
+        return frame;
+    }
+
+    auto software_frame = std::make_shared<media_frame>();
+    if (av_hwframe_transfer_data(software_frame->raw(), frame->raw(), 0) < 0 ||
+        av_frame_copy_props(software_frame->raw(), frame->raw()) < 0)
+    {
+        return nullptr;
+    }
+    return software_frame;
+}
+
+void decoder::wait_for_video(int serial) const
+{
+    if (video_ == nullptr)
+    {
+        return;
+    }
+    while (!aborted_.load() && packet_queue_->serial() == serial && video_->reached_serial_.load() != serial)
+    {
+        // 音频包积压到上限会堵住解复用，此时视频若仍缺包就到不了目标，只能先放行音频。
+        if (packet_queue_->size() >= k_max_audio_backlog && video_->packet_queue_->empty())
+        {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
 void decoder::run()
 {
     if (codec_ctx_ == nullptr || packet_queue_ == nullptr)
@@ -209,6 +306,22 @@ void decoder::run()
 
     std::shared_ptr<media_packet> pkt;
     int current_serial = 0;
+    int64_t discard_until = AV_NOPTS_VALUE;
+    // 目标之前的最后一帧视频：它在目标时刻仍在显示，片尾之后也只有它可用。
+    std::shared_ptr<media_frame> held_frame;
+
+    const auto push_held_frame = [&]()
+    {
+        auto frame = held_frame != nullptr ? to_software_frame(held_frame) : nullptr;
+        held_frame.reset();
+        if (frame == nullptr || frame_queue_ == nullptr)
+        {
+            return;
+        }
+        frame->set_timestamp(discard_until);
+        frame->set_serial(current_serial);
+        frame_queue_->push(frame);
+    };
 
     while (!aborted_.load())
     {
@@ -232,6 +345,12 @@ void decoder::run()
         {
             LOG_INFO("decoder received flush packet flushing buffers name {}", name_);
             avcodec_flush_buffers(codec_ctx_);
+            held_frame.reset();
+            discard_until = discard_target(pkt->seek_target());
+            if (discard_until == AV_NOPTS_VALUE)
+            {
+                reached_serial_.store(current_serial);
+            }
             if (frame_queue_ != nullptr)
             {
                 frame_queue_->clear();
@@ -285,14 +404,29 @@ void decoder::run()
                 }
 
                 LOG_ERROR("decoder avcodec receive frame failed code {} name {}", ret, name_);
+                if (raw_pkt == nullptr)
+                {
+                    // 多线程解码时后面仍有排队的帧，坏帧不能让排空提前结束。
+                    ret = 0;
+                    continue;
+                }
                 break;
+            }
+
+            if (discard_until != AV_NOPTS_VALUE && precedes_target(*frame, discard_until))
+            {
+                frame_emitted_for_packet = true;
+                if (video_decoder_)
+                {
+                    held_frame = frame;
+                }
+                continue;
             }
 
             if (using_hw_decode_ && frame->raw()->format == hw_pix_fmt_)
             {
-                auto software_frame = std::make_shared<media_frame>();
-                if (av_hwframe_transfer_data(software_frame->raw(), frame->raw(), 0) < 0 ||
-                    av_frame_copy_props(software_frame->raw(), frame->raw()) < 0)
+                auto software_frame = to_software_frame(frame);
+                if (software_frame == nullptr)
                 {
                     if (raw_pkt != nullptr && !frame_emitted_for_packet && reopen_software_decoder())
                     {
@@ -316,6 +450,18 @@ void decoder::run()
                 frame = software_frame;
             }
 
+            if (discard_until != AV_NOPTS_VALUE)
+            {
+                reached_serial_.store(current_serial);
+                wait_for_video(current_serial);
+                if (frame->timestamp() == discard_until)
+                {
+                    held_frame.reset();
+                }
+                push_held_frame();
+                discard_until = AV_NOPTS_VALUE;
+            }
+
             frame->set_serial(current_serial);
             frame_emitted_for_packet = true;
 
@@ -335,6 +481,12 @@ void decoder::run()
         if (raw_pkt == nullptr)
         {
             LOG_INFO("decoder finished draining, waiting for next command name {}", name_);
+            if (discard_until != AV_NOPTS_VALUE)
+            {
+                reached_serial_.store(current_serial);
+                push_held_frame();
+                discard_until = AV_NOPTS_VALUE;
+            }
             if (frame_queue_ != nullptr)
             {
                 auto eof_frame = media_frame::create_eof();

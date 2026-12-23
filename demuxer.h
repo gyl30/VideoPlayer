@@ -1,6 +1,7 @@
 #ifndef DEMUXER_H
 #define DEMUXER_H
 
+#include <deque>
 #include <string>
 #include <vector>
 #include <atomic>
@@ -26,26 +27,41 @@ class demuxer
     void stop();
     void run();
 
+    // 音频无法播放时调用，须在 run 之前；此后音频流视同不存在，避免无人消费的队列堵住读取。
+    void disable_audio();
+
     void set_seek_cb(std::function<void(bool, double)> cb);
 
    public:
     [[nodiscard]] int video_index() const;
     [[nodiscard]] int audio_index() const;
+    [[nodiscard]] bool is_attached_picture(int stream_index) const;
     [[nodiscard]] double duration() const;
     [[nodiscard]] QString format_name() const;
     [[nodiscard]] AVRational time_base(int stream_index) const;
     [[nodiscard]] AVRational frame_rate(int stream_index) const;
+    // 顺时针旋转角度，取值为 0、90、180、270。
+    [[nodiscard]] int rotation(int stream_index) const;
+    // 容器记录的像素宽高比，没有记录时分子为 0。
+    [[nodiscard]] AVRational sample_aspect_ratio(int stream_index) const;
     [[nodiscard]] AVCodecParameters *codec_par(int stream_index) const;
     [[nodiscard]] bool eof_reached() const;
 
    private:
     static int interrupt_cb(void *ctx);
+    void remove_start_offset(AVPacket *packet) const;
+    bool push_audio(const std::shared_ptr<media_packet> &pkt);
+    int seek_file(int64_t position);
+    int seek_to_keyframe(int64_t target);
+    bool probe_keyframe(int64_t target, int64_t limit);
 
    private:
     std::string url_;
     int video_index_ = -1;
     int audio_index_ = -1;
     AVFormatContext *fmt_ctx_ = nullptr;
+    int64_t start_time_ = 0;
+    std::deque<std::shared_ptr<media_packet>> probed_packets_;
     std::atomic<double> seek_req_{-1.0};
     std::mutex seek_mutex_;
 

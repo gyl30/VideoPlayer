@@ -1,34 +1,46 @@
+#include <algorithm>
 #include "av_clock.h"
 extern "C"
 {
 #include <libavutil/time.h>
 }
 
-av_clock::av_clock() { update_time(); }
+namespace
+{
+double now_seconds() { return static_cast<double>(av_gettime_relative()) / 1000000.0; }
+}    // namespace
+
+av_clock::av_clock() : last_updated_(now_seconds()) {}
 
 void av_clock::set(double p, int serial)
 {
-    pts_.store(p);
-    serial_.store(serial);
-    if (paused_.load())
-    {
-        pts_at_pause_ = p;
-    }
-    update_time();
+    std::lock_guard<std::mutex> lock(mutex_);
+    pts_ = p;
+    floor_ = p;
+    serial_ = serial;
+    last_updated_ = now_seconds();
+}
+
+void av_clock::advance(double p, int serial)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    floor_ = serial == serial_ ? current() : p;
+    pts_ = p;
+    serial_ = serial;
+    last_updated_ = now_seconds();
 }
 
 double av_clock::get() const
 {
-    if (paused_.load())
-    {
-        return pts_at_pause_;
-    }
-    auto now = static_cast<double>(av_gettime_relative());
-    const double time_elapsed = (now / 1000000.0) - last_updated_.load();
-    return pts_.load() + (time_elapsed * rate_.load());
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current();
 }
 
-int av_clock::serial() const { return serial_.load(); }
+int av_clock::serial() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return serial_;
+}
 
 void av_clock::set_rate(double rate)
 {
@@ -37,29 +49,40 @@ void av_clock::set_rate(double rate)
         return;
     }
 
-    const double current = get();
-    pts_.store(current);
-    rate_.store(rate);
-    update_time();
+    std::lock_guard<std::mutex> lock(mutex_);
+    pts_ = extrapolated();
+    last_updated_ = now_seconds();
+    rate_ = rate;
 }
 
-double av_clock::rate() const { return rate_.load(); }
+double av_clock::rate() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return rate_;
+}
 
 void av_clock::pause()
 {
-    pts_at_pause_ = get();
-    paused_.store(true);
+    std::lock_guard<std::mutex> lock(mutex_);
+    pts_ = extrapolated();
+    paused_ = true;
 }
 
 void av_clock::resume()
 {
-    pts_.store(pts_at_pause_);
-    update_time();
-    paused_.store(false);
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_updated_ = now_seconds();
+    paused_ = false;
 }
 
-void av_clock::update_time()
+double av_clock::extrapolated() const
 {
-    auto now = static_cast<double>(av_gettime_relative());
-    last_updated_.store(now / 1000000.0);
+    // 序号无效表示尚无音视频输出驱动，此时停在原处，否则跳转后的解码追赶会被算作播放时间。
+    if (paused_ || serial_ < 0)
+    {
+        return pts_;
+    }
+    return pts_ + ((now_seconds() - last_updated_) * rate_);
 }
+
+double av_clock::current() const { return std::max(floor_, extrapolated()); }

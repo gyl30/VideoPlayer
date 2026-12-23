@@ -33,10 +33,12 @@ void video_sync_thread::run()
     LOG_INFO("video sync thread run loop started");
     std::shared_ptr<media_frame> frame;
     auto render_frame = std::make_shared<media_frame>();
+    // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
+    int shown_serial = -1;
 
     while (!isInterruptionRequested())
     {
-        if (paused_.load())
+        if (paused_.load() && shown_serial == packet_queue_->serial())
         {
             msleep(10);
             continue;
@@ -68,31 +70,33 @@ void video_sync_thread::run()
         if (frame->eof())
         {
             finished_serial_.store(frame->serial());
+            shown_serial = frame->serial();
             continue;
         }
 
         auto *decoded_frame = frame->raw();
-        int64_t timestamp = decoded_frame->pts;
-        if (timestamp == AV_NOPTS_VALUE)
-        {
-            timestamp = decoded_frame->best_effort_timestamp;
-        }
-
+        const int64_t timestamp = frame->timestamp();
         const double pts = timestamp == AV_NOPTS_VALUE ? clock_->get() : static_cast<double>(timestamp) * av_q2d(time_base_);
         bool discard_frame = false;
+        bool preview_frame = false;
 
         while (!isInterruptionRequested())
         {
-            if (paused_.load())
-            {
-                msleep(10);
-                continue;
-            }
-
             if (frame->serial() != packet_queue_->serial())
             {
                 discard_frame = true;
                 break;
+            }
+
+            if (paused_.load())
+            {
+                if (shown_serial != frame->serial())
+                {
+                    preview_frame = true;
+                    break;
+                }
+                msleep(10);
+                continue;
             }
 
             if (clock_->serial() != frame->serial())
@@ -132,7 +136,7 @@ void video_sync_thread::run()
         }
 
         const double final_diff = pts - clock_->get();
-        if (final_diff < -0.2)
+        if (!preview_frame && final_diff < -0.2)
         {
             if (!frame_queue_->empty())
             {
@@ -140,6 +144,8 @@ void video_sync_thread::run()
                 continue;
             }
         }
+
+        shown_serial = frame->serial();
 
         auto *raw_frame = render_frame->raw();
 

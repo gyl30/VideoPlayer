@@ -9,6 +9,7 @@
 #include <QOpenGLShaderProgram>
 #include <QOpenGLTexture>
 #include <QMatrix4x4>
+#include <QImage>
 #include "media_objects.h"
 
 extern "C"
@@ -30,6 +31,10 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
    public:
     void clear();
     [[nodiscard]] bool has_frame() const;
+    // 设置当前媒体的顺时针旋转角度（90 的倍数）和容器像素宽高比，容器比例无效时采用帧自带的比例。
+    void set_stream_display(int rotation, AVRational sample_aspect_ratio);
+    // 按屏幕显示的颜色、比例和方向生成当前画面，没有画面时返回空图像。
+    [[nodiscard]] QImage capture_frame() const;
     [[nodiscard]] bool save_current_frame(const QString &path) const;
 
    public slots:
@@ -42,7 +47,7 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
 
    private:
     void cleanup_gl_resources();
-    void update_color_matrix(const AVFrame *frame);
+    [[nodiscard]] AVRational display_aspect(const AVFrame *frame) const;
     static QMatrix4x4 get_color_matrix(AVColorSpace space, AVColorRange range);
 
    private:
@@ -52,10 +57,8 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     bool texture_inited_ = false;
     QOpenGLShaderProgram *program_ = nullptr;
     std::shared_ptr<media_frame> current_frame_ = nullptr;
-
-    AVColorSpace current_color_space_ = AVCOL_SPC_UNSPECIFIED;
-    AVColorRange current_color_range_ = AVCOL_RANGE_UNSPECIFIED;
-    QMatrix4x4 color_matrix_;
+    int rotation_ = 0;
+    AVRational stream_aspect_{0, 1};
     int matrix_uniform_loc_ = -1;
 };
 

@@ -1,0 +1,495 @@
+#include <QAction>
+#include <QApplication>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QLabel>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QProcess>
+#include <QPushButton>
+#include <QSettings>
+#include <QSlider>
+#include <QTemporaryDir>
+#include <QTreeWidget>
+#include <QUrl>
+#include <QtTest>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include "log.h"
+#include "main_window.h"
+#include "playlist_store.h"
+
+class playlist_ui_tests : public QObject
+{
+    Q_OBJECT
+
+   private slots:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void volume_shortcut_changes_output();
+    void next_moves_past_broken_file();
+    void sequential_playback_skips_broken_files();
+    void sequential_playback_gives_up_once_data();
+    void sequential_playback_gives_up_once();
+    void passing_by_keeps_saved_progress();
+    void continued_playback_replaces_saved_progress();
+    void appending_enables_next();
+    void drag_hover_does_not_scan();
+    void drop_adds_directory_contents();
+    void fullscreen_requires_video_data();
+    void fullscreen_requires_video();
+    void fullscreen_can_always_exit();
+    void legacy_progress_data();
+    void legacy_progress();
+    void finishing_clears_legacy_progress();
+
+   private:
+    [[nodiscard]] QString broken_file(int index) const;
+    [[nodiscard]] static QString legacy_key(const QString &path);
+    static QString set_playlist(const QStringList &paths);
+    void open_window();
+    void play_selected();
+    void trigger(const char *slot);
+    void seek_to(int second);
+    [[nodiscard]] bool hover(const QString &path);
+    void drop(const QString &path);
+    [[nodiscard]] bool is_playing(const QString &path) const;
+    [[nodiscard]] QSlider *slider() const { return window_->findChild<QSlider *>("seekSlider"); }
+    [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
+
+    QTemporaryDir directory_;
+    QString short_path_;
+    QString long_path_;
+    QString other_path_;
+    QString video_path_;
+    std::unique_ptr<main_window> window_;
+    QTimer dialog_closer_;
+    int dialog_count_ = 0;
+};
+
+void playlist_ui_tests::initTestCase()
+{
+    QVERIFY(directory_.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
+    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    set_level("err");
+
+    short_path_ = directory_.filePath("short.wav");
+    long_path_ = directory_.filePath("long.wav");
+    other_path_ = directory_.filePath("other.wav");
+    video_path_ = directory_.filePath("video.mkv");
+    const QList<QStringList> commands = {
+        {"-f", "lavfi", "-i", "sine=duration=1", short_path_},
+        {"-f", "lavfi", "-i", "sine=duration=60", long_path_},
+        {"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=10", "-c:v", "mpeg4", video_path_},
+    };
+    for (const QStringList &command : commands)
+    {
+        QProcess ffmpeg;
+        ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + command);
+        QVERIFY(ffmpeg.waitForFinished());
+        QCOMPARE(ffmpeg.exitCode(), 0);
+    }
+    QVERIFY(QFile::copy(long_path_, other_path_));
+
+    for (int index = 0; index < 40; ++index)
+    {
+        QFile file(broken_file(index));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("not a media file");
+    }
+
+    dialog_closer_.setInterval(10);
+    connect(&dialog_closer_,
+            &QTimer::timeout,
+            this,
+            [this]()
+            {
+                if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                {
+                    ++dialog_count_;
+                    dialog->accept();
+                }
+            });
+    dialog_closer_.start();
+}
+
+void playlist_ui_tests::init()
+{
+    QSettings("gyl30", "VideoPlayer").clear();
+    dialog_count_ = 0;
+}
+
+void playlist_ui_tests::cleanup() { window_.reset(); }
+
+QString playlist_ui_tests::broken_file(int index) const { return directory_.filePath(QString("broken%1.mp4").arg(index)); }
+
+QString playlist_ui_tests::legacy_key(const QString &path)
+{
+    return "playback/positions/" + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+QString playlist_ui_tests::set_playlist(const QStringList &paths)
+{
+    playlist_store store;
+    store.ensure_default_playlist();
+    for (const QString &path : paths)
+    {
+        store.add_path(store.active_playlist_id(), path);
+    }
+    QSettings settings("gyl30", "VideoPlayer");
+    store.save(settings);
+    return store.active_playlist_id();
+}
+
+void playlist_ui_tests::open_window()
+{
+    window_ = std::make_unique<main_window>();
+    window_->show();
+    window_->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window_.get()));
+    window_->setFocus();
+}
+
+void playlist_ui_tests::trigger(const char *slot) { QVERIFY(QMetaObject::invokeMethod(window_.get(), slot, Qt::DirectConnection)); }
+
+void playlist_ui_tests::play_selected() { trigger("on_toggle_pause"); }
+
+void playlist_ui_tests::seek_to(int second)
+{
+    slider()->setValue(second);
+    trigger("on_slider_released");
+}
+
+bool playlist_ui_tests::is_playing(const QString &path) const
+{
+    return slider()->isEnabled() && window_->windowTitle().startsWith(QFileInfo(path).fileName() + " ");
+}
+
+QPushButton *playlist_ui_tests::button(const QString &tool_tip) const
+{
+    for (auto *candidate : window_->findChildren<QPushButton *>())
+    {
+        if (candidate->toolTip() == tool_tip)
+        {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+bool playlist_ui_tests::hover(const QString &path)
+{
+    QMimeData data;
+    data.setUrls({QUrl::fromLocalFile(path)});
+    QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    enter.ignore();
+    QApplication::sendEvent(window_.get(), &enter);
+    QDragMoveEvent move(QPoint(5, 5), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    move.ignore();
+    QApplication::sendEvent(window_.get(), &move);
+    QDragLeaveEvent leave;
+    QApplication::sendEvent(window_.get(), &leave);
+    return enter.isAccepted() && move.isAccepted();
+}
+
+void playlist_ui_tests::drop(const QString &path)
+{
+    QMimeData data;
+    data.setUrls({QUrl::fromLocalFile(path)});
+    // Qt 只把放下事件交给先前接受拖入的控件。
+    QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window_.get(), &enter);
+    QDropEvent drop(QPointF(5, 5), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window_.get(), &drop);
+}
+
+void playlist_ui_tests::volume_shortcut_changes_output()
+{
+    const QString output_path = directory_.filePath("output.raw");
+    const QByteArray old_driver = qgetenv("SDL_AUDIODRIVER");
+    qputenv("SDL_AUDIODRIVER", "disk");
+    qputenv("SDL_DISKAUDIOFILE", output_path.toLocal8Bit());
+
+    set_playlist({long_path_});
+    open_window();
+    play_selected();
+    qputenv("SDL_AUDIODRIVER", old_driver);
+    QVERIFY(is_playing(long_path_));
+
+    // 声音直接写入文件，由此判断真实输出而不是界面数值。
+    const auto output_is_silent = [&output_path]()
+    {
+        QFile file(output_path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() < 16384)
+        {
+            return false;
+        }
+        file.seek((file.size() - 8192) / 4 * 4);
+        const QByteArray tail = file.readAll();
+        return tail.count('\0') == tail.size();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(output_path).size() >= 32768, 3000);
+    QVERIFY(!output_is_silent());
+
+    for (int i = 0; i < 20; ++i)
+    {
+        QTest::keyClick(window_.get(), Qt::Key_Down);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(output_is_silent(), 3000);
+
+    QTest::keyClick(window_.get(), Qt::Key_Up);
+    QTRY_VERIFY_WITH_TIMEOUT(!output_is_silent(), 3000);
+}
+
+void playlist_ui_tests::next_moves_past_broken_file()
+{
+    set_playlist({long_path_, broken_file(0), other_path_});
+    open_window();
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+
+    QPushButton *next = button("播放下一个");
+    QVERIFY(next != nullptr);
+    next->click();
+    QCOMPARE(dialog_count_, 1);
+    QVERIFY(!slider()->isEnabled());
+
+    QVERIFY(next->isEnabled());
+    next->click();
+    QVERIFY(is_playing(other_path_));
+    QCOMPARE(dialog_count_, 1);
+}
+
+void playlist_ui_tests::sequential_playback_skips_broken_files()
+{
+    set_playlist({short_path_, broken_file(0), broken_file(1), broken_file(2), long_path_});
+    open_window();
+    QTest::keyClick(window_.get(), Qt::Key_L, Qt::ControlModifier);
+    play_selected();
+    QVERIFY(is_playing(short_path_));
+    QTRY_VERIFY_WITH_TIMEOUT(is_playing(long_path_), 4000);
+    QCOMPARE(dialog_count_, 0);
+}
+
+void playlist_ui_tests::sequential_playback_gives_up_once_data()
+{
+    QTest::addColumn<int>("broken_count");
+    QTest::newRow("到达列表末尾") << 3;
+    QTest::newRow("连续失败过多") << 40;
+}
+
+void playlist_ui_tests::sequential_playback_gives_up_once()
+{
+    QFETCH(int, broken_count);
+    QStringList paths = {short_path_};
+    for (int index = 0; index < broken_count; ++index)
+    {
+        paths.append(broken_file(index));
+    }
+    if (broken_count == 40)
+    {
+        paths.append(long_path_);
+    }
+    set_playlist(paths);
+    open_window();
+    QTest::keyClick(window_.get(), Qt::Key_L, Qt::ControlModifier);
+    play_selected();
+    QTRY_VERIFY_WITH_TIMEOUT(!slider()->isEnabled(), 4000);
+    QTRY_COMPARE(dialog_count_, 1);
+    QTest::qWait(300);
+    QCOMPARE(dialog_count_, 1);
+    QVERIFY(!slider()->isEnabled());
+
+    // 当前行应停在最后尝试的文件上，而不是退回已播放完的文件。
+    QCOMPARE(button("播放下一个")->isEnabled(), broken_count == 40);
+    QVERIFY(button("播放上一个")->isEnabled());
+}
+
+void playlist_ui_tests::passing_by_keeps_saved_progress()
+{
+    set_playlist({short_path_, long_path_, other_path_});
+    open_window();
+    play_selected();
+    trigger("on_play_next");
+    seek_to(20);
+    trigger("on_stop_pressed");
+
+    trigger("on_play_previous");
+    trigger("on_play_next");
+    QVERIFY(is_playing(long_path_));
+    QCOMPARE(slider()->value(), 0);
+    QTest::qWait(1500);
+    QVERIFY(slider()->value() < 10);
+    trigger("on_play_next");
+    trigger("on_play_previous");
+    QVERIFY(is_playing(long_path_));
+    trigger("on_stop_pressed");
+
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+    QVERIFY2(slider()->value() >= 20, qPrintable(QString::number(slider()->value())));
+}
+
+void playlist_ui_tests::continued_playback_replaces_saved_progress()
+{
+    set_playlist({short_path_, long_path_});
+    open_window();
+    play_selected();
+    trigger("on_play_next");
+    seek_to(20);
+    trigger("on_stop_pressed");
+
+    trigger("on_play_previous");
+    trigger("on_play_next");
+    seek_to(15);
+    trigger("on_stop_pressed");
+
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+    QCOMPARE(slider()->value(), 15);
+}
+
+void playlist_ui_tests::appending_enables_next()
+{
+    set_playlist({long_path_});
+    open_window();
+    play_selected();
+    QPushButton *next = button("播放下一个");
+    QVERIFY(!next->isEnabled());
+
+    drop(other_path_);
+    QTRY_VERIFY(next->isEnabled());
+    next->click();
+    QVERIFY(is_playing(other_path_));
+}
+
+void playlist_ui_tests::drag_hover_does_not_scan()
+{
+    open_window();
+    const QString text_path = directory_.filePath("notes.txt");
+    QFile text(text_path);
+    QVERIFY(text.open(QIODevice::WriteOnly));
+    QVERIFY(QDir(directory_.path()).mkpath("empty"));
+
+    QVERIFY(hover(long_path_));
+    QVERIFY(!hover(text_path));
+    // 空目录也被接受，说明悬停阶段没有查看目录内容。
+    QVERIFY(hover(directory_.filePath("empty")));
+}
+
+void playlist_ui_tests::drop_adds_directory_contents()
+{
+    QVERIFY(QDir(directory_.path()).mkpath("album/disc"));
+    QVERIFY(QFile::copy(short_path_, directory_.filePath("album/disc/nested.wav")));
+    QVERIFY(QFile::copy(directory_.filePath("broken0.mp4"), directory_.filePath("album/readme.txt")));
+
+    open_window();
+    drop(directory_.filePath("album"));
+    auto *view = window_->findChild<QTreeWidget *>();
+    QTRY_COMPARE(view->topLevelItem(0)->childCount(), 1);
+    QCOMPARE(view->topLevelItem(0)->child(0)->text(0), QString("nested.wav"));
+}
+
+void playlist_ui_tests::fullscreen_requires_video_data()
+{
+    QTest::addColumn<QString>("path");
+    QTest::addColumn<bool>("audio_only");
+    QTest::newRow("没有媒体") << QString() << false;
+    QTest::newRow("纯音频文件") << long_path_ << false;
+    QTest::newRow("仅音频模式") << video_path_ << true;
+}
+
+void playlist_ui_tests::fullscreen_requires_video()
+{
+    QFETCH(QString, path);
+    QFETCH(bool, audio_only);
+    set_playlist(path.isEmpty() ? QStringList{} : QStringList{path});
+    open_window();
+    if (audio_only)
+    {
+        button("隐藏视频画面，仅播放音频")->click();
+    }
+    if (!path.isEmpty())
+    {
+        play_selected();
+        QVERIFY(is_playing(path));
+    }
+    for (const Qt::Key key : {Qt::Key_F, Qt::Key_F11})
+    {
+        QTest::keyClick(window_.get(), key);
+        QVERIFY(window_->isVisible());
+    }
+}
+
+void playlist_ui_tests::fullscreen_can_always_exit()
+{
+    set_playlist({video_path_});
+    open_window();
+    play_selected();
+    QTest::keyClick(window_.get(), Qt::Key_F);
+    QVERIFY(!window_->isVisible());
+
+    button("隐藏视频画面，仅播放音频")->click();
+    trigger("on_stop_pressed");
+    QTRY_VERIFY(QApplication::activeWindow() != nullptr);
+    QWidget *fullscreen = QApplication::activeWindow();
+    QVERIFY(fullscreen != window_.get());
+    QTest::keyClick(fullscreen, Qt::Key_F);
+    QVERIFY(window_->isVisible());
+}
+
+void playlist_ui_tests::legacy_progress_data()
+{
+    QTest::addColumn<bool>("recorded_zero");
+    QTest::addColumn<int>("start");
+    QTest::newRow("没有新记录") << false << 20;
+    QTest::newRow("新记录为零") << true << 0;
+}
+
+void playlist_ui_tests::legacy_progress()
+{
+    QFETCH(bool, recorded_zero);
+    QFETCH(int, start);
+    const QString playlist_id = set_playlist({long_path_});
+    {
+        QSettings settings("gyl30", "VideoPlayer");
+        settings.setValue(legacy_key(long_path_), 20);
+        if (recorded_zero)
+        {
+            settings.setValue(QString("playback/by_playlist/%1/positions/%2")
+                                  .arg(playlist_id, QString::fromLatin1(QUrl::toPercentEncoding(long_path_))),
+                              0);
+        }
+    }
+    open_window();
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+    QCOMPARE(slider()->value(), start);
+}
+
+void playlist_ui_tests::finishing_clears_legacy_progress()
+{
+    set_playlist({long_path_});
+    QSettings("gyl30", "VideoPlayer").setValue(legacy_key(long_path_), 20);
+    open_window();
+    play_selected();
+    QCOMPARE(slider()->value(), 20);
+    seek_to(59);
+    QTRY_VERIFY_WITH_TIMEOUT(!slider()->isEnabled(), 4000);
+
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+    QCOMPARE(slider()->value(), 0);
+    QCOMPARE(QSettings("gyl30", "VideoPlayer").value(legacy_key(long_path_), 0).toInt(), 0);
+}
+
+QTEST_MAIN(playlist_ui_tests)
+#include "playlist_ui_tests.moc"

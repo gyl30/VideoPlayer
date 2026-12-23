@@ -1,6 +1,37 @@
+#include <algorithm>
+#include <cmath>
 #include <thread>
 #include "demuxer.h"
 #include "log.h"
+
+extern "C"
+{
+#include <libavutil/display.h>
+}
+
+namespace
+{
+constexpr int64_t k_max_keyframe_distance = 32LL * AV_TIME_BASE;
+
+const int32_t *display_matrix(const AVStream *stream)
+{
+    constexpr size_t matrix_size = 9 * sizeof(int32_t);
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 31, 102)
+    const AVPacketSideData *side_data =
+        av_packet_side_data_get(stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    const uint8_t *data = side_data != nullptr ? side_data->data : nullptr;
+    const size_t size = side_data != nullptr ? side_data->size : 0;
+#else
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+    size_t size = 0;
+#else
+    int size = 0;
+#endif
+    const uint8_t *data = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+#endif
+    return data != nullptr && static_cast<size_t>(size) >= matrix_size ? reinterpret_cast<const int32_t *>(data) : nullptr;
+}
+}  // namespace
 
 demuxer::~demuxer()
 {
@@ -23,6 +54,12 @@ int demuxer::interrupt_cb(void *ctx)
         return 1;
     }
     return 0;
+}
+
+void demuxer::disable_audio()
+{
+    audio_index_ = -1;
+    audio_queue_ = nullptr;
 }
 
 void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std::move(cb); }
@@ -48,6 +85,15 @@ void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std
 [[nodiscard]] int demuxer::video_index() const { return video_index_; }
 
 [[nodiscard]] int demuxer::audio_index() const { return audio_index_; }
+
+bool demuxer::is_attached_picture(int stream_index) const
+{
+    if (stream_index < 0 || stream_index >= static_cast<int>(fmt_ctx_->nb_streams))
+    {
+        return false;
+    }
+    return (fmt_ctx_->streams[stream_index]->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0;
+}
 
 [[nodiscard]] double demuxer::duration() const
 {
@@ -93,6 +139,32 @@ AVRational demuxer::frame_rate(int stream_index) const
     }
 
     return AVRational{0, 1};
+}
+
+int demuxer::rotation(int stream_index) const
+{
+    if (fmt_ctx_ == nullptr || stream_index < 0 || stream_index >= static_cast<int>(fmt_ctx_->nb_streams))
+    {
+        return 0;
+    }
+
+    const int32_t *matrix = display_matrix(fmt_ctx_->streams[stream_index]);
+    const double counterclockwise = matrix != nullptr ? av_display_rotation_get(matrix) : 0.0;
+    if (std::isnan(counterclockwise))
+    {
+        return 0;
+    }
+    const int quarter_turns = static_cast<int>(std::lround(-counterclockwise / 90.0));
+    return (quarter_turns + 4) % 4 * 90;
+}
+
+AVRational demuxer::sample_aspect_ratio(int stream_index) const
+{
+    if (fmt_ctx_ == nullptr || stream_index < 0 || stream_index >= static_cast<int>(fmt_ctx_->nb_streams))
+    {
+        return AVRational{0, 1};
+    }
+    return fmt_ctx_->streams[stream_index]->sample_aspect_ratio;
 }
 
 void demuxer::seek(double seconds)
@@ -150,11 +222,108 @@ bool demuxer::open(const std::string &url, safe_queue<std::shared_ptr<media_pack
         return false;
     }
 
+    start_time_ = fmt_ctx_->start_time != AV_NOPTS_VALUE ? fmt_ctx_->start_time : 0;
     video_index_ = av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     audio_index_ = av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
 
     LOG_INFO("demuxer open success video index {} audio index {}", video_index_, audio_index_);
     return true;
+}
+
+void demuxer::remove_start_offset(AVPacket *packet) const
+{
+    const int64_t offset = av_rescale_q(start_time_, AV_TIME_BASE_Q, time_base(packet->stream_index));
+    if (packet->pts != AV_NOPTS_VALUE)
+    {
+        packet->pts -= offset;
+    }
+    if (packet->dts != AV_NOPTS_VALUE)
+    {
+        packet->dts -= offset;
+    }
+}
+
+int demuxer::seek_file(int64_t position)
+{
+    return avformat_seek_file(fmt_ctx_, -1, INT64_MIN, position, INT64_MAX, AVSEEK_FLAG_BACKWARD);
+}
+
+// MPEG-TS 等没有索引的格式只按时间定位，可能落在两个关键帧之间，
+// 目标处的画面就无法解码，所以要确认落点有关键帧，没有则逐步向前找。
+int demuxer::seek_to_keyframe(int64_t target)
+{
+    probed_packets_.clear();
+    const bool has_video = video_queue_ != nullptr && video_index_ >= 0 && !is_attached_picture(video_index_);
+
+    // 起点再提前 1 秒：首个关键帧的 dts 可能早于 start_time_，按起点定位会越过它。
+    const int64_t earliest = start_time_ - AV_TIME_BASE;
+    int64_t limit = target;
+    for (int64_t distance = 0; distance <= k_max_keyframe_distance; distance = std::max<int64_t>(AV_TIME_BASE, distance * 2))
+    {
+        const int64_t position = std::max(earliest, target - distance);
+        const int ret = seek_file(position);
+        if (abort_.load() || !has_video || (ret < 0 && distance == 0))
+        {
+            return ret;
+        }
+        if (ret < 0)
+        {
+            break;
+        }
+        if (position == earliest || probe_keyframe(target, limit))
+        {
+            return ret;
+        }
+        limit = position;
+    }
+
+    LOG_WARN("demuxer found no keyframe before {}", target);
+    return seek_file(target);
+}
+
+// 从当前位置读到首个关键帧，读过的包留给 run 继续使用；越过 limit 仍没有则返回 false。
+bool demuxer::probe_keyframe(int64_t target, int64_t limit)
+{
+    while (true)
+    {
+        auto pkt = std::make_shared<media_packet>();
+        if (av_read_frame(fmt_ctx_, pkt->raw()) < 0)
+        {
+            break;
+        }
+        probed_packets_.push_back(pkt);
+
+        const AVPacket *raw = pkt->raw();
+        const AVRational stream_time_base = time_base(raw->stream_index);
+        const int64_t pts = raw->pts != AV_NOPTS_VALUE ? raw->pts : raw->dts;
+        const int64_t dts = raw->dts != AV_NOPTS_VALUE ? raw->dts : raw->pts;
+        if (raw->stream_index == video_index_ && (raw->flags & AV_PKT_FLAG_KEY) != 0 &&
+            (pts == AV_NOPTS_VALUE || av_compare_ts(pts, stream_time_base, target, AV_TIME_BASE_Q) <= 0))
+        {
+            return true;
+        }
+        if (dts != AV_NOPTS_VALUE && av_compare_ts(dts, stream_time_base, limit, AV_TIME_BASE_Q) > 0)
+        {
+            break;
+        }
+    }
+    probed_packets_.clear();
+    return false;
+}
+
+bool demuxer::push_audio(const std::shared_ptr<media_packet> &pkt)
+{
+    // 多线程解码要攒够若干帧才输出，低帧率时这些帧横跨十几秒；
+    // 若此时堵在已满的音频队列上，视频等不到后续包，画面会一直落后。
+    while (audio_queue_->full() && !abort_.load() && seek_req_.load() < 0.0)
+    {
+        if (video_queue_ != nullptr && video_index_ >= 0 && video_queue_->empty() && audio_queue_->size() < k_max_audio_backlog)
+        {
+            return audio_queue_->push(pkt, true);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return audio_queue_->push(pkt);
 }
 
 void demuxer::run()
@@ -168,6 +337,9 @@ void demuxer::run()
     LOG_INFO("demuxer loop started");
 
     bool eof_reached = false;
+    // 包沿用读取位置所属的序号；新跳转执行前读到的包不能冒用新序号。
+    int video_serial = video_queue_ != nullptr ? video_queue_->serial() : 0;
+    int audio_serial = audio_queue_ != nullptr ? audio_queue_->serial() : 0;
 
     while (!abort_.load())
     {
@@ -178,8 +350,8 @@ void demuxer::run()
             if (target >= 0.0)
             {
                 LOG_INFO("demuxer performing seek to {}", target);
-                const auto seek_target = static_cast<int64_t>(target * AV_TIME_BASE);
-                const int ret = avformat_seek_file(fmt_ctx_, -1, INT64_MIN, seek_target, INT64_MAX, AVSEEK_FLAG_BACKWARD);
+                const auto seek_target = start_time_ + static_cast<int64_t>(target * AV_TIME_BASE);
+                const int ret = seek_to_keyframe(seek_target);
                 if (abort_.load())
                 {
                     break;
@@ -197,10 +369,13 @@ void demuxer::run()
                     }
                     queue->clear();
                     queue->reset();
-                    auto pkt = media_packet::create_flush();
+                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt);
                     pkt->set_serial(queue->serial());
                     queue->push(pkt);
                 }
+
+                video_serial = video_queue_ != nullptr ? video_queue_->serial() : 0;
+                audio_serial = audio_queue_ != nullptr ? audio_queue_->serial() : 0;
 
                 if (seek_cb_)
                 {
@@ -218,7 +393,16 @@ void demuxer::run()
         }
 
         auto pkt = std::make_shared<media_packet>();
-        const int ret = av_read_frame(fmt_ctx_, pkt->raw());
+        int ret = 0;
+        if (!probed_packets_.empty())
+        {
+            pkt = std::move(probed_packets_.front());
+            probed_packets_.pop_front();
+        }
+        else
+        {
+            ret = av_read_frame(fmt_ctx_, pkt->raw());
+        }
         if (ret < 0)
         {
             if (abort_.load())
@@ -248,9 +432,10 @@ void demuxer::run()
             continue;
         }
 
+        remove_start_offset(pkt->raw());
         if (pkt->raw()->stream_index == video_index_ && video_queue_ != nullptr)
         {
-            pkt->set_serial(video_queue_->serial());
+            pkt->set_serial(video_serial);
             if (!video_queue_->push(pkt))
             {
                 if (seek_req_.load() >= 0.0)
@@ -263,8 +448,8 @@ void demuxer::run()
         }
         else if (pkt->raw()->stream_index == audio_index_ && audio_queue_ != nullptr)
         {
-            pkt->set_serial(audio_queue_->serial());
-            if (!audio_queue_->push(pkt))
+            pkt->set_serial(audio_serial);
+            if (!push_audio(pkt))
             {
                 if (seek_req_.load() >= 0.0)
                 {

@@ -20,6 +20,7 @@ class volume_meter : public QProgressBar
         bar_color_ = color;
         update();
     }
+    void change_value(int value);
 
    signals:
     void value_changed(int value);

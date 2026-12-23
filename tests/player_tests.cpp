@@ -437,10 +437,19 @@ void player_tests::init_failure()
     fail_codec_type.store(-1);
     fail_audio_device.store(false);
     qputenv("SDL_AUDIODRIVER", "dummy");
-    QCOMPARE(closed_inputs.load(), 1);
     QCOMPARE(SDL_WasInit(SDL_INIT_AUDIO), Uint32(0));
-    QVERIFY(!window.findChild<QSlider *>("seekSlider")->isEnabled());
-    QCOMPARE(window.findChild<QLabel *>("timeLabel")->text(), QString("00:00:00 / 00:00:00"));
+    // 音频不可用时仍无声播放视频，其余阶段失败才算打开失败。
+    const bool playing_video = stage >= 2;
+    QCOMPARE(closed_inputs.load(), playing_video ? 0 : 1);
+    QCOMPARE(window.findChild<QSlider *>("seekSlider")->isEnabled(), playing_video);
+    if (playing_video)
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<video_widget *>("videoSurface")->has_frame(), 1000);
+    }
+    else
+    {
+        QCOMPARE(window.findChild<QLabel *>("timeLabel")->text(), QString("00:00:00 / 00:00:00"));
+    }
     QVERIFY(QMetaObject::invokeMethod(&window, "on_play_next", Qt::DirectConnection));
     QVERIFY(window.findChild<QSlider *>("seekSlider")->isEnabled());
     QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_pressed", Qt::DirectConnection));

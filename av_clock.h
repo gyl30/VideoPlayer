@@ -1,7 +1,7 @@
 #ifndef AV_CLOCK_H
 #define AV_CLOCK_H
 
-#include <atomic>
+#include <mutex>
 
 class av_clock
 {
@@ -9,7 +9,10 @@ class av_clock
     av_clock();
 
    public:
+    // 跳转式设置，允许倒退。
     void set(double p, int serial);
+    // 播放中的校准：同一序列内读数不倒退，落后的校准值会让时钟停在原处等待追上。
+    void advance(double p, int serial);
     [[nodiscard]] double get() const;
     [[nodiscard]] int serial() const;
     void set_rate(double rate);
@@ -18,16 +21,17 @@ class av_clock
     void resume();
 
    private:
-    void update_time();
+    [[nodiscard]] double extrapolated() const;
+    [[nodiscard]] double current() const;
 
    private:
-    double pts_at_pause_ = 0.0;
-    std::atomic<double> pts_{0.0};
-    std::atomic<bool> paused_{false};
-    std::atomic<double> last_updated_{0.0};
-    std::atomic<double> rate_{1.0};
-
-    std::atomic<int> serial_{-1};
+    mutable std::mutex mutex_;
+    double pts_ = 0.0;
+    double floor_ = 0.0;
+    double last_updated_ = 0.0;
+    double rate_ = 1.0;
+    int serial_ = -1;
+    bool paused_ = false;
 };
 
 #endif

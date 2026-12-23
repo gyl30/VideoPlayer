@@ -3,6 +3,7 @@
 
 #include <string>
 #include <atomic>
+#include <optional>
 #include "safe_queue.h"
 #include "media_objects.h"
 
@@ -24,7 +25,11 @@ class decoder
               safe_queue<std::shared_ptr<media_packet>> *packet_queue,
               safe_queue<std::shared_ptr<media_frame>> *frame_queue,
               const std::string &name,
-              bool try_hardware_decode = true);
+              bool try_hardware_decode = true,
+              AVRational time_base = AVRational{0, 1});
+
+    // 跳转后等 video 解码到目标再输出音频，避免声音先走、画面被判为落后而丢帧。
+    void start_after(const decoder *video) { video_ = video; }
 
     void run();
     void stop();
@@ -35,6 +40,10 @@ class decoder
     bool open_codec_context(bool try_hardware);
     bool reopen_software_decoder();
     void close_codec_context();
+    [[nodiscard]] int64_t discard_target(std::optional<double> seconds) const;
+    [[nodiscard]] bool precedes_target(media_frame &frame, int64_t target) const;
+    [[nodiscard]] std::shared_ptr<media_frame> to_software_frame(const std::shared_ptr<media_frame> &frame) const;
+    void wait_for_video(int serial) const;
 
    private:
     std::string name_;
@@ -44,6 +53,9 @@ class decoder
     safe_queue<std::shared_ptr<media_packet>> *packet_queue_ = nullptr;
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     AVHWDeviceType hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
+    AVRational time_base_{0, 1};
+    const decoder *video_ = nullptr;
+    std::atomic<int> reached_serial_{0};
     bool video_decoder_ = false;
     bool using_hw_decode_ = false;
     std::atomic<bool> aborted_{false};

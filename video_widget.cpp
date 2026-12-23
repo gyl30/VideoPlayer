@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cmath>
 #include <QImage>
+#include <QTransform>
 #include "log.h"
 #include "video_widget.h"
 
@@ -106,56 +108,86 @@ void video_widget::clear()
 
 bool video_widget::has_frame() const { return current_frame_ != nullptr && current_frame_->raw() != nullptr; }
 
+void video_widget::set_stream_display(int rotation, AVRational sample_aspect_ratio)
+{
+    rotation_ = rotation;
+    stream_aspect_ = sample_aspect_ratio;
+    update();
+}
+
+AVRational video_widget::display_aspect(const AVFrame *frame) const
+{
+    for (const AVRational aspect : {stream_aspect_, frame->sample_aspect_ratio})
+    {
+        if (aspect.num > 0 && aspect.den > 0)
+        {
+            return aspect;
+        }
+    }
+    return AVRational{1, 1};
+}
+
 bool video_widget::save_current_frame(const QString &path) const
 {
-    if (path.isEmpty() || current_frame_ == nullptr || current_frame_->raw() == nullptr)
+    const QImage image = capture_frame();
+    return !path.isEmpty() && !image.isNull() && image.save(path, "PNG");
+}
+
+QImage video_widget::capture_frame() const
+{
+    if (!has_frame())
     {
-        return false;
+        return {};
     }
 
     const AVFrame *raw = current_frame_->raw();
     if (raw->format != AV_PIX_FMT_YUV420P || raw->width <= 0 || raw->height <= 0)
     {
-        return false;
+        return {};
     }
 
     QImage image(raw->width, raw->height, QImage::Format_RGBA8888);
     if (image.isNull())
     {
-        return false;
+        return {};
     }
 
+    // 默认的快速转换在没有汇编优化时会让画面偏暗，精确转换的结果不随平台变化。
     SwsContext *sws_ctx = sws_getContext(raw->width,
                                          raw->height,
                                          static_cast<AVPixelFormat>(raw->format),
                                          raw->width,
                                          raw->height,
                                          AV_PIX_FMT_RGBA,
-                                         SWS_BILINEAR,
+                                         SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT,
                                          nullptr,
                                          nullptr,
                                          nullptr);
     if (sws_ctx == nullptr)
     {
-        return false;
+        return {};
     }
 
+    sws_setColorspaceDetails(sws_ctx,
+                             sws_getCoefficients(raw->colorspace),
+                             raw->color_range == AVCOL_RANGE_JPEG ? 1 : 0,
+                             sws_getCoefficients(SWS_CS_DEFAULT),
+                             1,
+                             0,
+                             1 << 16,
+                             1 << 16);
     uint8_t *dst_data[4] = {image.bits(), nullptr, nullptr, nullptr};
     int dst_linesize[4] = {static_cast<int>(image.bytesPerLine()), 0, 0, 0};
     sws_scale(sws_ctx, raw->data, raw->linesize, 0, raw->height, dst_data, dst_linesize);
     sws_freeContext(sws_ctx);
 
-    QImage output = image;
-    if (av_cmp_q(raw->sample_aspect_ratio, av_make_q(0, 1)) > 0 && av_cmp_q(raw->sample_aspect_ratio, av_make_q(1, 1)) != 0)
+    const AVRational aspect = display_aspect(raw);
+    const int target_width = std::max(1, static_cast<int>(std::lround(static_cast<double>(raw->width) * av_q2d(aspect))));
+    if (target_width != image.width())
     {
-        const int target_width = std::max(1, static_cast<int>(std::lround(static_cast<double>(raw->width) * av_q2d(raw->sample_aspect_ratio))));
-        if (target_width != output.width())
-        {
-            output = output.scaled(target_width, output.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        }
+        image = image.scaled(target_width, image.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
-
-    return output.save(path, "PNG");
+    return rotation_ == 0 ? image : image.transformed(QTransform().rotate(rotation_));
 }
 
 void video_widget::on_frame_ready(std::shared_ptr<media_frame> frame)
@@ -163,12 +195,6 @@ void video_widget::on_frame_ready(std::shared_ptr<media_frame> frame)
     if (frame == nullptr)
     {
         return;
-    }
-
-    auto *raw = frame->raw();
-    if (raw->colorspace != current_color_space_ || raw->color_range != current_color_range_)
-    {
-        update_color_matrix(raw);
     }
 
     current_frame_ = std::move(frame);
@@ -231,8 +257,6 @@ void video_widget::initializeGL()
     tex_width_ = 0;
     tex_height_ = 0;
     texture_inited_ = false;
-
-    color_matrix_ = get_color_matrix(AVCOL_SPC_BT470BG, AVCOL_RANGE_MPEG);
 }
 
 void video_widget::resizeGL(int w, int h) { glViewport(0, 0, w, h); }
@@ -300,18 +324,27 @@ void video_widget::paintGL()
 
     if (matrix_uniform_loc_ >= 0)
     {
-        program_->setUniformValue(matrix_uniform_loc_, color_matrix_);
+        program_->setUniformValue(matrix_uniform_loc_, get_color_matrix(raw->colorspace, raw->color_range));
     }
 
     const int widget_width = std::max(width(), 1);
     const int widget_height = std::max(height(), 1);
-    const display_rect rect = calculate_display_rect(widget_width, widget_height, tex_width_, tex_height_, raw->sample_aspect_ratio);
+    const AVRational aspect = display_aspect(raw);
+    const bool sideways = rotation_ % 180 != 0;
+    const display_rect rect = sideways ? calculate_display_rect(widget_width, widget_height, tex_height_, tex_width_, av_inv_q(aspect))
+                                       : calculate_display_rect(widget_width, widget_height, tex_width_, tex_height_, aspect);
 
     const GLfloat x_scale = static_cast<GLfloat>(static_cast<double>(rect.width) / static_cast<double>(widget_width));
     const GLfloat y_scale = static_cast<GLfloat>(static_cast<double>(rect.height) / static_cast<double>(widget_height));
 
     const GLfloat vertices[] = {-x_scale, -y_scale, x_scale, -y_scale, -x_scale, y_scale, x_scale, y_scale};
-    static const GLfloat texCoords[] = {0.0F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F};
+    // 顶点顺序为左下、右下、左上、右上，每行对应顺时针旋转 0、90、180、270 度。
+    static const GLfloat texCoords[4][8] = {
+        {0.0F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F},
+        {1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F},
+        {1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 1.0F},
+        {0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 1.0F, 1.0F},
+    };
 
     const int posLoc = program_->attributeLocation("position");
     program_->enableAttributeArray(posLoc);
@@ -319,48 +352,13 @@ void video_widget::paintGL()
 
     const int texLoc = program_->attributeLocation("texCoord");
     program_->enableAttributeArray(texLoc);
-    program_->setAttributeArray(texLoc, texCoords, 2);
+    program_->setAttributeArray(texLoc, texCoords[rotation_ / 90], 2);
 
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     program_->disableAttributeArray(posLoc);
     program_->disableAttributeArray(texLoc);
     program_->release();
-}
-
-void video_widget::update_color_matrix(const AVFrame *frame)
-{
-    AVColorSpace space = frame->colorspace;
-    AVColorRange range = frame->color_range;
-    const int width = frame->width;
-    const int height = frame->height;
-
-    if (space == AVCOL_SPC_UNSPECIFIED)
-    {
-        if (width >= 1280 || height >= 720)
-        {
-            space = AVCOL_SPC_BT709;
-        }
-        else
-        {
-            space = AVCOL_SPC_BT470BG;
-        }
-    }
-
-    if (range == AVCOL_RANGE_UNSPECIFIED)
-    {
-        range = AVCOL_RANGE_MPEG;
-    }
-
-    if (space == current_color_space_ && range == current_color_range_)
-    {
-        return;
-    }
-
-    current_color_space_ = space;
-    current_color_range_ = range;
-    LOG_INFO("video widget updating color matrix space {} range {}", av_color_space_name(space), av_color_range_name(range));
-    color_matrix_ = get_color_matrix(space, range);
 }
 
 QMatrix4x4 video_widget::get_color_matrix(AVColorSpace space, AVColorRange range)
@@ -383,15 +381,14 @@ QMatrix4x4 video_widget::get_color_matrix(AVColorSpace space, AVColorRange range
 
     const float kg = 1.0F - kr - kb;
 
+    const float uv_off = 128.0F / 255.0F;
     float y_off = 0.0F;
-    float uv_off = 0.5F;
     float y_scale = 1.0F;
     float uv_scale = 1.0F;
 
-    if (range == AVCOL_RANGE_MPEG)
+    if (range != AVCOL_RANGE_JPEG)
     {
         y_off = 16.0F / 255.0F;
-        uv_off = 128.0F / 255.0F;
         y_scale = 255.0F / (235.0F - 16.0F);
         uv_scale = 255.0F / (240.0F - 16.0F);
     }

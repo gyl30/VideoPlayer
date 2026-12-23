@@ -2,6 +2,7 @@
 #define MEDIA_OBJECTS_H
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 extern "C"
@@ -9,6 +10,9 @@ extern "C"
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 }
+
+// 视频缺包时允许音频包积压到的数量，见 demuxer::push_audio。
+constexpr size_t k_max_audio_backlog = 2000;
 
 class media_packet
 {
@@ -23,14 +27,16 @@ class media_packet
         }
     }
 
-    static std::shared_ptr<media_packet> create_flush()
+    static std::shared_ptr<media_packet> create_flush(std::optional<double> seek_target = std::nullopt)
     {
         auto pkt = std::make_shared<media_packet>();
         pkt->flush_ = true;
+        pkt->seek_target_ = seek_target;
         return pkt;
     }
 
     [[nodiscard]] bool flush() const { return flush_; }
+    [[nodiscard]] std::optional<double> seek_target() const { return seek_target_; }
 
     media_packet(const media_packet &) = delete;
     media_packet &operator=(const media_packet &) = delete;
@@ -39,6 +45,7 @@ class media_packet
     {
         pkt_ = other.pkt_;
         flush_ = other.flush_;
+        seek_target_ = other.seek_target_;
         serial_ = other.serial_;
         other.pkt_ = nullptr;
     }
@@ -53,6 +60,7 @@ class media_packet
             }
             pkt_ = other.pkt_;
             flush_ = other.flush_;
+            seek_target_ = other.seek_target_;
             serial_ = other.serial_;
             other.pkt_ = nullptr;
         }
@@ -66,6 +74,7 @@ class media_packet
 
    private:
     bool flush_ = false;
+    std::optional<double> seek_target_;
     int serial_ = 0;
     AVPacket *pkt_ = nullptr;
 };
@@ -128,6 +137,13 @@ class media_frame
     }
 
     [[nodiscard]] AVFrame *raw() const { return frame_; }
+
+    [[nodiscard]] int64_t timestamp() const { return frame_->pts != AV_NOPTS_VALUE ? frame_->pts : frame_->best_effort_timestamp; }
+    void set_timestamp(int64_t timestamp)
+    {
+        frame_->pts = timestamp;
+        frame_->best_effort_timestamp = timestamp;
+    }
 
     void set_serial(int s) { serial_ = s; }
     [[nodiscard]] int serial() const { return serial_; }

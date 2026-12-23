@@ -4,9 +4,12 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QStandardPaths>
+#include <QTimer>
 #include "log.h"
 #include "scoped_exit.h"
 #include "main_window.h"
+#include "launch_request.h"
+#include "single_instance.h"
 
 Q_DECLARE_METATYPE(std::shared_ptr<media_frame>);
 
@@ -32,7 +35,7 @@ int main(int argc, char* argv[])
 #endif
 {
     std::string app_name(argv[0]);
-    const QApplication app(argc, argv);
+    QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("gyl30"));
     QCoreApplication::setApplicationName(QStringLiteral("VideoPlayer"));
     QApplication::setApplicationDisplayName("视频播放器");
@@ -41,8 +44,25 @@ int main(int argc, char* argv[])
     DEFER(shutdown_log());
     start(app_name);
     DEFER(shutdown(app_name));
+
+    const QList<QUrl> urls = parse_launch_arguments(QCoreApplication::arguments().mid(1), QDir::currentPath());
+    single_instance instance(single_instance::default_base_path());
+    const instance_role role = instance.acquire(urls);
+    if (role != instance_role::primary)
+    {
+        return role == instance_role::forwarded ? 0 : 1;
+    }
+
     main_window window;
     window.setWindowIcon(QIcon(":/icons/app_icon.svg"));
+    QObject::connect(&instance, &single_instance::media_requested, &window, &main_window::open_media);
+    file_open_filter open_filter;
+    app.installEventFilter(&open_filter);
+    QObject::connect(&open_filter, &file_open_filter::media_requested, &window, &main_window::open_media);
     window.show();
+    if (!urls.isEmpty())
+    {
+        QTimer::singleShot(0, &window, [&window, &urls]() { window.open_media(urls); });
+    }
     return QApplication::exec();
 }

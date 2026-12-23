@@ -102,7 +102,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL Svg)
+find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL Svg Network)
 find_package(SDL2 REQUIRED)
 find_package(PkgConfig REQUIRED)
 
@@ -155,6 +155,8 @@ add_executable(VideoPlayer
     playlist_management_dialog.cpp
     style_loader.cpp
     main_window.cpp 
+    launch_request.cpp
+    single_instance.cpp
     volumemeter.cpp
     sdl_audio_backend.cpp
     video_sync_thread.cpp
@@ -191,6 +193,7 @@ target_link_libraries(VideoPlayer PRIVATE
     Qt6::OpenGLWidgets
     Qt6::OpenGL
     Qt6::Svg
+    Qt6::Network
     PkgConfig::FFMPEG
 )
 if(VIDEOPLAYER_STATIC_MEDIA)

@@ -72,14 +72,18 @@ void volume_meter::wheelEvent(QWheelEvent *event)
         new_value -= step;
     }
 
-    new_value = qBound(minimum(), new_value, maximum());
-    if (new_value != value())
+    change_value(new_value);
+    event->accept();
+}
+
+void volume_meter::change_value(int value)
+{
+    const int new_value = qBound(minimum(), value, maximum());
+    if (new_value != this->value())
     {
         setValue(new_value);
         emit value_changed(new_value);
     }
-
-    event->accept();
 }
 
 void volume_meter::setValueFromPosition(const QPoint &pos)
@@ -94,11 +98,5 @@ void volume_meter::setValueFromPosition(const QPoint &pos)
         ratio = static_cast<double>(height() - pos.y()) / static_cast<double>(qMax(1, height()));
     }
 
-    int new_value = static_cast<int>(ratio * static_cast<double>(maximum()));
-    new_value = qBound(minimum(), new_value, maximum());
-    if (new_value != value())
-    {
-        setValue(new_value);
-        emit value_changed(new_value);
-    }
+    change_value(static_cast<int>(ratio * static_cast<double>(maximum())));
 }

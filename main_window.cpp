@@ -1,6 +1,7 @@
 #include <QDebug>
 #include <QAbstractItemView>
 #include <QAbstractButton>
+#include <QApplication>
 #include <QDateTime>
 #include <QDragEnterEvent>
 #include <QDir>
@@ -52,6 +53,7 @@ constexpr int k_resume_prompt_minimum_second = 10;
 constexpr int k_resume_prompt_near_end_margin_second = 30;
 constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
+constexpr int k_sequential_failure_limit = 20;
 constexpr int k_playlist_item_type_role = Qt::UserRole;
 constexpr int k_playlist_id_role = Qt::UserRole + 1;
 constexpr int k_playlist_row_role = Qt::UserRole + 2;
@@ -279,6 +281,21 @@ QRect default_main_window_geometry(const QSize &window_size)
     const QPoint top_left(available.center().x() - bounded_size.width() / 2,
                           available.center().y() - bounded_size.height() / 2);
     return QRect(top_left, bounded_size);
+}
+
+bool may_contain_media(const QList<QUrl> &urls)
+{
+    return std::any_of(urls.cbegin(),
+                       urls.cend(),
+                       [](const QUrl &url)
+                       {
+                           if (!url.isLocalFile())
+                           {
+                               return false;
+                           }
+                           const QFileInfo file_info(url.toLocalFile());
+                           return supported_media_extensions().contains(file_info.suffix().toLower()) || file_info.isDir();
+                       });
 }
 
 QStringList collect_media_files_from_directory(const QString &directory_path)
@@ -1411,7 +1428,7 @@ void main_window::install_playback_shortcuts(QWidget *target)
                              return;
                          }
                          LOG_INFO("key up pressed");
-                         volume_meter_->setValue(qBound(0, volume_meter_->value() + 5, 100));
+                         volume_meter_->change_value(volume_meter_->value() + 5);
                      });
     install_shortcut(QKeySequence(Qt::Key_Down),
                      [this]()
@@ -1421,7 +1438,7 @@ void main_window::install_playback_shortcuts(QWidget *target)
                              return;
                          }
                          LOG_INFO("key down pressed");
-                         volume_meter_->setValue(qBound(0, volume_meter_->value() - 5, 100));
+                         volume_meter_->change_value(volume_meter_->value() - 5);
                      });
     install_shortcut(QKeySequence(Qt::Key_Escape),
                      [this]()
@@ -2378,7 +2395,7 @@ bool main_window::handle_file_drop(QObject *watched, QEvent *event)
     {
         auto *drag_enter_event = static_cast<QDragEnterEvent *>(event);
         const QMimeData *mime_data = drag_enter_event->mimeData();
-        if (mime_data == nullptr || local_media_files_from_urls(mime_data->urls()).isEmpty())
+        if (mime_data == nullptr || !may_contain_media(mime_data->urls()))
         {
             return false;
         }
@@ -2391,7 +2408,7 @@ bool main_window::handle_file_drop(QObject *watched, QEvent *event)
     {
         auto *drag_move_event = static_cast<QDragMoveEvent *>(event);
         const QMimeData *mime_data = drag_move_event->mimeData();
-        if (mime_data == nullptr || local_media_files_from_urls(mime_data->urls()).isEmpty())
+        if (mime_data == nullptr || !may_contain_media(mime_data->urls()))
         {
             return false;
         }
@@ -2675,7 +2692,13 @@ void main_window::save_current_playback_progress(bool force)
     }
 
     int current_second = qMax(0, static_cast<int>(current));
-    if (duration_ > 1.0 && current >= duration_ - 2.0)
+    const bool watched_to_end = duration_ > 1.0 && current >= duration_ - 2.0;
+    if (keep_saved_progress_ && !watched_to_end && current_second < k_resume_prompt_minimum_second)
+    {
+        return;
+    }
+    keep_saved_progress_ = false;
+    if (watched_to_end)
     {
         current_second = 0;
     }
@@ -2688,28 +2711,26 @@ void main_window::save_current_playback_progress(bool force)
     last_saved_progress_second_ = current_second;
 
     QSettings settings(k_settings_org, k_settings_app);
+    if (watched_to_end)
+    {
+        settings.remove(legacy_playback_position_key(current_media_path_));
+    }
     settings.setValue(playlist_playback_position_key(current_playback_playlist_id_, current_media_path_), current_second);
     save_playback_history_entry(current_second);
 }
 
 void main_window::restore_playback_progress(const QString &path, bool allow_prompt)
 {
+    keep_saved_progress_ = false;
     if (demuxer_ == nullptr || slider_seek_ == nullptr || lbl_time_ == nullptr)
     {
         return;
     }
 
     QSettings settings(k_settings_org, k_settings_app);
-    int saved_second = settings.value(playlist_playback_position_key(current_playback_playlist_id_, path), 0).toInt();
-    if (saved_second <= 0)
-    {
-        saved_second = settings.value(legacy_playback_position_key(path), 0).toInt();
-    }
-    if (saved_second <= 0)
-    {
-        return;
-    }
-
+    // 记录为 0 表示应从头播放，只有完全没有记录时才沿用旧版全局记录。
+    const QVariant legacy_second = settings.value(legacy_playback_position_key(path), 0);
+    const int saved_second = settings.value(playlist_playback_position_key(current_playback_playlist_id_, path), legacy_second).toInt();
     if (saved_second < k_resume_prompt_minimum_second)
     {
         return;
@@ -2725,6 +2746,8 @@ void main_window::restore_playback_progress(const QString &path, bool allow_prom
 
     if (!allow_prompt)
     {
+        // 短暂路过不应丢掉断点，等新位置本身达到可恢复的长度再覆盖。
+        keep_saved_progress_ = true;
         return;
     }
 
@@ -2894,7 +2917,46 @@ void main_window::open_files_into_playlist(const QString &playlist_id, const QSt
     }
 
     refresh_playlist_view();
+    update_playlist_buttons();
     save_playlist_state();
+}
+
+void main_window::open_media(const QList<QUrl> &urls)
+{
+    QWidget *window = is_video_fullscreen() ? video_fullscreen_window_ : this;
+    window->setWindowState(window->windowState() & ~Qt::WindowMinimized);
+    window->raise();
+    window->activateWindow();
+    if (!urls.isEmpty())
+    {
+        play_opened_media(urls);
+    }
+}
+
+void main_window::play_opened_media(const QList<QUrl> &urls)
+{
+    // 对话框和菜单持有播放列表的快照，等它们关闭后再修改，否则新增项会被覆盖。
+    if (QApplication::activeModalWidget() != nullptr || QApplication::activePopupWidget() != nullptr)
+    {
+        QTimer::singleShot(100, this, [this, urls]() { play_opened_media(urls); });
+        return;
+    }
+
+    QStringList files;
+    for (const QUrl &url : urls)
+    {
+        const QString path = normalize_media_path(url.toLocalFile());
+        files.append(QFileInfo(path).isDir() ? collect_media_files_from_directory(path) : QStringList(path));
+    }
+    if (files.isEmpty())
+    {
+        LOG_INFO("open media found no media files");
+        return;
+    }
+
+    const QString playlist_id = active_playlist_id();
+    open_files_into_playlist(playlist_id, files);
+    play_playlist_item(playlist_id, playlist_store_.index_of_path(playlist_id, files.first()));
 }
 
 void main_window::on_create_playlist()
@@ -2958,6 +3020,12 @@ void main_window::on_stop_pressed()
 void main_window::on_toggle_fullscreen()
 {
     LOG_INFO("toggle fullscreen");
+    // 按钮在全屏期间始终可用，因此这里只会拦下进入全屏，不影响退出。
+    if (!btn_video_fullscreen_->isEnabled())
+    {
+        QToolTip::showText(QCursor::pos(), btn_video_fullscreen_->toolTip(), this);
+        return;
+    }
     is_video_fullscreen() ? exit_video_fullscreen() : enter_video_fullscreen();
 }
 
@@ -3048,10 +3116,18 @@ void main_window::on_save_screenshot()
         return;
     }
 
+    // 对话框打开期间播放仍在继续，先取下此刻的画面。
+    const QImage image = video_widget_->capture_frame();
+
     QWidget *dialog_parent = this;
     if (is_video_fullscreen() && video_fullscreen_window_ != nullptr)
     {
         dialog_parent = video_fullscreen_window_;
+    }
+    if (image.isNull())
+    {
+        QMessageBox::critical(dialog_parent, "错误", "保存截图失败");
+        return;
     }
 
     QString pictures_dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
@@ -3072,17 +3148,27 @@ void main_window::on_save_screenshot()
 
     const QString timestamp = QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
     const QString default_path = QDir(pictures_dir).filePath(QString("%1_%2.png").arg(base_name, timestamp));
-    QString output_path = QFileDialog::getSaveFileName(dialog_parent, "保存截图", default_path, "PNG 图片 (*.png)");
-    if (output_path.isEmpty())
+    QString output_path;
+    bool confirmed = false;
+    while (!confirmed)
     {
-        return;
-    }
-    if (!output_path.endsWith(".png", Qt::CaseInsensitive))
-    {
-        output_path += ".png";
+        output_path = QFileDialog::getSaveFileName(dialog_parent, "保存截图", default_path, "PNG 图片 (*.png)");
+        if (output_path.isEmpty())
+        {
+            return;
+        }
+        confirmed = true;
+        if (!output_path.endsWith(".png", Qt::CaseInsensitive))
+        {
+            // 文件对话框只确认过用户输入的名称，补上扩展名后需要重新确认。
+            output_path += ".png";
+            confirmed = !QFileInfo::exists(output_path) ||
+                        QMessageBox::question(dialog_parent, "保存截图", QString("%1 已存在，是否覆盖？").arg(QDir::toNativeSeparators(output_path))) ==
+                            QMessageBox::Yes;
+        }
     }
 
-    if (!video_widget_->save_current_frame(output_path))
+    if (!image.save(output_path, "PNG"))
     {
         QMessageBox::critical(dialog_parent, "错误", "保存截图失败");
         return;
@@ -3236,16 +3322,8 @@ void main_window::execute_seek(double target)
     demuxer_->seek(target);
     if (clock_ != nullptr)
     {
-        int seek_serial = clock_->serial();
-        if (audio_pkt_queue_ != nullptr && demuxer_->audio_index() >= 0)
-        {
-            seek_serial = audio_pkt_queue_->serial();
-        }
-        else if (video_pkt_queue_ != nullptr)
-        {
-            seek_serial = video_pkt_queue_->serial();
-        }
-        clock_->set(target, seek_serial);
+        // 停在目标处，由跳转后最先输出的音频或画面重新驱动。
+        clock_->set(target, -1);
     }
     update_seek_display(target);
 }
@@ -3326,18 +3404,32 @@ void main_window::play_playlist_item(const QString &playlist_id, int row, bool a
         return;
     }
 
-    const QString path = entry->paths[row];
-    if (path.isEmpty())
+    if (!start_playlist_item(playlist_id, row, allow_resume_prompt))
     {
-        return;
+        show_open_error("打开媒体文件失败");
     }
+}
+
+void main_window::show_open_error(const QString &message)
+{
+    QMessageBox::critical(is_video_fullscreen() ? video_fullscreen_window_ : this, "错误", message);
+}
+
+bool main_window::start_playlist_item(const QString &playlist_id, int row, bool allow_resume_prompt)
+{
+    const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
 
     stop_play();
+    // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
+    playlist_store_.set_active_playlist(playlist_id);
+    playlist_store_.set_current_row(playlist_id, row);
     if (!start_play(path.toStdString()))
     {
         LOG_ERROR("failed to start play for {}", path.toStdString());
-        QMessageBox::critical(this, "错误", "打开媒体文件失败");
-        return;
+        refresh_playlist_view();
+        update_playlist_buttons();
+        save_playlist_state();
+        return false;
     }
 
     current_media_path_ = path;
@@ -3345,8 +3437,6 @@ void main_window::play_playlist_item(const QString &playlist_id, int row, bool a
     current_playback_playlist_id_ = playlist_id;
     current_playback_row_ = row;
     record_playback_history_open(path);
-    playlist_store_.set_active_playlist(playlist_id);
-    playlist_store_.set_current_row(playlist_id, row);
     refresh_playlist_view();
     update_playlist_buttons();
     save_playlist_state();
@@ -3361,6 +3451,7 @@ void main_window::play_playlist_item(const QString &playlist_id, int row, bool a
     }
     set_media_title_text(display_name);
     update_media_info_overlay();
+    return true;
 }
 
 void main_window::play_playlist_row(int row, bool allow_resume_prompt) { play_playlist_item(active_playlist_id(), row, allow_resume_prompt); }
@@ -3383,23 +3474,40 @@ void main_window::update_playlist_buttons()
     }
 }
 
-void main_window::finish_playback()
+bool main_window::continue_sequential_playback()
 {
     const QString playlist_id = playback_playlist_id();
     const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id);
-    const int current_row = playback_playlist_row();
-    if (btn_sequential_playback_ != nullptr && btn_sequential_playback_->isChecked() && entry != nullptr)
+    if (btn_sequential_playback_ == nullptr || !btn_sequential_playback_->isChecked() || entry == nullptr)
     {
-        const int next_row = current_row + 1;
-        if (next_row >= 0 && next_row < entry->paths.size())
+        return false;
+    }
+
+    const int next_row = playback_playlist_row() + 1;
+    const int end_row = std::min(static_cast<int>(entry->paths.size()), next_row + k_sequential_failure_limit);
+    if (next_row >= end_row)
+    {
+        return false;
+    }
+
+    for (int row = next_row; row < end_row; ++row)
+    {
+        LOG_INFO("playback reached end continuing to row {}", row);
+        if (start_playlist_item(playlist_id, row, false))
         {
-            if (!entry->paths[next_row].isEmpty())
-            {
-                LOG_INFO("playback reached end continuing to next row {}", next_row);
-                play_playlist_item(playlist_id, next_row, false);
-                return;
-            }
+            return true;
         }
+    }
+
+    show_open_error(QString("后续 %1 个媒体文件均无法打开，已停止顺播").arg(end_row - next_row));
+    return true;
+}
+
+void main_window::finish_playback()
+{
+    if (continue_sequential_playback())
+    {
+        return;
     }
 
     LOG_INFO("playback reached end resetting ui");
@@ -3607,11 +3715,13 @@ bool main_window::start_play(const std::string &filepath)
     if (demuxer_->video_index() >= 0)
     {
         LOG_INFO("video stream found index {}", demuxer_->video_index());
+        video_widget_->set_stream_display(demuxer_->rotation(demuxer_->video_index()), demuxer_->sample_aspect_ratio(demuxer_->video_index()));
         if (!video_decoder_->open(demuxer_->codec_par(demuxer_->video_index()),
                                   video_pkt_queue_.get(),
                                   video_frame_queue_.get(),
                                   "Video",
-                                  hardware_decode_enabled_))
+                                  hardware_decode_enabled_,
+                                  demuxer_->time_base(demuxer_->video_index())))
         {
             LOG_ERROR("failed to open video decoder");
             return false;
@@ -3621,23 +3731,35 @@ bool main_window::start_play(const std::string &filepath)
     if (demuxer_->audio_index() >= 0)
     {
         LOG_INFO("audio stream found index {}", demuxer_->audio_index());
-        if (!audio_decoder_->open(demuxer_->codec_par(demuxer_->audio_index()), audio_pkt_queue_.get(), audio_frame_queue_.get(), "Audio"))
-        {
-            LOG_ERROR("failed to open audio decoder");
-            return false;
-        }
-    }
-
-    if (demuxer_->audio_index() >= 0)
-    {
         audio_backend_ = std::make_unique<sdl_audio_backend>();
-        if (!audio_backend_->init(audio_frame_queue_.get(), audio_pkt_queue_.get(), demuxer_->time_base(demuxer_->audio_index()), clock_.get()))
+        const bool has_picture_stream = demuxer_->video_index() >= 0 && !demuxer_->is_attached_picture(demuxer_->video_index());
+        const AVRational audio_time_base = demuxer_->time_base(demuxer_->audio_index());
+        if (audio_decoder_->open(demuxer_->codec_par(demuxer_->audio_index()),
+                                 audio_pkt_queue_.get(),
+                                 audio_frame_queue_.get(),
+                                 "Audio",
+                                 false,
+                                 audio_time_base) &&
+            audio_backend_->init(audio_frame_queue_.get(), audio_pkt_queue_.get(), audio_time_base, clock_.get()))
         {
-            LOG_ERROR("failed to init audio backend");
+            audio_backend_->set_playback_rate(playback_rate_);
+            audio_backend_->set_volume(volume_meter_ != nullptr ? volume_meter_->value() : 80);
+            if (has_picture_stream)
+            {
+                audio_decoder_->start_after(video_decoder_.get());
+            }
+        }
+        else if (has_picture_stream)
+        {
+            LOG_WARN("audio unavailable, playing video without sound");
+            audio_backend_.reset();
+            demuxer_->disable_audio();
+        }
+        else
+        {
+            LOG_ERROR("failed to open audio");
             return false;
         }
-        audio_backend_->set_playback_rate(playback_rate_);
-        audio_backend_->set_volume(volume_meter_ != nullptr ? volume_meter_->value() : 80);
     }
 
     if (demuxer_->video_index() >= 0)

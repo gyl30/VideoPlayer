@@ -17,11 +17,12 @@ class safe_queue
 
     ~safe_queue() { abort(); }
 
-    bool push(T value)
+    // force 允许越过容量上限，由调用方自行约束总量。
+    bool push(T value, bool force = false)
     {
         std::unique_lock<std::mutex> lock(mutex_);
 
-        cond_not_full_.wait(lock, [this] { return queue_.size() < max_size_ || abort_flag_.load(); });
+        cond_not_full_.wait(lock, [this, force] { return force || queue_.size() < max_size_ || abort_flag_.load(); });
 
         if (abort_flag_.load())
         {
@@ -79,6 +80,12 @@ class safe_queue
     {
         std::lock_guard<std::mutex> lock(mutex_);
         return queue_.empty();
+    }
+
+    [[nodiscard]] bool full()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return queue_.size() >= max_size_;
     }
 
     [[nodiscard]] int serial() const { return serial_.load(); }

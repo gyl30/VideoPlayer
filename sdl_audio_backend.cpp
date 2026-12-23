@@ -1,8 +1,8 @@
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include "sdl_audio_backend.h"
 #include "log.h"
+#include "scoped_exit.h"
 
 extern "C"
 {
@@ -10,19 +10,25 @@ extern "C"
 #include <libavfilter/buffersrc.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
-#include <libavutil/samplefmt.h>
+#include <libavutil/mem.h>
 }
 
 namespace
 {
-double frame_pts_seconds(const AVFrame *frame, AVRational time_base)
-{
-    if (frame == nullptr || frame->pts == AV_NOPTS_VALUE)
-    {
-        return 0.0;
-    }
-    return static_cast<double>(frame->pts) * av_q2d(time_base);
-}
+double frame_pts_seconds(const AVFrame *frame, AVRational time_base) { return static_cast<double>(frame->pts) * av_q2d(time_base); }
+
+constexpr double k_rate_epsilon = 0.0001;
+// 小于此值的时间戳误差视为容器精度或编码抖动，平滑修正而不插入静音。
+constexpr double k_gap_seconds = 0.1;
+// 超出这两个范围的跳变是时间戳断裂而非真实空洞，声音继续连续播放。
+constexpr double k_max_gap_seconds = 600.0;
+constexpr double k_max_overlap_seconds = 1.0;
+constexpr double k_timestamp_correction_ratio = 0.1;
+constexpr double k_silence_tolerance_seconds = 0.02;
+constexpr std::chrono::milliseconds k_starvation_poll_interval(5);
+constexpr int k_max_starved_polls = 4;
+// 更多声道没有公认的默认布局。
+constexpr int k_max_default_layout_channels = 8;
 
 double normalize_playback_rate(double rate)
 {
@@ -37,20 +43,74 @@ double normalize_playback_rate(double rate)
     return rate;
 }
 
-int frame_channels_compat(const AVFrame *frame)
+struct audio_source_format
 {
-    if (frame == nullptr)
-    {
-        return 0;
-    }
+    std::string buffer_args;
+    int channels = 0;
+    bool has_layout = false;
+};
 
+audio_source_format describe_source(const AVFrame *frame, AVRational time_base)
+{
+    audio_source_format format;
+    std::string layout_args;
 #if LIBAVUTIL_VERSION_MAJOR >= 57
-    return frame->ch_layout.nb_channels;
+    format.channels = frame->ch_layout.nb_channels;
+    AVChannelLayout layout{};
+    if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC && format.channels <= k_max_default_layout_channels)
+    {
+        av_channel_layout_default(&layout, format.channels);
+    }
+    else
+    {
+        av_channel_layout_copy(&layout, &frame->ch_layout);
+    }
+    format.has_layout = layout.order != AV_CHANNEL_ORDER_UNSPEC;
+    char description[256] = {0};
+    av_channel_layout_describe(&layout, description, sizeof(description));
+    av_channel_layout_uninit(&layout);
+    layout_args = std::string(":channel_layout=") + description;
 #else
-    return frame->channels;
+    format.channels = frame->channels;
+    uint64_t layout = frame->channel_layout;
+    if (layout == 0 && format.channels <= k_max_default_layout_channels)
+    {
+        layout = static_cast<uint64_t>(av_get_default_channel_layout(format.channels));
+    }
+    format.has_layout = layout != 0;
+    layout_args = ":channels=" + std::to_string(format.channels);
+    if (format.has_layout)
+    {
+        layout_args += ":channel_layout=" + std::to_string(layout);
+    }
 #endif
+
+    format.buffer_args = "time_base=" + std::to_string(time_base.num) + "/" + std::to_string(time_base.den) +
+                         ":sample_rate=" + std::to_string(frame->sample_rate) + ":sample_fmt=" + std::to_string(frame->format) + layout_args;
+    return format;
 }
-}  // namespace
+
+// 按声道序号下混，不依赖布局：中置与低音两侧都给，其余奇偶分到左右；“<”让 pan 归一化增益以免削波。
+std::string downmix_filter(int channels)
+{
+    std::string left;
+    std::string right;
+    for (int channel = 0; channel < channels; ++channel)
+    {
+        const std::string term = "+c" + std::to_string(channel);
+        const bool center = channel == 2 || channel == 3;
+        if (center || channel % 2 == 0)
+        {
+            left += term;
+        }
+        if (center || channel % 2 == 1)
+        {
+            right += term;
+        }
+    }
+    return "pan=stereo|c0<" + left.substr(1) + "|c1<" + right.substr(1) + ",";
+}
+}    // namespace
 
 sdl_audio_backend::~sdl_audio_backend()
 {
@@ -68,24 +128,14 @@ bool sdl_audio_backend::init(safe_queue<std::shared_ptr<media_frame>> *frame_que
     packet_queue_ = packet_queue;
     time_base_ = tb;
     clock_ = clk;
-    queued_pcm_bytes_ = 0;
     stop_.store(false);
+    finished_serial_.store(-1);
     playback_rate_.store(1.0);
-    config_generation_.store(0);
-    flush_generation_.store(0);
-    filter_src_rate_ = 0;
-    filter_src_fmt_ = AV_SAMPLE_FMT_NONE;
-    filter_playback_rate_ = 1.0;
-    filter_sink_time_base_ = AVRational{0, 1};
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-    av_channel_layout_uninit(&filter_src_layout_);
-    av_channel_layout_default(&filter_src_layout_, 0);
-#else
-    filter_src_layout_ = 0;
-#endif
+    position_serial_ = -1;
 
     clear_pcm_queue();
     destroy_filter_graph();
+    reset_timeline();
 
     if (SDL_Init(SDL_INIT_AUDIO) != 0)
     {
@@ -110,6 +160,9 @@ bool sdl_audio_backend::init(safe_queue<std::shared_ptr<media_frame>> *frame_que
         return false;
     }
 
+    // 媒体时间从 0 开始；不能以首个音频时间戳为起点，否则音轨晚于视频时会跳过片头。
+    clock_->set(0.0, packet_queue_->serial());
+
     process_thread_ = std::thread([this]() { process_audio(); });
 
     SDL_PauseAudioDevice(audio_dev_, 0);
@@ -129,16 +182,13 @@ void sdl_audio_backend::set_playback_rate(double rate)
 {
     const double normalized_rate = normalize_playback_rate(rate);
     const double current_rate = playback_rate_.load();
-    if (std::abs(current_rate - normalized_rate) < 0.0001)
+    if (std::abs(current_rate - normalized_rate) < k_rate_epsilon)
     {
         return;
     }
 
     LOG_INFO("sdl audio backend playback rate {} -> {}", current_rate, normalized_rate);
     playback_rate_.store(normalized_rate);
-    config_generation_.fetch_add(1);
-    trim_pcm_queue_for_rate_change();
-    pcm_cond_.notify_all();
 }
 
 void sdl_audio_backend::set_volume(int percent)
@@ -166,15 +216,16 @@ void sdl_audio_backend::set_volume(int percent)
 void sdl_audio_backend::flush()
 {
     LOG_INFO("sdl audio backend flushing queued audio");
-    flush_generation_.fetch_add(1);
     clear_pcm_queue();
-    pcm_cond_.notify_all();
 }
 
 void sdl_audio_backend::close()
 {
     LOG_INFO("sdl audio backend closing");
-    stop_.store(true);
+    {
+        std::lock_guard<std::mutex> lock(pcm_mutex_);
+        stop_.store(true);
+    }
     pcm_cond_.notify_all();
 
     if (frame_queue_ != nullptr)
@@ -213,49 +264,52 @@ void sdl_audio_backend::audio_callback_static(void *userdata, Uint8 *stream, int
 void sdl_audio_backend::audio_callback(Uint8 *stream, int len)
 {
     SDL_memset(stream, 0, static_cast<size_t>(len));
-    const int callback_len = len;
-    const double output_latency_seconds =
-        static_cast<double>(2 * callback_len) / static_cast<double>(k_output_sample_rate * k_output_bytes_per_frame);
+    const double buffer_seconds = static_cast<double>(len) / static_cast<double>(k_output_sample_rate * k_output_bytes_per_frame);
 
     std::lock_guard<std::mutex> lock(pcm_mutex_);
 
-    while (len > 0 && !pcm_queue_.empty())
+    double rate = playback_rate_.load();
+    while (len > 0)
     {
-        while (!pcm_queue_.empty() && packet_queue_ != nullptr && pcm_queue_.front().serial != packet_queue_->serial())
-        {
-            const size_t stale_size = pcm_queue_.front().data.size();
-            queued_pcm_bytes_ = queued_pcm_bytes_ > stale_size ? queued_pcm_bytes_ - stale_size : 0;
-            pcm_queue_.pop_front();
-        }
+        drop_stale_chunks();
         if (pcm_queue_.empty())
         {
+            if (position_serial_ != packet_queue_->serial())
+            {
+                // 跳转后尚无数据，时钟由跳转目标自行走时。
+                clock_->set_rate(playback_rate_.load());
+                return;
+            }
+            rate = playback_rate_.load();
+            position_ += static_cast<double>(len / k_output_bytes_per_frame) / k_output_sample_rate * rate;
             break;
         }
 
         pcm_chunk &chunk = pcm_queue_.front();
-        const int bytes_left = static_cast<int>(chunk.data.size() - chunk.offset);
-        const int bytes_to_write = std::min(bytes_left, len);
-
-        if (clock_ != nullptr)
+        if (position_serial_ != chunk.serial)
         {
-            if (std::abs(clock_->rate() - chunk.playback_rate) >= 0.0001)
-            {
-                clock_->set_rate(chunk.playback_rate);
-            }
-            const double submitted_frames =
-                static_cast<double>((chunk.offset + static_cast<size_t>(bytes_to_write)) / static_cast<size_t>(k_output_bytes_per_frame));
-            const double submitted_media_seconds = (submitted_frames / static_cast<double>(k_output_sample_rate)) * chunk.playback_rate;
-            const double latency_media_seconds = output_latency_seconds * chunk.playback_rate;
-            const double pts = chunk.pts + submitted_media_seconds - latency_media_seconds;
-            clock_->set(pts, chunk.serial);
+            locate_playback_position(chunk, buffer_seconds);
         }
 
-        SDL_MixAudioFormat(stream,
-                           chunk.data.data() + chunk.offset,
-                           AUDIO_S16SYS,
-                           static_cast<Uint32>(bytes_to_write),
-                           volume_.load());
+        const double chunk_position =
+            chunk.pts + (static_cast<double>(chunk.offset / k_output_bytes_per_frame) / k_output_sample_rate * chunk.playback_rate);
+        const double silence_seconds = chunk_position - position_;
+        if (silence_seconds > k_silence_tolerance_seconds)
+        {
+            rate = playback_rate_.load();
+            const double silence_frames = std::ceil(silence_seconds / rate * k_output_sample_rate);
+            const int frames = static_cast<int>(std::min(silence_frames, static_cast<double>(len / k_output_bytes_per_frame)));
+            position_ += static_cast<double>(frames) / k_output_sample_rate * rate;
+            stream += frames * k_output_bytes_per_frame;
+            len -= frames * k_output_bytes_per_frame;
+            continue;
+        }
 
+        rate = chunk.playback_rate;
+        const int bytes_to_write = std::min(static_cast<int>(chunk.data.size() - chunk.offset), len);
+        SDL_MixAudioFormat(stream, chunk.data.data() + chunk.offset, AUDIO_S16SYS, static_cast<Uint32>(bytes_to_write), volume_.load());
+
+        position_ = chunk_position + (static_cast<double>(bytes_to_write / k_output_bytes_per_frame) / k_output_sample_rate * rate);
         chunk.offset += static_cast<size_t>(bytes_to_write);
         stream += bytes_to_write;
         len -= bytes_to_write;
@@ -267,67 +321,52 @@ void sdl_audio_backend::audio_callback(Uint8 *stream, int len)
             pcm_cond_.notify_all();
         }
     }
+
+    // 本次写入的末尾要再过两个设备缓冲区才会发声。
+    clock_->set_rate(rate);
+    clock_->advance(position_ - (2 * buffer_seconds * rate), position_serial_);
+}
+
+void sdl_audio_backend::drop_stale_chunks()
+{
+    while (!pcm_queue_.empty() && pcm_queue_.front().serial != packet_queue_->serial())
+    {
+        queued_pcm_bytes_ -= pcm_queue_.front().data.size();
+        pcm_queue_.pop_front();
+        pcm_cond_.notify_all();
+    }
+}
+
+void sdl_audio_backend::locate_playback_position(const pcm_chunk &chunk, double buffer_seconds)
+{
+    const double clock_pts = clock_->get();
+    // 跳转后以实际落点为准；开播时时钟可能已因等待解码走过几十毫秒，此时不倒退。
+    const bool landed_early = chunk.serial > 0 && chunk.pts < clock_pts;
+    if (clock_->serial() != chunk.serial || landed_early)
+    {
+        clock_->set(chunk.pts, chunk.serial);
+        position_ = chunk.pts;
+    }
+    else
+    {
+        position_ = clock_pts + (buffer_seconds * playback_rate_.load());
+    }
+    position_serial_ = chunk.serial;
 }
 
 void sdl_audio_backend::process_audio()
 {
     LOG_INFO("sdl audio backend process loop started");
 
-    uint64_t active_generation = config_generation_.load();
-    uint64_t active_flush_generation = flush_generation_.load();
-    double media_cursor = 0.0;
-    bool media_cursor_valid = false;
-    auto take_flush_request = [&]()
-    {
-        const uint64_t requested_flush_generation = flush_generation_.load();
-        if (requested_flush_generation == active_flush_generation)
-        {
-            return false;
-        }
-
-        active_flush_generation = requested_flush_generation;
-        active_generation = config_generation_.load();
-        media_cursor = 0.0;
-        media_cursor_valid = false;
-        return true;
-    };
-
+    std::shared_ptr<media_frame> frame;
     while (!stop_.load())
     {
-        {
-            std::unique_lock<std::mutex> pcm_lock(pcm_mutex_);
-            pcm_cond_.wait_for(
-                pcm_lock,
-                std::chrono::milliseconds(10),
-                [this]() { return stop_.load() || queued_pcm_bytes_ < k_max_pcm_queue_bytes; });
-        }
-
-        if (stop_.load())
+        wait_for_frame();
+        if (!frame_queue_->pop(frame))
         {
             break;
         }
-
-        std::shared_ptr<media_frame> frame;
-        if (!frame_queue_->pop(frame))
-        {
-            if (stop_.load())
-            {
-                break;
-            }
-            continue;
-        }
-
         if (frame == nullptr)
-        {
-            continue;
-        }
-
-        if (take_flush_request())
-        {
-            destroy_filter_graph();
-        }
-
-        if (!frame->flush() && frame->serial() != packet_queue_->serial())
         {
             continue;
         }
@@ -338,203 +377,201 @@ void sdl_audio_backend::process_audio()
             finished_serial_.store(-1);
             clear_pcm_queue();
             destroy_filter_graph();
-            active_generation = config_generation_.load();
-            active_flush_generation = flush_generation_.load();
-            media_cursor = 0.0;
-            media_cursor_valid = false;
+            reset_timeline();
             continue;
         }
 
-        if (frame->eof() && filter_graph_ == nullptr)
+        if (frame->serial() != packet_queue_->serial())
         {
-            finished_pts_.store(0.0);
-            finished_serial_.store(frame->serial());
             continue;
-        }
-
-        AVFrame *input_frame = nullptr;
-        const double playback_rate = playback_rate_.load();
-        if (!frame->eof())
-        {
-            const uint64_t target_generation = config_generation_.load();
-            if (target_generation != active_generation)
-            {
-                active_generation = target_generation;
-            }
-
-            if (!media_cursor_valid && frame->raw()->pts != AV_NOPTS_VALUE)
-            {
-                media_cursor = frame_pts_seconds(frame->raw(), time_base_);
-                media_cursor_valid = true;
-            }
-            if (filter_graph_ == nullptr || !filter_matches_frame(frame->raw()))
-            {
-                destroy_filter_graph();
-                if (!configure_filter_graph(frame->raw(), playback_rate))
-                {
-                    LOG_ERROR("audio process thread failed to configure filter graph");
-                    continue;
-                }
-            }
-            else if (std::abs(filter_playback_rate_ - playback_rate) >= 0.0001)
-            {
-                if (!update_filter_playback_rate(playback_rate))
-                {
-                    destroy_filter_graph();
-                    if (!configure_filter_graph(frame->raw(), playback_rate))
-                    {
-                        LOG_ERROR("audio process thread failed to reconfigure filter graph");
-                        continue;
-                    }
-                }
-            }
-
-            input_frame = av_frame_clone(frame->raw());
-            if (input_frame == nullptr)
-            {
-                LOG_ERROR("audio process thread failed to clone input frame");
-                continue;
-            }
-            if (input_frame->pts != AV_NOPTS_VALUE)
-            {
-                input_frame->pts = av_rescale_q(input_frame->pts, time_base_, k_filter_time_base);
-            }
-        }
-
-        const int add_ret = av_buffersrc_add_frame_flags(buffersrc_ctx_, input_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
-        av_frame_free(&input_frame);
-        if (add_ret < 0)
-        {
-            LOG_ERROR("audio process thread failed to feed filter graph code {}", add_ret);
-            continue;
-        }
-
-        while (!stop_.load())
-        {
-            if (take_flush_request())
-            {
-                break;
-            }
-
-            AVFrame *filtered_frame = av_frame_alloc();
-            if (filtered_frame == nullptr)
-            {
-                LOG_ERROR("audio process thread failed to allocate filtered frame");
-                break;
-            }
-
-            const int sink_ret = av_buffersink_get_frame(buffersink_ctx_, filtered_frame);
-            if (sink_ret == AVERROR(EAGAIN) || sink_ret == AVERROR_EOF)
-            {
-                av_frame_free(&filtered_frame);
-                break;
-            }
-            if (sink_ret < 0)
-            {
-                LOG_ERROR("audio process thread failed to pull filtered frame code {}", sink_ret);
-                av_frame_free(&filtered_frame);
-                break;
-            }
-
-            if (take_flush_request())
-            {
-                av_frame_free(&filtered_frame);
-                break;
-            }
-
-            const int buffer_size =
-                av_samples_get_buffer_size(nullptr, k_output_channels, filtered_frame->nb_samples, AV_SAMPLE_FMT_S16, 1);
-            if (buffer_size <= 0)
-            {
-                av_frame_free(&filtered_frame);
-                continue;
-            }
-
-            const int total_frames = buffer_size / k_output_bytes_per_frame;
-            double chunk_base_pts = media_cursor;
-            if (!media_cursor_valid)
-            {
-                const AVRational output_time_base =
-                    (filter_sink_time_base_.num > 0 && filter_sink_time_base_.den > 0) ? filter_sink_time_base_ : k_filter_time_base;
-                chunk_base_pts = frame_pts_seconds(filtered_frame, output_time_base);
-                media_cursor = chunk_base_pts;
-                media_cursor_valid = true;
-            }
-            const uint8_t *chunk_src = filtered_frame->data[0];
-
-            const uint64_t pending_generation = config_generation_.load();
-            if (pending_generation != active_generation)
-            {
-                av_frame_free(&filtered_frame);
-                active_generation = pending_generation;
-                break;
-            }
-
-            int frames_offset = 0;
-            while (!stop_.load() && frames_offset < total_frames)
-            {
-                if (take_flush_request())
-                {
-                    break;
-                }
-
-                const int frames_this_chunk = std::min(k_output_chunk_frames, total_frames - frames_offset);
-                const size_t bytes_this_chunk = static_cast<size_t>(frames_this_chunk * k_output_bytes_per_frame);
-
-                pcm_chunk chunk;
-                chunk.data.resize(bytes_this_chunk);
-                std::copy_n(chunk_src + static_cast<ptrdiff_t>(frames_offset * k_output_bytes_per_frame),
-                            static_cast<ptrdiff_t>(bytes_this_chunk),
-                            chunk.data.data());
-                chunk.offset = 0;
-                chunk.pts = chunk_base_pts;
-                chunk.serial = frame->serial();
-                chunk.playback_rate = playback_rate;
-
-                const uint64_t inner_pending_generation = config_generation_.load();
-                if (inner_pending_generation != active_generation)
-                {
-                    active_generation = inner_pending_generation;
-                    break;
-                }
-
-                std::unique_lock<std::mutex> pcm_lock(pcm_mutex_);
-                pcm_cond_.wait(
-                    pcm_lock,
-                    [this, &chunk, &active_flush_generation]()
-                    {
-                        return stop_.load() || flush_generation_.load() != active_flush_generation ||
-                               (queued_pcm_bytes_ + chunk.data.size()) <= k_max_pcm_queue_bytes;
-                    });
-                if (stop_.load())
-                {
-                    break;
-                }
-                if (take_flush_request())
-                {
-                    break;
-                }
-
-                queued_pcm_bytes_ += chunk.data.size();
-                pcm_queue_.push_back(std::move(chunk));
-                pcm_cond_.notify_all();
-
-                chunk_base_pts += (static_cast<double>(frames_this_chunk) / static_cast<double>(k_output_sample_rate)) * playback_rate;
-                media_cursor = chunk_base_pts;
-                frames_offset += frames_this_chunk;
-            }
-
-            av_frame_free(&filtered_frame);
         }
 
         if (frame->eof())
         {
-            finished_pts_.store(media_cursor);
-            finished_serial_.store(frame->serial());
+            finish_stream(frame->serial());
+            continue;
         }
+
+        process_frame(frame->raw(), frame->serial());
     }
 
     LOG_INFO("sdl audio backend process loop finished");
+}
+
+void sdl_audio_backend::wait_for_frame()
+{
+    // 遇到空洞或音轨先结束时，下一帧可能很久才到，须先放出 atempo 滞留的尾音，否则它会迟到并拖住时钟。
+    // 解码只是慢几毫秒时不必重建滤镜图，故断粮持续一小段时间才处理。
+    int starved_polls = 0;
+    while (filter_graph_ != nullptr && !stop_.load() && frame_queue_->empty())
+    {
+        if (starved_polls >= k_max_starved_polls)
+        {
+            drain_filter_graph(timeline_serial_);
+            destroy_filter_graph();
+            return;
+        }
+        std::this_thread::sleep_for(k_starvation_poll_interval);
+        std::lock_guard<std::mutex> lock(pcm_mutex_);
+        starved_polls = queued_pcm_bytes_ < k_starving_pcm_bytes ? starved_polls + 1 : 0;
+    }
+}
+
+void sdl_audio_backend::finish_stream(int serial)
+{
+    drain_filter_graph(serial);
+    finished_pts_.store(input_end_);
+    finished_serial_.store(serial);
+}
+
+void sdl_audio_backend::process_frame(AVFrame *frame, int serial)
+{
+    const bool gap = advance_timeline(frame);
+    if (gap || describe_source(frame, time_base_).buffer_args != filter_source_args_)
+    {
+        drain_filter_graph(serial);
+        destroy_filter_graph();
+        if (gap)
+        {
+            input_end_ = frame_pts_seconds(frame, time_base_);
+        }
+        output_end_ = input_end_;
+        configure_filter_graph(frame);
+    }
+
+    timeline_serial_ = serial;
+    input_end_ += static_cast<double>(frame->nb_samples) / frame->sample_rate;
+    if (filter_graph_ == nullptr)
+    {
+        return;
+    }
+
+    const int ret = av_buffersrc_add_frame_flags(buffersrc_ctx_, frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+    if (ret < 0)
+    {
+        LOG_ERROR("audio process thread failed to feed filter graph code {}", ret);
+        return;
+    }
+    queue_filtered_frames(serial);
+}
+
+bool sdl_audio_backend::advance_timeline(const AVFrame *frame)
+{
+    const bool has_pts = frame->pts != AV_NOPTS_VALUE;
+    if (!timeline_valid_)
+    {
+        input_end_ = has_pts ? frame_pts_seconds(frame, time_base_) : clock_->get();
+        output_end_ = input_end_;
+        timeline_valid_ = true;
+        return false;
+    }
+    if (!has_pts)
+    {
+        return false;
+    }
+
+    const double error = frame_pts_seconds(frame, time_base_) - input_end_;
+    if (error > k_max_gap_seconds || error < -k_max_overlap_seconds)
+    {
+        return false;
+    }
+    if (error > k_gap_seconds)
+    {
+        return true;
+    }
+
+    const double correction = std::max(error, -k_gap_seconds) * k_timestamp_correction_ratio;
+    input_end_ += correction;
+    output_end_ += correction;
+    return false;
+}
+
+void sdl_audio_backend::reset_timeline()
+{
+    timeline_valid_ = false;
+    input_end_ = 0.0;
+    output_end_ = 0.0;
+}
+
+void sdl_audio_backend::drain_filter_graph(int serial)
+{
+    if (filter_graph_ == nullptr)
+    {
+        return;
+    }
+
+    const int ret = av_buffersrc_add_frame_flags(buffersrc_ctx_, nullptr, 0);
+    if (ret < 0)
+    {
+        LOG_ERROR("audio process thread failed to drain filter graph code {}", ret);
+        return;
+    }
+    queue_filtered_frames(serial);
+}
+
+void sdl_audio_backend::queue_filtered_frames(int serial)
+{
+    AVFrame *filtered_frame = av_frame_alloc();
+    if (filtered_frame == nullptr)
+    {
+        LOG_ERROR("audio process thread failed to allocate filtered frame");
+        return;
+    }
+
+    while (!stop_.load() && serial == packet_queue_->serial())
+    {
+        const double playback_rate = playback_rate_.load();
+        if (std::abs(filter_playback_rate_ - playback_rate) >= k_rate_epsilon)
+        {
+            update_filter_playback_rate(playback_rate);
+        }
+
+        const int ret = av_buffersink_get_frame(buffersink_ctx_, filtered_frame);
+        if (ret < 0)
+        {
+            if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF)
+            {
+                LOG_ERROR("audio process thread failed to pull filtered frame code {}", ret);
+            }
+            break;
+        }
+        queue_pcm(filtered_frame, serial);
+        av_frame_unref(filtered_frame);
+    }
+    av_frame_free(&filtered_frame);
+}
+
+void sdl_audio_backend::queue_pcm(const AVFrame *frame, int serial)
+{
+    int frames_offset = 0;
+    while (frames_offset < frame->nb_samples)
+    {
+        const int frames = std::min(k_output_chunk_frames, frame->nb_samples - frames_offset);
+        const uint8_t *source = frame->data[0] + (static_cast<ptrdiff_t>(frames_offset) * k_output_bytes_per_frame);
+
+        pcm_chunk chunk;
+        chunk.data.assign(source, source + (static_cast<ptrdiff_t>(frames) * k_output_bytes_per_frame));
+        chunk.pts = output_end_;
+        chunk.serial = serial;
+        chunk.playback_rate = filter_playback_rate_;
+
+        std::unique_lock<std::mutex> lock(pcm_mutex_);
+        const auto stale = [this, serial]() { return stop_.load() || serial != packet_queue_->serial(); };
+        // 序列号变化不会通知本条件变量，暂停中跳转时又没有回调取走数据，故定时复查。
+        while (!pcm_cond_.wait_for(
+            lock, std::chrono::milliseconds(10), [&]() { return stale() || queued_pcm_bytes_ + chunk.data.size() <= k_max_pcm_queue_bytes; }))
+        {
+        }
+        if (stale())
+        {
+            return;
+        }
+
+        queued_pcm_bytes_ += chunk.data.size();
+        pcm_queue_.push_back(std::move(chunk));
+        output_end_ += static_cast<double>(frames) / k_output_sample_rate * filter_playback_rate_;
+        frames_offset += frames;
+    }
 }
 
 void sdl_audio_backend::clear_pcm_queue()
@@ -545,256 +582,85 @@ void sdl_audio_backend::clear_pcm_queue()
     pcm_cond_.notify_all();
 }
 
-void sdl_audio_backend::trim_pcm_queue_for_rate_change()
-{
-    std::lock_guard<std::mutex> lock(pcm_mutex_);
-    if (pcm_queue_.empty())
-    {
-        queued_pcm_bytes_ = 0;
-        pcm_cond_.notify_all();
-        return;
-    }
-
-    pcm_chunk current = std::move(pcm_queue_.front());
-    pcm_queue_.clear();
-    queued_pcm_bytes_ = 0;
-
-    if (current.offset < current.data.size())
-    {
-        queued_pcm_bytes_ = current.data.size();
-        pcm_queue_.push_back(std::move(current));
-    }
-
-    pcm_cond_.notify_all();
-}
-
 void sdl_audio_backend::destroy_filter_graph()
 {
     buffersrc_ctx_ = nullptr;
     buffersink_ctx_ = nullptr;
-    tempo_ctx_ = nullptr;
-    filter_sink_time_base_ = AVRational{0, 1};
-
-    if (filter_graph_ != nullptr)
-    {
-        avfilter_graph_free(&filter_graph_);
-    }
-
-    filter_src_rate_ = 0;
-    filter_src_fmt_ = AV_SAMPLE_FMT_NONE;
-    filter_playback_rate_ = 1.0;
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-    av_channel_layout_uninit(&filter_src_layout_);
-    av_channel_layout_default(&filter_src_layout_, 0);
-#else
-    filter_src_layout_ = 0;
-#endif
+    avfilter_graph_free(&filter_graph_);
+    filter_source_args_.clear();
 }
 
-bool sdl_audio_backend::configure_filter_graph(const AVFrame *frame, double playback_rate)
+void sdl_audio_backend::configure_filter_graph(const AVFrame *frame)
 {
-    if (frame == nullptr)
+    const audio_source_format source = describe_source(frame, time_base_);
+    const bool configured = (source.has_layout && create_filter_graph(source.buffer_args, "")) ||
+                            (source.channels > 2 && create_filter_graph(source.buffer_args, downmix_filter(source.channels)));
+    if (!configured)
     {
-        return false;
+        LOG_ERROR("audio format unsupported, playing silence: {}", source.buffer_args);
     }
+    // 失败时也记下格式，同一格式的后续帧不再重试和报错。
+    filter_source_args_ = source.buffer_args;
+}
 
-    const AVFilter *abuffer = avfilter_get_by_name("abuffer");
-    const AVFilter *atempo = avfilter_get_by_name("atempo");
-    const AVFilter *aformat = avfilter_get_by_name("aformat");
-    const AVFilter *abuffersink = avfilter_get_by_name("abuffersink");
-    if (abuffer == nullptr || atempo == nullptr || aformat == nullptr || abuffersink == nullptr)
-    {
-        LOG_ERROR("audio filter graph missing required filters");
-        return false;
-    }
+bool sdl_audio_backend::create_filter_graph(const std::string &source_args, const std::string &filters)
+{
+    const double playback_rate = playback_rate_.load();
+    // atempo 前切成小块，使超长音频帧处理途中也能及时响应倍速变化。
+    const std::string description = filters + "asetnsamples=n=512:p=0,atempo=" + std::to_string(playback_rate) +
+                                    ",aformat=sample_fmts=s16:sample_rates=" + std::to_string(k_output_sample_rate) + ":channel_layouts=stereo";
 
+    AVFilterInOut *outputs = avfilter_inout_alloc();
+    AVFilterInOut *inputs = avfilter_inout_alloc();
     filter_graph_ = avfilter_graph_alloc();
-    if (filter_graph_ == nullptr)
-    {
-        LOG_ERROR("audio filter graph alloc failed");
-        return false;
-    }
+    DEFER({
+        avfilter_inout_free(&outputs);
+        avfilter_inout_free(&inputs);
+    });
 
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-    audio_channel_layout src_layout{};
-    if (frame->ch_layout.nb_channels == 0)
+    int ret = AVERROR(ENOMEM);
+    if (outputs != nullptr && inputs != nullptr && filter_graph_ != nullptr)
     {
-        av_channel_layout_default(&src_layout, frame_channels_compat(frame));
-    }
-    else if (av_channel_layout_copy(&src_layout, &frame->ch_layout) < 0)
-    {
-        LOG_ERROR("audio filter graph failed to copy source channel layout");
-        return false;
-    }
-
-    char layout_desc[128] = {0};
-    if (av_channel_layout_describe(&src_layout, layout_desc, sizeof(layout_desc)) < 0)
-    {
-        LOG_ERROR("audio filter graph failed to describe source channel layout");
-        av_channel_layout_uninit(&src_layout);
-        return false;
-    }
-#else
-    const audio_channel_layout src_layout =
-        frame->channel_layout != 0 ? frame->channel_layout : static_cast<uint64_t>(av_get_default_channel_layout(frame_channels_compat(frame)));
-    char layout_desc[64] = {0};
-    std::snprintf(layout_desc, sizeof(layout_desc), "0x%llx", static_cast<long long>(src_layout));
-#endif
-
-    char buffer_args[256] = {0};
-    std::snprintf(buffer_args,
-                  sizeof(buffer_args),
-                  "time_base=%d/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
-                  k_filter_time_base.num,
-                  k_filter_time_base.den,
-                  frame->sample_rate,
-                  av_get_sample_fmt_name(static_cast<AVSampleFormat>(frame->format)),
-                  layout_desc);
-
-    int ret = avfilter_graph_create_filter(&buffersrc_ctx_, abuffer, "in", buffer_args, nullptr, filter_graph_);
-    if (ret < 0)
-    {
-        LOG_ERROR("audio filter graph failed to create abuffer code {}", ret);
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-        av_channel_layout_uninit(&src_layout);
-#endif
-        return false;
-    }
-
-    AVFilterContext *tempo_ctx = nullptr;
-    char tempo_args[64] = {0};
-    std::snprintf(tempo_args, sizeof(tempo_args), "tempo=%.6f", playback_rate);
-    ret = avfilter_graph_create_filter(&tempo_ctx, atempo, "tempo", tempo_args, nullptr, filter_graph_);
-    if (ret < 0)
-    {
-        LOG_ERROR("audio filter graph failed to create atempo code {}", ret);
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-        av_channel_layout_uninit(&src_layout);
-#endif
-        return false;
-    }
-
-    AVFilterContext *format_ctx = nullptr;
-    ret = avfilter_graph_create_filter(&format_ctx,
-                                       aformat,
-                                       "format",
-                                       "sample_fmts=s16:sample_rates=44100:channel_layouts=stereo",
-                                       nullptr,
-                                       filter_graph_);
-    if (ret < 0)
-    {
-        LOG_ERROR("audio filter graph failed to create aformat code {}", ret);
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-        av_channel_layout_uninit(&src_layout);
-#endif
-        return false;
-    }
-
-    ret = avfilter_graph_create_filter(&buffersink_ctx_, abuffersink, "out", nullptr, nullptr, filter_graph_);
-    if (ret < 0)
-    {
-        LOG_ERROR("audio filter graph failed to create abuffersink code {}", ret);
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-        av_channel_layout_uninit(&src_layout);
-#endif
-        return false;
-    }
-
-    ret = avfilter_link(buffersrc_ctx_, 0, tempo_ctx, 0);
-    if (ret >= 0)
-    {
-        ret = avfilter_link(tempo_ctx, 0, format_ctx, 0);
+        ret = avfilter_graph_create_filter(&buffersrc_ctx_, avfilter_get_by_name("abuffer"), "in", source_args.c_str(), nullptr, filter_graph_);
     }
     if (ret >= 0)
     {
-        ret = avfilter_link(format_ctx, 0, buffersink_ctx_, 0);
+        ret = avfilter_graph_create_filter(&buffersink_ctx_, avfilter_get_by_name("abuffersink"), "out", nullptr, nullptr, filter_graph_);
+    }
+    if (ret >= 0)
+    {
+        outputs->name = av_strdup("in");
+        outputs->filter_ctx = buffersrc_ctx_;
+        inputs->name = av_strdup("out");
+        inputs->filter_ctx = buffersink_ctx_;
+        ret = avfilter_graph_parse_ptr(filter_graph_, description.c_str(), &inputs, &outputs, nullptr);
+    }
+    if (ret >= 0)
+    {
+        ret = avfilter_graph_config(filter_graph_, nullptr);
     }
     if (ret < 0)
     {
-        LOG_ERROR("audio filter graph failed to link filters code {}", ret);
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-        av_channel_layout_uninit(&src_layout);
-#endif
+        LOG_WARN("audio filter graph failed to configure code {} source {} filters {}", ret, source_args, description);
+        destroy_filter_graph();
         return false;
     }
 
-    ret = avfilter_graph_config(filter_graph_, nullptr);
-    if (ret < 0)
-    {
-        LOG_ERROR("audio filter graph failed to config code {}", ret);
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-        av_channel_layout_uninit(&src_layout);
-#endif
-        return false;
-    }
-
-    tempo_ctx_ = tempo_ctx;
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-    av_channel_layout_uninit(&filter_src_layout_);
-    av_channel_layout_copy(&filter_src_layout_, &src_layout);
-    av_channel_layout_uninit(&src_layout);
-#else
-    filter_src_layout_ = src_layout;
-#endif
-    filter_src_rate_ = frame->sample_rate;
-    filter_src_fmt_ = static_cast<AVSampleFormat>(frame->format);
     filter_playback_rate_ = playback_rate;
-    filter_sink_time_base_ = av_buffersink_get_time_base(buffersink_ctx_);
     LOG_INFO("audio filter graph configured playback rate {}", playback_rate);
     return true;
 }
 
-bool sdl_audio_backend::update_filter_playback_rate(double playback_rate)
+void sdl_audio_backend::update_filter_playback_rate(double playback_rate)
 {
-    if (tempo_ctx_ == nullptr)
-    {
-        return false;
-    }
-
-    char tempo_arg[32] = {0};
-    std::snprintf(tempo_arg, sizeof(tempo_arg), "%.6f", playback_rate);
-
-    const int ret = avfilter_process_command(tempo_ctx_, "tempo", tempo_arg, nullptr, 0, 0);
+    const std::string tempo = std::to_string(playback_rate);
+    const int ret = avfilter_graph_send_command(filter_graph_, "atempo", "tempo", tempo.c_str(), nullptr, 0, 0);
     if (ret < 0)
     {
         LOG_ERROR("audio filter graph failed to update atempo code {}", ret);
-        return false;
+        return;
     }
 
     filter_playback_rate_ = playback_rate;
     LOG_INFO("audio filter graph updated playback rate {}", playback_rate);
-    return true;
-}
-
-bool sdl_audio_backend::filter_matches_frame(const AVFrame *frame) const
-{
-    if (frame == nullptr)
-    {
-        return false;
-    }
-
-    if (filter_src_rate_ != frame->sample_rate || filter_src_fmt_ != static_cast<AVSampleFormat>(frame->format))
-    {
-        return false;
-    }
-
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-    audio_channel_layout frame_layout{};
-    if (frame->ch_layout.nb_channels == 0)
-    {
-        av_channel_layout_default(&frame_layout, frame_channels_compat(frame));
-    }
-    else if (av_channel_layout_copy(&frame_layout, &frame->ch_layout) < 0)
-    {
-        return false;
-    }
-
-    const bool same_layout = av_channel_layout_compare(&filter_src_layout_, &frame_layout) == 0;
-    av_channel_layout_uninit(&frame_layout);
-    return same_layout;
-#else
-    const audio_channel_layout frame_layout =
-        frame->channel_layout != 0 ? frame->channel_layout : static_cast<uint64_t>(av_get_default_channel_layout(frame_channels_compat(frame)));
-    return filter_src_layout_ == frame_layout;
-#endif
 }

@@ -4,17 +4,44 @@ get_target_property(player_sources VideoPlayer SOURCES)
 list(REMOVE_ITEM player_sources main.cpp)
 list(TRANSFORM player_sources PREPEND "${PROJECT_SOURCE_DIR}/")
 
-add_executable(player_tests player_tests.cpp ${player_sources})
+# 播放器源码只编译一次，供各测试程序共用。
+add_library(player_core OBJECT ${player_sources})
 # QtTest 提供入口，避免 SDL 将 main 改写为 SDL_main。
-target_compile_definitions(player_tests PRIVATE SDL_MAIN_HANDLED)
-target_include_directories(player_tests PRIVATE "${PROJECT_SOURCE_DIR}")
-foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES LINK_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
-    get_target_property(value VideoPlayer ${property})
-    if(value)
-        set_property(TARGET player_tests APPEND PROPERTY ${property} "${value}")
-    endif()
-endforeach()
-target_link_libraries(player_tests PRIVATE Qt6::Test)
+target_compile_definitions(player_core PUBLIC SDL_MAIN_HANDLED)
+target_include_directories(player_core PUBLIC "${PROJECT_SOURCE_DIR}")
+target_link_libraries(player_core PUBLIC Qt6::Test)
+
+function(copy_player_properties target)
+    foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES LINK_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
+        get_target_property(value VideoPlayer ${property})
+        if(value)
+            set_property(TARGET ${target} APPEND PROPERTY ${property} "${value}")
+        endif()
+    endforeach()
+endfunction()
+
+copy_player_properties(player_core)
+
+function(add_player_test name)
+    add_executable(${name} ${name}.cpp)
+    copy_player_properties(${name})
+    target_link_libraries(${name} PRIVATE player_core)
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy"
+        TIMEOUT 60
+    )
+endfunction()
+
+add_player_test(player_tests)
+add_player_test(audio_clock_tests)
+add_player_test(seek_tests)
+add_player_test(render_tests)
+add_player_test(playlist_ui_tests)
+add_player_test(launch_tests)
+add_dependencies(launch_tests VideoPlayer)
+target_compile_definitions(launch_tests PRIVATE VIDEO_PLAYER_EXECUTABLE="$<TARGET_FILE:VideoPlayer>")
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(player_tests PRIVATE TEST_FFMPEG_FAILURES)
     target_link_options(player_tests PRIVATE
@@ -26,12 +53,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         -Wl,--wrap=SDL_OpenAudioDevice
     )
 endif()
-
-add_test(NAME player_tests COMMAND player_tests)
-set_tests_properties(player_tests PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy"
-    TIMEOUT 60
-)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     find_package(Threads REQUIRED)
