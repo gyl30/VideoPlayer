@@ -36,8 +36,10 @@
 #include <algorithm>
 #include <cmath>
 #include "log.h"
-#include "message_dialog.h"
+#include "empty_state.h"
+#include "fullscreen_controls.h"
 #include "icon_loader.h"
+#include "message_dialog.h"
 #include "main_window.h"
 #include "playlist_name_dialog.h"
 #include "playlist_management_dialog.h"
@@ -80,7 +82,6 @@ class seek_slider : public QSlider
             return;
         }
 
-        setFocus();
         setSliderDown(true);
         emit sliderPressed();
         update_slider_position(event);
@@ -622,6 +623,8 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     media_info_overlay_layout->addWidget(media_info_overlay_label_);
     media_info_overlay_->hide();
 
+    empty_state_ = new empty_state(video_frame_);
+
     content_layout->addWidget(video_frame_, 1);
 
     playlist_panel_ = new QFrame(this);
@@ -714,6 +717,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     slider_seek_->setEnabled(false);
     slider_seek_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     slider_seek_->setFixedHeight(16);
+    slider_seek_->setFocusPolicy(Qt::TabFocus);
 
     auto *btn_seek_forward = new QPushButton(load_icon(":/icons/seek-forward-15.svg"), QString(), this);
     btn_seek_forward->setObjectName("seekEdgeButton");
@@ -797,25 +801,17 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     btn_open_media_->setCursor(Qt::PointingHandCursor);
     btn_open_media_->setIconSize(QSize(18, 18));
     btn_open_media_->setToolTip("打开媒体");
-    btn_screenshot_ = new QPushButton(load_icon(":/icons/camera-fill.svg"), QString(), this);
-    btn_screenshot_->setObjectName("toolBlockButton");
-    btn_screenshot_->setCursor(Qt::PointingHandCursor);
-    btn_screenshot_->setIconSize(QSize(18, 18));
-    btn_screenshot_->setToolTip("保存当前画面");
-    btn_screenshot_->hide();
     btn_video_fullscreen_ = new QPushButton(load_icon(":/icons/fullscreen-enter.svg"), QString(), this);
     btn_video_fullscreen_->setObjectName("toolBlockButton");
     btn_video_fullscreen_->setCursor(Qt::PointingHandCursor);
     btn_video_fullscreen_->setIconSize(QSize(18, 18));
     btn_video_fullscreen_->setToolTip("全屏");
 
-    btn_sequential_playback_ = new QPushButton("顺播", this);
-    btn_sequential_playback_->setObjectName("controlButtonWide");
-    btn_sequential_playback_->setCursor(Qt::PointingHandCursor);
-    btn_sequential_playback_->setCheckable(true);
-    btn_sequential_playback_->setChecked(false);
-    btn_sequential_playback_->setToolTip("播放结束后自动播放下一项");
-    btn_sequential_playback_->hide();
+    btn_more_ = new QPushButton(load_icon(":/icons/more.svg"), QString(), this);
+    btn_more_->setObjectName("toolBlockButton");
+    btn_more_->setCursor(Qt::PointingHandCursor);
+    btn_more_->setIconSize(QSize(18, 18));
+    btn_more_->setToolTip("更多");
 
     btn_audio_only_ = new QPushButton("仅音频", this);
     btn_audio_only_->setObjectName("controlButtonWide");
@@ -843,6 +839,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     playback_rate_menu_->setStyleSheet(popup_menu_stylesheet());
     recent_history_menu_ = new QMenu(this);
     recent_history_menu_->setStyleSheet(popup_menu_stylesheet());
+    create_more_menu();
     for (double rate : {0.5, 0.75, 1.0, 1.25, 1.5, 2.0})
     {
         QAction *rate_action = playback_rate_menu_->addAction(format_playback_rate_text(rate));
@@ -865,11 +862,11 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
 
     for (QPushButton *button : {btn_audio_only_, btn_hardware_decode_})
     {
-        button->setFixedSize(QSize(70, 36));
+        button->setFixedSize(QSize(62, 36));
     }
-    btn_playback_rate_->setFixedSize(QSize(70, 36));
+    btn_playback_rate_->setFixedSize(QSize(62, 36));
 
-    for (QPushButton *button : {btn_open_media_, btn_video_fullscreen_, btn_playlist_})
+    for (QPushButton *button : {btn_open_media_, btn_video_fullscreen_, btn_playlist_, btn_more_})
     {
         button->setFixedSize(QSize(40, 36));
     }
@@ -891,6 +888,25 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     control_row_layout->addWidget(btn_open_media_);
     control_row_layout->addWidget(btn_video_fullscreen_);
     control_row_layout->addWidget(btn_playlist_);
+    control_row_layout->addWidget(btn_more_);
+    // 创建顺序与屏幕顺序不同，按从左到右的顺序切换焦点。
+    QWidget *previous = btn_seek_forward;
+    for (QWidget *widget : std::initializer_list<QWidget *>{btn_playback_rate_,
+                                                            btn_mute_,
+                                                            btn_stop_,
+                                                            btn_backward_,
+                                                            btn_play_pause_,
+                                                            btn_forward_,
+                                                            btn_audio_only_,
+                                                            btn_hardware_decode_,
+                                                            btn_open_media_,
+                                                            btn_video_fullscreen_,
+                                                            btn_playlist_,
+                                                            btn_more_})
+    {
+        setTabOrder(previous, widget);
+        previous = widget;
+    }
 
     control_layout->addWidget(control_bar, 1);
 
@@ -917,7 +933,9 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     connect(open_file_action, &QAction::triggered, this, &main_window::on_open_file);
     connect(open_folder_action, &QAction::triggered, this, &main_window::on_open_folder);
     connect(btn_open_media_, &QPushButton::clicked, this, &main_window::show_open_media_menu);
-    connect(btn_screenshot_, &QPushButton::clicked, this, &main_window::on_save_screenshot);
+    connect(btn_more_, &QPushButton::clicked, this, &main_window::show_more_menu);
+    connect(empty_state_, &empty_state::open_file_requested, this, &main_window::on_open_file);
+    connect(empty_state_, &empty_state::open_folder_requested, this, &main_window::on_open_folder);
     connect(btn_video_fullscreen_, &QPushButton::clicked, this, &main_window::on_toggle_fullscreen);
     connect(btn_playlist_, &QPushButton::clicked, this, &main_window::on_toggle_playlist);
     connect(btn_audio_only_, &QPushButton::toggled, this, &main_window::on_audio_only_toggled);
@@ -985,7 +1003,6 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     restore_persistent_state();
     update_volume_icon(volume_meter_ != nullptr ? volume_meter_->value() : k_default_volume);
     update_fullscreen_button();
-    update_screenshot_button();
     update_playlist_buttons();
     update_playlist_header_buttons();
     QFont time_font = lbl_time_->font();
@@ -1018,6 +1035,9 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
             });
     set_playlist_scrollbar_visible(false);
 
+    setup_accessibility();
+    update_empty_state();
+
     setMouseTracking(true);
     setAcceptDrops(true);
     installEventFilter(this);
@@ -1035,6 +1055,9 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
             button->installEventFilter(this);
         }
     }
+
+    // 否则窗口激活时会自动聚焦最小化按钮。
+    setFocus();
 
     LOG_INFO("main window constructed");
 }
@@ -1173,6 +1196,17 @@ main_window::~main_window()
     LOG_INFO("main window destroying");
     save_persistent_state();
     stop_play();
+    if (video_fullscreen_window_ != nullptr)
+    {
+        // 全屏中退出时先收回借出的控件，再销毁全屏窗口。
+        if (fullscreen_controls_ != nullptr)
+        {
+            leave_fullscreen_window();
+        }
+        media_info_overlay_->setParent(video_frame_);
+        delete video_fullscreen_window_;
+        video_fullscreen_window_ = nullptr;
+    }
 }
 
 void main_window::closeEvent(QCloseEvent *event)
@@ -1210,6 +1244,16 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
         update_media_info_overlay_geometry();
     }
 
+    if (watched == video_frame_ && event->type() == QEvent::Resize)
+    {
+        empty_state_->setGeometry(video_frame_->rect());
+    }
+
+    if (handle_focused_button_key(watched, event))
+    {
+        return true;
+    }
+
     if (watched == video_fullscreen_window_ && event != nullptr && event->type() == QEvent::Resize)
     {
         update_media_info_overlay_geometry();
@@ -1235,6 +1279,10 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
         {
             QToolTip::hideText();
         }
+        else if (event->type() == QEvent::ToolTipChange && button->text().isEmpty())
+        {
+            button->setAccessibleName(button->toolTip());
+        }
     }
 
     if (is_playlist_region_object(watched))
@@ -1251,6 +1299,14 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
         {
             schedule_hide_playlist_scrollbar();
         }
+    }
+
+    if (watched == video_widget_ && event->type() == QEvent::MouseButtonDblClick &&
+        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && btn_video_fullscreen_->isEnabled())
+    {
+        // 切换全屏会更换画面控件的父窗口，等当前事件处理完再执行。
+        QMetaObject::invokeMethod(this, &main_window::on_toggle_fullscreen, Qt::QueuedConnection);
+        return true;
     }
 
     if (watched == video_fullscreen_window_)
@@ -1475,7 +1531,7 @@ void main_window::install_playback_shortcuts(QWidget *target)
                      [this]()
                      {
                          LOG_INFO("key screenshot shortcut pressed");
-                         if (audio_only_mode_ || video_widget_ == nullptr || !video_widget_->has_frame())
+                         if (!can_take_screenshot())
                          {
                              QWidget *tooltip_parent = is_video_fullscreen() && video_fullscreen_window_ != nullptr ? video_fullscreen_window_ : this;
                              QToolTip::showText(QCursor::pos(), "当前没有可截图的视频画面", tooltip_parent);
@@ -1487,15 +1543,10 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(QKeySequence(Qt::CTRL | Qt::Key_L),
                      [this]()
                      {
-                         if (btn_sequential_playback_ == nullptr)
-                         {
-                             return;
-                         }
-
-                         btn_sequential_playback_->setChecked(!btn_sequential_playback_->isChecked());
+                         sequential_action_->toggle();
                          QWidget *tooltip_parent = is_video_fullscreen() && video_fullscreen_window_ != nullptr ? video_fullscreen_window_ : this;
                          QToolTip::showText(QCursor::pos(),
-                                            btn_sequential_playback_->isChecked() ? "已开启顺播" : "已关闭顺播",
+                                            sequential_action_->isChecked() ? "已开启顺播" : "已关闭顺播",
                                             tooltip_parent);
                      });
     install_shortcut(QKeySequence(Qt::CTRL | Qt::Key_I),
@@ -1546,35 +1597,75 @@ void main_window::update_fullscreen_button()
     }
 }
 
-void main_window::update_screenshot_button()
+bool main_window::can_take_screenshot() const { return !audio_only_mode_ && video_widget_ != nullptr && video_widget_->has_frame(); }
+
+void main_window::create_more_menu()
 {
-    if (btn_screenshot_ == nullptr)
+    more_menu_ = new QMenu(this);
+    more_menu_->setStyleSheet(popup_menu_stylesheet());
+    // 按键由窗口快捷键处理，这里只显示说明，避免重复注册造成冲突。
+    screenshot_action_ = more_menu_->addAction("截图\tCtrl+Shift+S");
+    sequential_action_ = more_menu_->addAction("顺播\tCtrl+L");
+    sequential_action_->setCheckable(true);
+    media_info_action_ = more_menu_->addAction("媒体信息\tCtrl+I");
+    media_info_action_->setCheckable(true);
+    more_menu_->addSeparator();
+    connect(more_menu_->addAction("最近播放\tCtrl+H"), &QAction::triggered, this, &main_window::show_recent_history_menu);
+    connect(more_menu_->addAction("快捷键说明\t?"), &QAction::triggered, this, &main_window::show_shortcuts_help);
+    connect(screenshot_action_, &QAction::triggered, this, &main_window::on_save_screenshot);
+    connect(media_info_action_, &QAction::triggered, this, &main_window::toggle_media_info_overlay);
+}
+
+void main_window::show_more_menu()
+{
+    screenshot_action_->setEnabled(can_take_screenshot());
+    media_info_action_->setChecked(media_info_overlay_enabled_);
+    popup_above(more_menu_, btn_more_);
+}
+
+void main_window::update_empty_state()
+{
+    empty_state_->setVisible(!playing_);
+    empty_state_->raise();
+}
+
+void main_window::setup_accessibility()
+{
+    slider_seek_->setAccessibleName("播放进度");
+    volume_meter_->setAccessibleName("音量");
+    playlist_view_->setAccessibleName("播放列表");
+    for (auto *button : findChildren<QAbstractButton *>())
     {
-        return;
+        // 点击不夺取焦点，焦点框只在键盘操作时出现。
+        button->setFocusPolicy(Qt::TabFocus);
+        if (button->text().isEmpty())
+        {
+            button->setAccessibleName(button->toolTip());
+        }
+    }
+}
+
+bool main_window::handle_focused_button_key(QObject *watched, QEvent *event)
+{
+    auto *button = qobject_cast<QAbstractButton *>(watched);
+    if (button == nullptr || !button->hasFocus() || (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress))
+    {
+        return false;
     }
 
-    const bool has_video = demuxer_ != nullptr && demuxer_->video_index() >= 0;
-    const bool has_frame = video_widget_ != nullptr && video_widget_->has_frame();
-    if (audio_only_mode_)
+    const int key = static_cast<QKeyEvent *>(event)->key();
+    if (event->type() == QEvent::ShortcutOverride && key == Qt::Key_Space)
     {
-        btn_screenshot_->setEnabled(false);
-        btn_screenshot_->setToolTip("仅音频模式下不可截图");
+        // 空格应触发当前按钮，而不是播放快捷键。
+        event->accept();
+        return true;
     }
-    else if (!has_video)
+    if (event->type() == QEvent::KeyPress && (key == Qt::Key_Return || key == Qt::Key_Enter))
     {
-        btn_screenshot_->setEnabled(false);
-        btn_screenshot_->setToolTip("当前媒体没有视频画面");
+        button->click();
+        return true;
     }
-    else if (!has_frame)
-    {
-        btn_screenshot_->setEnabled(false);
-        btn_screenshot_->setToolTip("等待视频画面后可截图");
-    }
-    else
-    {
-        btn_screenshot_->setEnabled(true);
-        btn_screenshot_->setToolTip("保存当前画面");
-    }
+    return false;
 }
 
 void main_window::set_playlist_scrollbar_visible(bool visible)
@@ -1643,6 +1734,7 @@ void main_window::update_playback_rate_button()
     {
         btn_playback_rate_->setText(format_playback_rate_text(playback_rate_));
         btn_playback_rate_->setToolTip(QString("播放速度：%1").arg(format_playback_rate_text(playback_rate_)));
+        btn_playback_rate_->setAccessibleName(btn_playback_rate_->toolTip());
     }
 
     if (playback_rate_menu_ == nullptr)
@@ -1954,6 +2046,8 @@ void main_window::show_shortcuts_help()
     btn_close->setCursor(Qt::PointingHandCursor);
     btn_close->setIconSize(QSize(14, 14));
     btn_close->setToolTip("关闭");
+    btn_close->setAccessibleName("关闭");
+    btn_close->setFocusPolicy(Qt::NoFocus);
 
     title_layout->addWidget(title_label);
     title_layout->addStretch(1);
@@ -1987,7 +2081,7 @@ void main_window::show_shortcuts_help()
         {"Space", "播放/暂停"},
         {"Left / Right", "快退 / 快进 15 秒"},
         {"Up / Down", "音量加 / 减"},
-        {"F / F11", "切换全屏"},
+        {"F / F11 / 双击画面", "切换全屏"},
         {"Esc", "退出全屏"}};
 
     for (int row = 0; row < shortcut_items.size(); ++row)
@@ -2809,7 +2903,9 @@ void main_window::enter_video_fullscreen()
         video_fullscreen_window_->setObjectName("videoFullscreenWindow");
         video_fullscreen_window_->setFocusPolicy(Qt::StrongFocus);
         apply_windows_fallback_background(video_fullscreen_window_, QColor("#000000"));
-        video_fullscreen_window_->setStyleSheet(load_stylesheet_resource(":/styles/video_fullscreen_window.qss"));
+        // 控制栏会移入此窗口，需要与主窗口相同的样式。
+        video_fullscreen_window_->setStyleSheet(load_stylesheet_resource(":/styles/main_window.qss") +
+                                                load_stylesheet_resource(":/styles/video_fullscreen_window.qss"));
         video_fullscreen_window_->setAcceptDrops(true);
         video_fullscreen_window_->installEventFilter(this);
         install_playback_shortcuts(video_fullscreen_window_);
@@ -2834,15 +2930,32 @@ void main_window::enter_video_fullscreen()
     video_frame_layout_->removeWidget(video_widget_);
     video_widget_->setParent(video_fullscreen_window_);
     video_fullscreen_layout_->addWidget(video_widget_, 1);
+    // 播放列表留在主窗口，全屏时无法显示。
+    btn_playlist_->hide();
 
+    // 在主窗口所在的屏幕上全屏。
+    video_fullscreen_window_->setGeometry(screen()->geometry());
     video_fullscreen_window_->showFullScreen();
     video_widget_->show();
+    fullscreen_controls_ = std::make_unique<fullscreen_controls>(video_fullscreen_window_, control_panel_);
     this->hide();
     video_fullscreen_window_->activateWindow();
     video_fullscreen_window_->raise();
     video_fullscreen_window_->setFocus();
     update_media_info_overlay();
     update_fullscreen_button();
+}
+
+void main_window::leave_fullscreen_window()
+{
+    fullscreen_controls_.reset();
+    video_fullscreen_layout_->removeWidget(video_widget_);
+    video_frame_layout_->addWidget(video_widget_, 1);
+    video_widget_->show();
+    empty_state_->raise();
+    centralWidget()->layout()->addWidget(control_panel_);
+    control_panel_->show();
+    btn_playlist_->show();
 }
 
 void main_window::exit_video_fullscreen()
@@ -2853,10 +2966,7 @@ void main_window::exit_video_fullscreen()
         return;
     }
 
-    video_fullscreen_layout_->removeWidget(video_widget_);
-    video_widget_->setParent(video_frame_);
-    video_frame_layout_->addWidget(video_widget_, 1);
-    video_widget_->show();
+    leave_fullscreen_window();
 
     video_fullscreen_window_->hide();
     if (fullscreen_restore_maximized_)
@@ -3252,7 +3362,6 @@ void main_window::on_audio_only_toggled(bool checked)
         video_widget_->clear();
     }
     update_fullscreen_button();
-    update_screenshot_button();
     update_media_info_overlay();
 }
 
@@ -3272,7 +3381,6 @@ void main_window::on_video_frame_ready(std::shared_ptr<media_frame> frame)
     }
 
     video_widget_->on_frame_ready(std::move(frame));
-    update_screenshot_button();
 }
 
 void main_window::on_volume_changed(int value)
@@ -3512,7 +3620,7 @@ bool main_window::continue_sequential_playback()
 {
     const QString playlist_id = playback_playlist_id();
     const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id);
-    if (btn_sequential_playback_ == nullptr || !btn_sequential_playback_->isChecked() || entry == nullptr)
+    if (!sequential_action_->isChecked() || entry == nullptr)
     {
         return false;
     }
@@ -3569,6 +3677,7 @@ void main_window::stop_play()
     playing_ = false;
     paused_ = false;
     ui_timer_->stop();
+    update_empty_state();
     slider_seek_->setEnabled(false);
     btn_play_pause_->setIcon(load_icon(":/icons/play.svg", k_play_icon_color));
     btn_play_pause_->setToolTip("播放/暂停");
@@ -3670,7 +3779,6 @@ void main_window::stop_play()
     refresh_playlist_view();
     update_playlist_buttons();
     update_fullscreen_button();
-    update_screenshot_button();
     update_media_info_overlay();
     LOG_INFO("stop play finished");
 }
@@ -3842,10 +3950,14 @@ bool main_window::start_play(const std::string &filepath)
     paused_ = false;
     btn_play_pause_->setIcon(load_icon(":/icons/pause.svg", k_play_icon_color));
     btn_play_pause_->setToolTip("暂停");
+    update_empty_state();
     ui_timer_->start();
-    this->setFocus();
+    // 用键盘触发播放时保留按钮焦点。
+    if (qobject_cast<QAbstractButton *>(QApplication::focusWidget()) == nullptr)
+    {
+        this->setFocus();
+    }
     update_fullscreen_button();
-    update_screenshot_button();
     update_media_info_overlay();
 
     LOG_INFO("play started successfully");

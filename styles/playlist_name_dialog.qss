@@ -53,11 +53,11 @@ QPushButton#dialogCloseButton:pressed {
 }
 
 QPushButton#dialogActionButton {
-    border: none;
+    border: 2px solid transparent;
     border-radius: 6px;
-    min-width: 68px;
-    min-height: 34px;
-    padding: 0 12px;
+    min-width: 64px;
+    min-height: 30px;
+    padding: 0 10px;
 }
 
 QPushButton#dialogActionButton[role="secondary"] {
@@ -89,4 +89,9 @@ QPushButton#dialogActionButton[role="primary"]:pressed {
 QPushButton#dialogActionButton[role="primary"]:disabled {
     background: #343434;
     color: rgba(242, 242, 242, 0.34);
+}
+
+QPushButton#dialogActionButton:focus {
+    outline: none;
+    border-color: #ffffff;
 }

@@ -434,10 +434,12 @@ void playlist_ui_tests::fullscreen_can_always_exit()
     set_playlist({video_path_});
     open_window();
     play_selected();
+    // 全屏时控制栏会移到全屏窗口，提前取得按钮。
+    QPushButton *audio_only = button("隐藏视频画面，仅播放音频");
     QTest::keyClick(window_.get(), Qt::Key_F);
     QVERIFY(!window_->isVisible());
 
-    button("隐藏视频画面，仅播放音频")->click();
+    audio_only->click();
     trigger("on_stop_pressed");
     QTRY_VERIFY(QApplication::activeWindow() != nullptr);
     QWidget *fullscreen = QApplication::activeWindow();

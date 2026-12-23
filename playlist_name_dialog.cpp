@@ -97,6 +97,8 @@ void playlist_name_dialog::setup_ui(const QString &title, const QString &label_t
     btn_close->setCursor(Qt::PointingHandCursor);
     btn_close->setIconSize(QSize(14, 14));
     btn_close->setToolTip("关闭");
+    btn_close->setAccessibleName("关闭");
+    btn_close->setFocusPolicy(Qt::NoFocus);
 
     title_layout->addWidget(title_label_);
     title_layout->addStretch(1);

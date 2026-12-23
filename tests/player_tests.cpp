@@ -476,13 +476,14 @@ void player_tests::control_layout()
     }
     QCOMPARE(controls, QStringList({"timeLabel", "播放速度：1x", "静音", "音量", "停止", "播放上一个",
                                    "播放/暂停", "播放下一个", "隐藏视频画面，仅播放音频",
-                                   "开启后新打开的文件优先使用硬件解码，失败时回退软解", "打开媒体", "当前媒体没有视频画面", "显示播放列表"}));
+                                   "开启后新打开的文件优先使用硬件解码，失败时回退软解", "打开媒体", "当前媒体没有视频画面", "显示播放列表", "更多"}));
     QCOMPARE(window.findChild<QWidget *>("controlPanel")->height(), 96);
     QCOMPARE(window.findChild<QLabel *>("timeLabel")->minimumWidth(), 168);
     for (const QSize &size : {QSize(960, 480), QSize(1600, 900)})
     {
         window.resize(size);
-        QCOMPARE(rows.front()->count(), 17);
+        QCOMPARE(rows.front()->count(), 18);
+        QCOMPARE(window.size(), size);
         QCOMPARE(window.findChild<QWidget *>("controlPanel")->height(), 96);
     }
 }

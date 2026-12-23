@@ -156,6 +156,8 @@ add_executable(VideoPlayer
     style_loader.cpp
     icon_loader.cpp
     message_dialog.cpp
+    empty_state.cpp
+    fullscreen_controls.cpp
     main_window.cpp 
     launch_request.cpp
     single_instance.cpp

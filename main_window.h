@@ -35,7 +35,10 @@
 #include "video_sync_thread.h"
 #include "playlist_store.h"
 
+class QAction;
 class QMenu;
+class empty_state;
+class fullscreen_controls;
 class QWidget;
 
 class main_window : public QMainWindow
@@ -93,7 +96,13 @@ class main_window : public QMainWindow
     void toggle_window_maximized();
     void update_title_maximize_button();
     void update_fullscreen_button();
-    void update_screenshot_button();
+    [[nodiscard]] bool can_take_screenshot() const;
+    void create_more_menu();
+    void show_more_menu();
+    void setup_accessibility();
+    bool handle_focused_button_key(QObject *watched, QEvent *event);
+    void update_empty_state();
+    void leave_fullscreen_window();
     void set_playlist_scrollbar_visible(bool visible);
     void schedule_hide_playlist_scrollbar();
     bool is_cursor_in_playlist_panel() const;
@@ -161,6 +170,8 @@ class main_window : public QMainWindow
     QVBoxLayout *video_frame_layout_ = nullptr;
     QWidget *video_fullscreen_window_ = nullptr;
     QVBoxLayout *video_fullscreen_layout_ = nullptr;
+    std::unique_ptr<fullscreen_controls> fullscreen_controls_;
+    empty_state *empty_state_ = nullptr;
 
     QWidget *title_bar_ = nullptr;
     QWidget *title_drag_area_ = nullptr;
@@ -169,10 +180,9 @@ class main_window : public QMainWindow
     QPushButton *btn_title_maximize_ = nullptr;
     QPushButton *btn_title_close_ = nullptr;
     QPushButton *btn_open_media_ = nullptr;
-    QPushButton *btn_screenshot_ = nullptr;
+    QPushButton *btn_more_ = nullptr;
     QPushButton *btn_video_fullscreen_ = nullptr;
     QPushButton *btn_playlist_ = nullptr;
-    QPushButton *btn_sequential_playback_ = nullptr;
     QPushButton *btn_audio_only_ = nullptr;
     QPushButton *btn_hardware_decode_ = nullptr;
     QPushButton *btn_playlist_create_ = nullptr;
@@ -181,6 +191,10 @@ class main_window : public QMainWindow
     QMenu *open_media_menu_ = nullptr;
     QMenu *recent_history_menu_ = nullptr;
     QMenu *playback_rate_menu_ = nullptr;
+    QMenu *more_menu_ = nullptr;
+    QAction *screenshot_action_ = nullptr;
+    QAction *sequential_action_ = nullptr;
+    QAction *media_info_action_ = nullptr;
 
     QFrame *video_frame_ = nullptr;
     QFrame *media_info_overlay_ = nullptr;

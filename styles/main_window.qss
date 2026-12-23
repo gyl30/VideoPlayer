@@ -1,5 +1,6 @@
 QMainWindow,
-QWidget#rootWidget {
+QWidget#rootWidget,
+QWidget#videoFullscreenWindow {
     background: #111111;
     color: #f2f2f2;
     font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -54,14 +55,14 @@ QToolTip {
 QPushButton#titleToolButton,
 QPushButton#windowButton {
     background: transparent;
-    border: none;
+    border: 2px solid transparent;
     color: #d8d8d8;
     font-size: 18px;
     font-weight: 500;
-    min-width: 44px;
-    max-width: 44px;
-    min-height: 44px;
-    max-height: 44px;
+    min-width: 40px;
+    max-width: 40px;
+    min-height: 40px;
+    max-height: 40px;
 }
 
 QPushButton#titleToolButton:hover,
@@ -76,14 +77,14 @@ QPushButton#windowButton:pressed {
 
 QPushButton#closeButton {
     background: transparent;
-    border: none;
+    border: 2px solid transparent;
     color: #d8d8d8;
     font-size: 18px;
     font-weight: 500;
-    min-width: 44px;
-    max-width: 44px;
-    min-height: 44px;
-    max-height: 44px;
+    min-width: 40px;
+    max-width: 40px;
+    min-height: 40px;
+    max-height: 40px;
 }
 
 QPushButton#closeButton:hover {
@@ -118,11 +119,11 @@ QWidget#playlistHeaderGroup {
 
 QPushButton#playlistHeaderButton {
     background: transparent;
-    border: none;
-    min-width: 32px;
-    max-width: 32px;
-    min-height: 32px;
-    max-height: 32px;
+    border: 2px solid transparent;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
     border-radius: 6px;
 }
 
@@ -204,14 +205,14 @@ QWidget#controlBar {
 
 QPushButton#seekEdgeButton {
     background: transparent;
-    border: none;
+    border: 2px solid transparent;
     color: #f2f2f2;
     font-size: 18px;
     font-weight: 500;
-    min-width: 28px;
-    max-width: 28px;
-    min-height: 28px;
-    max-height: 28px;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
 }
 
 QPushButton#seekEdgeButton:hover {
@@ -223,26 +224,26 @@ QPushButton#controlButton,
 QPushButton#controlButtonWide {
     background: transparent;
     color: #f2f2f2;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 6px;
-    min-height: 36px;
+    min-height: 32px;
 }
 
 QPushButton#controlButton {
-    min-width: 38px;
-    max-width: 46px;
+    min-width: 34px;
+    max-width: 34px;
     font-size: 20px;
     font-weight: 500;
 }
 
 QPushButton#playButton {
     background: #07c160;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 8px;
-    min-width: 52px;
-    max-width: 52px;
-    min-height: 42px;
-    max-height: 42px;
+    min-width: 48px;
+    max-width: 48px;
+    min-height: 38px;
+    max-height: 38px;
 }
 
 QPushButton#playButton:hover {
@@ -254,7 +255,7 @@ QPushButton#playButton:pressed {
 }
 
 QPushButton#controlButtonWide {
-    min-width: 54px;
+    min-width: 42px;
     padding-left: 8px;
     padding-right: 8px;
 }
@@ -288,12 +289,12 @@ QLabel#timeLabel {
 
 QPushButton#volumeIcon {
     background: transparent;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 6px;
-    min-width: 32px;
-    max-width: 32px;
-    min-height: 36px;
-    max-height: 36px;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 32px;
+    max-height: 32px;
 }
 
 QPushButton#volumeIcon:hover {
@@ -306,13 +307,13 @@ QPushButton#volumeIcon:pressed {
 
 QPushButton#toolBlockButton {
     background: transparent;
-    border: none;
+    border: 2px solid transparent;
     color: #f2f2f2;
     border-radius: 6px;
-    min-width: 40px;
-    max-width: 40px;
-    min-height: 36px;
-    max-height: 36px;
+    min-width: 36px;
+    max-width: 36px;
+    min-height: 32px;
+    max-height: 32px;
     font-size: 18px;
 }
 
@@ -369,4 +370,64 @@ QSlider#seekSlider::handle:horizontal:hover {
 QSlider#seekSlider::handle:horizontal:pressed {
     background: #e7f8ee;
     border-color: #06ad56;
+}
+
+QSlider#seekSlider::handle:horizontal:focus {
+    background: #07c160;
+    border-color: #ffffff;
+}
+
+QWidget#emptyState {
+    background: #000000;
+}
+
+QLabel#emptyStateTitle {
+    color: #f2f2f2;
+    font-size: 16px;
+    font-weight: 500;
+}
+
+QLabel#emptyStateHint {
+    color: #a0a0a0;
+    font-size: 13px;
+}
+
+QPushButton#emptyStatePrimary,
+QPushButton#emptyStateSecondary {
+    background: #2a2a2a;
+    color: #f2f2f2;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    min-width: 80px;
+    min-height: 32px;
+    padding: 0 10px;
+}
+
+QPushButton#emptyStateSecondary:hover {
+    background: #303030;
+}
+
+QPushButton#emptyStatePrimary {
+    background: #07c160;
+    color: #111111;
+}
+
+QPushButton#emptyStatePrimary:hover {
+    background: #06ad56;
+}
+
+QPushButton#titleToolButton:focus,
+QPushButton#windowButton:focus,
+QPushButton#closeButton:focus,
+QPushButton#playlistHeaderButton:focus,
+QPushButton#seekEdgeButton:focus,
+QPushButton#controlButton:focus,
+QPushButton#controlButtonWide:focus,
+QPushButton#volumeIcon:focus,
+QPushButton#toolBlockButton:focus,
+QPushButton#playButton:focus,
+QPushButton#emptyStatePrimary:focus,
+QPushButton#emptyStateSecondary:focus {
+    outline: none;
+    border-color: #ffffff;
 }
