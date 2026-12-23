@@ -137,6 +137,8 @@ bool sdl_audio_backend::init(safe_queue<std::shared_ptr<media_frame>> *frame_que
     destroy_filter_graph();
     reset_timeline();
 
+    // 程序不处理 SDL 的退出事件，SDL 接管信号后进程将无法被 SIGTERM 或 SIGINT 结束。
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (SDL_Init(SDL_INIT_AUDIO) != 0)
     {
         LOG_ERROR("sdl init audio failed");

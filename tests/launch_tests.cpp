@@ -27,6 +27,7 @@ class launch_tests : public QObject
     void forwards_to_running_window();
     void starts_together();
     void restarts_after_crash();
+    void terminates_while_playing();
     void parses_arguments_data();
     void parses_arguments();
     void file_open_event();
@@ -182,6 +183,14 @@ void launch_tests::restarts_after_crash()
     const auto restarted = start_player({first_path_});
     QTRY_COMPARE_WITH_TIMEOUT(last_played(), first_path_, 4000);
     QCOMPARE(restarted->state(), QProcess::Running);
+}
+
+void launch_tests::terminates_while_playing()
+{
+    const auto player = start_player({first_path_});
+    QTRY_COMPARE_WITH_TIMEOUT(last_played(), first_path_, 8000);
+    player->terminate();
+    QVERIFY(player->waitForFinished(3000));
 }
 
 void launch_tests::parses_arguments_data()
