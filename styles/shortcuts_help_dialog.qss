@@ -1,65 +1,48 @@
 QDialog#shortcutsHelpDialog {
-    background: #071728;
-    color: #d8e0ea;
-    border: 1px solid #173b60;
+    background: #1f1f1f;
+    color: #f2f2f2;
+    border: 1px solid #2a2a2a;
 }
 
 QWidget#dialogTitleBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1b5d92, stop:0.42 #15466f, stop:1 #0b2239);
-    border-bottom: 1px solid #06111c;
+    background: #1f1f1f;
+    border-bottom: 1px solid #2a2a2a;
 }
 
 QLabel#dialogTitleLabel {
-    color: #f2f7fb;
-    font-size: 15px;
-    font-weight: 700;
+    color: #f5f5f5;
+    font-size: 14px;
+    font-weight: 500;
 }
 
 QPushButton#dialogCloseButton {
     background: transparent;
     border: none;
-    min-width: 42px;
-    max-width: 42px;
-    min-height: 42px;
-    max-height: 42px;
+    min-width: 44px;
+    max-width: 44px;
+    min-height: 44px;
+    max-height: 44px;
 }
 
 QPushButton#dialogCloseButton:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: #2a2a2a;
 }
 
 QPushButton#dialogCloseButton:pressed {
-    background: rgba(0, 0, 0, 0.2);
+    background: #303030;
 }
 
 QTableWidget {
-    background: #091523;
-    color: #d8e7f6;
-    border: 1px solid #14324f;
-    border-radius: 8px;
-    gridline-color: rgba(131, 215, 255, 0.08);
-    outline: none;
-    selection-background-color: #1b5f87;
-    selection-color: #ffffff;
-}
-
-QHeaderView::section {
-    background: #0f253d;
-    color: #eef4fa;
+    background: #171717;
+    color: #d8d8d8;
     border: none;
-    border-bottom: 1px solid #173b60;
-    padding: 8px 10px;
-    font-weight: 700;
+    gridline-color: #2a2a2a;
+    outline: none;
 }
 
 QTableWidget::item {
     padding: 8px 10px;
     border: none;
-}
-
-QTableWidget::item:selected {
-    background: #1b5f87;
-    color: #ffffff;
 }
 
 QScrollBar:vertical {
@@ -69,13 +52,13 @@ QScrollBar:vertical {
 }
 
 QScrollBar::handle:vertical {
-    background: rgba(131, 215, 255, 0.38);
+    background: rgba(255, 255, 255, 0.24);
     border-radius: 4px;
     min-height: 28px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: rgba(131, 215, 255, 0.56);
+    background: rgba(255, 255, 255, 0.36);
 }
 
 QScrollBar::add-line:vertical,

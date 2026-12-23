@@ -37,9 +37,18 @@ QLabel#mediaTitle {
     padding-right: 6px;
 }
 
-QLabel#playlistCount {
-    color: #8fa4b9;
-    font-size: 12px;
+QLabel#playlistTitle {
+    color: #f2f2f2;
+    font-size: 14px;
+    font-weight: 500;
+    padding-left: 6px;
+}
+
+QToolTip {
+    background: #2a2a2a;
+    color: #f2f2f2;
+    border: 1px solid #3a3a3a;
+    padding: 4px 8px;
 }
 
 QPushButton#titleToolButton,
@@ -110,7 +119,10 @@ QWidget#playlistHeaderGroup {
 QPushButton#playlistHeaderButton {
     background: transparent;
     border: none;
+    min-width: 32px;
+    max-width: 32px;
     min-height: 32px;
+    max-height: 32px;
     border-radius: 6px;
 }
 
@@ -223,6 +235,24 @@ QPushButton#controlButton {
     font-weight: 500;
 }
 
+QPushButton#playButton {
+    background: #07c160;
+    border: none;
+    border-radius: 8px;
+    min-width: 52px;
+    max-width: 52px;
+    min-height: 42px;
+    max-height: 42px;
+}
+
+QPushButton#playButton:hover {
+    background: #06ad56;
+}
+
+QPushButton#playButton:pressed {
+    background: #05964b;
+}
+
 QPushButton#controlButtonWide {
     min-width: 54px;
     padding-left: 8px;
@@ -241,9 +271,12 @@ QPushButton#controlButtonWide:pressed {
 }
 
 QPushButton#controlButtonWide:checked {
-    background: #07c160;
-    border-color: #07c160;
-    color: #ffffff;
+    background: rgba(7, 193, 96, 0.18);
+    color: #07c160;
+}
+
+QPushButton#controlButtonWide:checked:hover {
+    background: rgba(7, 193, 96, 0.26);
 }
 
 QLabel#timeLabel {
@@ -253,9 +286,22 @@ QLabel#timeLabel {
     font-weight: 400;
 }
 
-QLabel#volumeIcon {
-    min-width: 20px;
-    max-width: 20px;
+QPushButton#volumeIcon {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    min-width: 32px;
+    max-width: 32px;
+    min-height: 36px;
+    max-height: 36px;
+}
+
+QPushButton#volumeIcon:hover {
+    background: #2a2a2a;
+}
+
+QPushButton#volumeIcon:pressed {
+    background: #303030;
 }
 
 QPushButton#toolBlockButton {
@@ -281,13 +327,11 @@ QPushButton#toolBlockButton:disabled {
 }
 
 QPushButton#toolBlockButton:checked {
-    background: #07c160;
-    color: #ffffff;
+    background: rgba(7, 193, 96, 0.18);
 }
 
 QPushButton#toolBlockButton:checked:hover {
-    background: #06ad56;
-    color: #ffffff;
+    background: rgba(7, 193, 96, 0.26);
 }
 
 QPushButton#toolBlockButton:pressed {
@@ -296,26 +340,26 @@ QPushButton#toolBlockButton:pressed {
 
 QSlider::groove:horizontal {
     height: 4px;
-    background: #3a3a3a;
-    border-radius: 3px;
+    background: #555555;
+    border-radius: 2px;
 }
 
 QSlider::sub-page:horizontal {
     background: #07c160;
-    border-radius: 3px;
+    border-radius: 2px;
 }
 
 QSlider::add-page:horizontal {
-    background: #3a3a3a;
-    border-radius: 3px;
+    background: #555555;
+    border-radius: 2px;
 }
 
 QSlider#seekSlider::handle:horizontal {
     background: #ffffff;
     border: 2px solid #07c160;
     width: 10px;
-    margin: -4px 0;
-    border-radius: 6px;
+    margin: -5px 0;
+    border-radius: 7px;
 }
 
 QSlider#seekSlider::handle:horizontal:hover {

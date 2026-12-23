@@ -1,8 +1,14 @@
 #include <QMouseEvent>
-#include <QStyleOptionProgressBar>
-#include <QStylePainter>
+#include <QPainter>
 
+#include "icon_loader.h"
 #include "volumemeter.h"
+
+namespace
+{
+constexpr double k_groove_height = 4.0;
+constexpr double k_handle_radius = 5.0;
+}    // namespace
 
 volume_meter::volume_meter(QWidget *parent) : QProgressBar(parent)
 {
@@ -23,39 +29,29 @@ void volume_meter::mouseMoveEvent(QMouseEvent *event)
     }
 }
 
+QRectF volume_meter::groove_rect() const
+{
+    return {k_handle_radius, (height() - k_groove_height) / 2.0, qMax(1.0, width() - 2 * k_handle_radius), k_groove_height};
+}
+
 void volume_meter::paintEvent(QPaintEvent * /*event*/)
 {
-    QStylePainter painter(this);
-    QStyleOptionProgressBar option;
-    initStyleOption(&option);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
 
-    painter.setPen(QColor("#53B6D4"));
-    painter.setBrush(QColor("#0F75A8"));
-    painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 2, 2);
+    const QRectF groove = groove_rect();
+    painter.setBrush(QColor("#555555"));
+    painter.drawRoundedRect(groove, k_groove_height / 2, k_groove_height / 2);
 
-    const int num_blocks = 10;
-    const int max_value = qMax(1, maximum());
-    const int lit_blocks = static_cast<int>((static_cast<double>(value()) / static_cast<double>(max_value)) * num_blocks);
+    const double level = static_cast<double>(value()) / qMax(1, maximum());
+    QRectF filled = groove;
+    filled.setWidth(groove.width() * level);
+    painter.setBrush(k_accent_color);
+    painter.drawRoundedRect(filled, k_groove_height / 2, k_groove_height / 2);
 
-    if (orientation() == Qt::Horizontal)
-    {
-        const double block_width = static_cast<double>(width()) / static_cast<double>(num_blocks);
-        for (int i = 0; i < lit_blocks; ++i)
-        {
-            const QRectF block_rect(static_cast<double>(i) * block_width, 0.0, block_width, static_cast<double>(height()));
-            painter.fillRect(block_rect.adjusted(1.0, 1.0, -1.0, -1.0), bar_color_);
-        }
-    }
-    else
-    {
-        const double block_height = static_cast<double>(height()) / static_cast<double>(num_blocks);
-        for (int i = 0; i < lit_blocks; ++i)
-        {
-            const double y = static_cast<double>(height()) - (static_cast<double>(i + 1) * block_height);
-            const QRectF block_rect(0.0, y, static_cast<double>(width()), block_height);
-            painter.fillRect(block_rect.adjusted(1.0, 1.0, -1.0, -1.0), bar_color_);
-        }
-    }
+    painter.setBrush(Qt::white);
+    painter.drawEllipse(QPointF(filled.right(), groove.center().y()), k_handle_radius, k_handle_radius);
 }
 
 void volume_meter::wheelEvent(QWheelEvent *event)
@@ -88,15 +84,6 @@ void volume_meter::change_value(int value)
 
 void volume_meter::setValueFromPosition(const QPoint &pos)
 {
-    double ratio = 0.0;
-    if (orientation() == Qt::Horizontal)
-    {
-        ratio = static_cast<double>(pos.x()) / static_cast<double>(qMax(1, width()));
-    }
-    else
-    {
-        ratio = static_cast<double>(height() - pos.y()) / static_cast<double>(qMax(1, height()));
-    }
-
-    change_value(static_cast<int>(ratio * static_cast<double>(maximum())));
+    const QRectF groove = groove_rect();
+    change_value(qRound((pos.x() - groove.left()) / groove.width() * maximum()));
 }

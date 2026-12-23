@@ -1,0 +1,206 @@
+#include <QtTest>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QTemporaryDir>
+#include "log.h"
+#include "main_window.h"
+#include "message_dialog.h"
+#include "volumemeter.h"
+
+class appearance_tests : public QObject
+{
+    Q_OBJECT
+
+   private slots:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void mute_button_restores_volume();
+    void low_volume_is_visible();
+    void click_sets_volume();
+    void disabled_button_is_dimmed();
+    void play_button_is_largest();
+    void menus_open_above_control_bar_data();
+    void menus_open_above_control_bar();
+    void error_dialog_matches_theme();
+    void confirm_dialog_shows_full_text();
+
+   private:
+    [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
+    [[nodiscard]] volume_meter *volume() const { return window_->findChild<volume_meter *>("volumeMeter"); }
+
+    QTemporaryDir directory_;
+    std::unique_ptr<main_window> window_;
+};
+
+namespace
+{
+int brightest_pixel(QWidget *widget)
+{
+    const QImage image = widget->grab().toImage();
+    int brightest = 0;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        for (int x = 0; x < image.width(); ++x)
+        {
+            brightest = std::max(brightest, qGray(image.pixel(x, y)));
+        }
+    }
+    return brightest;
+}
+}    // namespace
+
+void appearance_tests::initTestCase()
+{
+    QVERIFY(directory_.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
+    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    set_level("err");
+}
+
+void appearance_tests::init()
+{
+    QSettings("gyl30", "VideoPlayer").clear();
+    window_ = std::make_unique<main_window>();
+    window_->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window_.get()));
+}
+
+void appearance_tests::cleanup() { window_.reset(); }
+
+QPushButton *appearance_tests::button(const QString &tool_tip) const
+{
+    for (auto *candidate : window_->findChildren<QPushButton *>())
+    {
+        if (candidate->toolTip() == tool_tip)
+        {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+void appearance_tests::mute_button_restores_volume()
+{
+    volume()->change_value(35);
+    QPushButton *mute = button("静音");
+    QVERIFY(mute != nullptr);
+    const QImage audible = mute->grab().toImage();
+    mute->click();
+    QCOMPARE(volume()->value(), 0);
+    QCOMPARE(mute->toolTip(), QString("取消静音"));
+    QVERIFY(mute->grab().toImage() != audible);
+    mute->click();
+    QCOMPARE(volume()->value(), 35);
+}
+
+void appearance_tests::low_volume_is_visible()
+{
+    volume()->change_value(0);
+    const QImage muted = volume()->grab().toImage();
+    volume()->change_value(5);
+    QVERIFY(volume()->grab().toImage() != muted);
+}
+
+void appearance_tests::click_sets_volume()
+{
+    const int middle = volume()->height() / 2;
+    QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() - 1, middle));
+    QCOMPARE(volume()->value(), 100);
+    QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() / 2, middle));
+    QVERIFY2(std::abs(volume()->value() - 50) <= 1, qPrintable(QString::number(volume()->value())));
+    QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(0, middle));
+    QCOMPARE(volume()->value(), 0);
+}
+
+void appearance_tests::disabled_button_is_dimmed()
+{
+    QPushButton *next = button("播放下一个");
+    QVERIFY(next != nullptr);
+    next->setEnabled(true);
+    const int enabled = brightest_pixel(next);
+    next->setEnabled(false);
+    QVERIFY2(brightest_pixel(next) < enabled / 2, qPrintable(QString("可用 %1 禁用 %2").arg(enabled).arg(brightest_pixel(next))));
+}
+
+void appearance_tests::play_button_is_largest()
+{
+    const QPushButton *play = button("播放/暂停");
+    const QPushButton *stop = button("停止");
+    QVERIFY(play != nullptr && stop != nullptr);
+    QVERIFY(play->width() > stop->width() && play->height() > stop->height());
+}
+
+void appearance_tests::menus_open_above_control_bar_data()
+{
+    QTest::addColumn<QString>("tool_tip");
+    QTest::newRow("打开媒体") << "打开媒体";
+    QTest::newRow("播放速度") << "播放速度：1x";
+}
+
+void appearance_tests::menus_open_above_control_bar()
+{
+    QFETCH(QString, tool_tip);
+    // 窗口贴近屏幕底部时最容易遮挡。
+    const QRect screen = window_->screen()->availableGeometry();
+    window_->resize(960, 480);
+    window_->move(0, screen.bottom() - window_->height() + 1);
+    QPushButton *source = button(tool_tip);
+    QVERIFY(source != nullptr);
+    source->click();
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    QVERIFY(menu != nullptr);
+    const int menu_bottom = menu->geometry().bottom();
+    menu->close();
+    QVERIFY(menu_bottom < source->mapToGlobal(QPoint(0, 0)).y());
+}
+
+void appearance_tests::error_dialog_matches_theme()
+{
+    QString text;
+    int background = 255;
+    QColor accept_color;
+    QTimer::singleShot(200,
+                       this,
+                       [&]()
+                       {
+                           auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                           if (dialog == nullptr)
+                           {
+                               return;
+                           }
+                           QAbstractButton *accept = dialog->button(QMessageBox::Ok);
+                           text = accept->text();
+                           accept_color = accept->grab().toImage().pixelColor(accept->width() / 2, 4);
+                           background = qGray(dialog->grab().toImage().pixel(4, 4));
+                           dialog->accept();
+                       });
+    window_->open_media({QUrl::fromLocalFile(directory_.filePath("missing.mp4"))});
+    QCOMPARE(text, QString("确定"));
+    QVERIFY(background < 64);
+    QCOMPARE(accept_color, QColor("#07c160"));
+}
+
+void appearance_tests::confirm_dialog_shows_full_text()
+{
+    bool complete = false;
+    QTimer::singleShot(200,
+                       this,
+                       [&]()
+                       {
+                           QWidget *dialog = QApplication::activeModalWidget();
+                           const auto *label = dialog->findChild<QLabel *>("qt_msgbox_label");
+                           complete = label->wordWrap() ? label->height() >= label->heightForWidth(label->width()) : label->width() >= label->sizeHint().width();
+                           dialog->close();
+                       });
+    QVERIFY(!confirm_action(window_.get(), "/home/user/图片/一个很长的截图文件名称.png 已存在，是否覆盖？", "覆盖"));
+    QVERIFY(complete);
+}
+
+QTEST_MAIN(appearance_tests)
+#include "appearance_tests.moc"

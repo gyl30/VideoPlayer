@@ -154,6 +154,8 @@ add_executable(VideoPlayer
     playlist_name_dialog.cpp
     playlist_management_dialog.cpp
     style_loader.cpp
+    icon_loader.cpp
+    message_dialog.cpp
     main_window.cpp 
     launch_request.cpp
     single_instance.cpp

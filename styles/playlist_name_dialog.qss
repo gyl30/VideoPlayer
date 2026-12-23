@@ -28,6 +28,7 @@ QLineEdit {
     padding: 8px 10px;
     min-height: 22px;
     selection-background-color: #07c160;
+    selection-color: #111111;
 }
 
 QLineEdit:focus {
@@ -74,7 +75,7 @@ QPushButton#dialogActionButton[role="secondary"]:pressed {
 
 QPushButton#dialogActionButton[role="primary"] {
     background: #07c160;
-    color: #ffffff;
+    color: #111111;
 }
 
 QPushButton#dialogActionButton[role="primary"]:hover {

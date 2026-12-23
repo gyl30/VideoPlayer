@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include "style_loader.h"
+#include "icon_loader.h"
 
 playlist_name_dialog::playlist_name_dialog(const QString &title,
                                            const QString &label_text,
@@ -91,7 +92,7 @@ void playlist_name_dialog::setup_ui(const QString &title, const QString &label_t
     title_label_ = new QLabel(title, title_bar_);
     title_label_->setObjectName("dialogTitleLabel");
 
-    auto *btn_close = new QPushButton(QIcon(":/icons/title-close.svg"), QString(), title_bar_);
+    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg"), QString(), title_bar_);
     btn_close->setObjectName("dialogCloseButton");
     btn_close->setCursor(Qt::PointingHandCursor);
     btn_close->setIconSize(QSize(14, 14));

@@ -3,6 +3,7 @@
 #include <QTemporaryDir>
 #include <QProcess>
 #include <QtTest>
+#include <QMessageBox>
 #include "playlist_store.h"
 #include "main_window.h"
 #include "log.h"
@@ -473,7 +474,7 @@ void player_tests::control_layout()
         }
         controls.append(widget->toolTip().isEmpty() ? widget->objectName() : widget->toolTip());
     }
-    QCOMPARE(controls, QStringList({"timeLabel", "播放速度：1x", "volumeIcon", "音量", "停止", "播放上一个",
+    QCOMPARE(controls, QStringList({"timeLabel", "播放速度：1x", "静音", "音量", "停止", "播放上一个",
                                    "播放/暂停", "播放下一个", "隐藏视频画面，仅播放音频",
                                    "开启后新打开的文件优先使用硬件解码，失败时回退软解", "打开媒体", "当前媒体没有视频画面", "显示播放列表"}));
     QCOMPARE(window.findChild<QWidget *>("controlPanel")->height(), 96);

@@ -3,7 +3,6 @@
 
 #include <QMainWindow>
 #include <QFileDialog>
-#include <QMessageBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QPushButton>
@@ -138,6 +137,7 @@ class main_window : public QMainWindow
     void update_media_title_text();
     void on_title_scroll_tick();
     void update_volume_icon(int value);
+    void toggle_mute();
     void set_playback_rate(double rate);
     void update_playback_rate_button();
     void show_playback_rate_menu();
@@ -198,7 +198,7 @@ class main_window : public QMainWindow
     QSlider *slider_seek_ = nullptr;
     QLabel *lbl_time_ = nullptr;
 
-    QLabel *lbl_vol_icon_low_ = nullptr;
+    QPushButton *btn_mute_ = nullptr;
     class volume_meter *volume_meter_ = nullptr;
 
     QTimer *ui_timer_ = nullptr;
@@ -220,6 +220,7 @@ class main_window : public QMainWindow
     int media_title_scroll_offset_ = 0;
     int last_saved_progress_second_ = -1;
     bool keep_saved_progress_ = false;
+    int volume_before_mute_ = 0;
     int current_playback_row_ = -1;
     uint64_t playback_generation_ = 0;
     double playback_rate_ = 1.0;

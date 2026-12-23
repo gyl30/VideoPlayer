@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 #include "playlist_management_dialog.h"
 #include "style_loader.h"
+#include "icon_loader.h"
 
 namespace
 {
@@ -188,7 +189,7 @@ void playlist_management_dialog::setup_ui()
     auto *title_label = new QLabel("管理播放列表", title_bar_);
     title_label->setObjectName("dialogTitleLabel");
 
-    auto *btn_close = new QPushButton(QIcon(":/icons/title-close.svg"), QString(), title_bar_);
+    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg"), QString(), title_bar_);
     btn_close->setObjectName("dialogCloseButton");
     btn_close->setCursor(Qt::PointingHandCursor);
     btn_close->setIconSize(QSize(14, 14));

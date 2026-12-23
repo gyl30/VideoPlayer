@@ -144,7 +144,7 @@ QPushButton:disabled {
 
 QPushButton[role="primary"] {
     background: #07c160;
-    color: #ffffff;
+    color: #111111;
 }
 
 QPushButton[role="primary"]:hover {
