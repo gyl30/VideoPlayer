@@ -159,7 +159,6 @@ QLabel#durationLabel {
 }
 
 QPushButton#playlistHeaderButton,
-QPushButton#seekEdgeButton,
 QPushButton#controlButton,
 QPushButton#controlButtonWide,
 QPushButton#volumeIcon,
@@ -170,7 +169,6 @@ QPushButton#toolBlockButton {
 }
 
 QPushButton#playlistHeaderButton:hover,
-QPushButton#seekEdgeButton:hover,
 QPushButton#controlButton:hover,
 QPushButton#controlButtonWide:hover,
 QPushButton#volumeIcon:hover,
@@ -190,7 +188,6 @@ QPushButton#toolBlockButton:checked:hover {
 }
 
 QPushButton#playlistHeaderButton:pressed,
-QPushButton#seekEdgeButton:pressed,
 QPushButton#controlButton:pressed,
 QPushButton#controlButtonWide:pressed,
 QPushButton#volumeIcon:pressed,
@@ -303,12 +300,11 @@ QDialog QPushButton#dialogActionButton[role="primary"]:disabled {
 }
 
 QPushButton#playlistHeaderButton:focus,
-QPushButton#seekEdgeButton:focus,
 QPushButton#controlButton:focus,
 QPushButton#controlButtonWide:focus,
 QPushButton#volumeIcon:focus,
 QPushButton#toolBlockButton:focus {
-    border-color: #316ac5;
+    border: 2px dotted #000000;
 }
 
 QPushButton#windowButton:focus,

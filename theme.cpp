@@ -51,6 +51,8 @@ theme create_xp_theme()
     xp.stylesheet = ":/styles/theme_xp.qss";
     xp.title_bar_height = 28;
     xp.frame_width = 4;
+    xp.icon_directory = "xp";
+    xp.colored_icons = true;
     xp.colors.text = QColor(0x00, 0x00, 0x00);
     xp.colors.icon = QColor(0x24, 0x5e, 0xdc);
     xp.colors.selected_icon = QColor(0xff, 0xff, 0xff);
@@ -74,10 +76,12 @@ theme create_macos_theme()
     macos.stylesheet = ":/styles/theme_macos.qss";
     macos.title_bar_height = 28;
     macos.frame_width = 1;
-    macos.title_icon_size = 8;
+    macos.title_icon_size = 10;
+    macos.icon_directory = "macos";
     macos.buttons_on_left = true;
     macos.colors.text = QColor(0x1a, 0x1a, 0x1a);
     macos.colors.icon = QColor(0x33, 0x33, 0x33);
+    macos.colors.icon_highlight = QColor(0xff, 0xff, 0xff, 0x99);
     macos.colors.selected_icon = QColor(0xff, 0xff, 0xff);
     macos.colors.title_icon = QColor(0x00, 0x00, 0x00, 0x99);
     macos.colors.checked_icon = QColor(0x1d, 0x4f, 0x91);

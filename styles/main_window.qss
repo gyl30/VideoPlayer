@@ -208,23 +208,6 @@ QWidget#controlBar {
     background: #1f1f1f;
 }
 
-QPushButton#seekEdgeButton {
-    background: transparent;
-    border: 2px solid transparent;
-    color: #f2f2f2;
-    font-size: 18px;
-    font-weight: 500;
-    min-width: 24px;
-    max-width: 24px;
-    min-height: 24px;
-    max-height: 24px;
-}
-
-QPushButton#seekEdgeButton:hover {
-    color: #ffffff;
-    background: #2a2a2a;
-}
-
 QPushButton#controlButton,
 QPushButton#controlButtonWide {
     background: transparent;
@@ -260,9 +243,10 @@ QPushButton#playButton:pressed {
 }
 
 QPushButton#controlButtonWide {
-    min-width: 42px;
-    padding-left: 8px;
-    padding-right: 8px;
+    min-width: 50px;
+    max-width: 50px;
+    padding-left: 2px;
+    padding-right: 2px;
 }
 
 QPushButton#controlButton:hover,
@@ -429,7 +413,6 @@ QLabel#mediaInfoOverlayLabel {
 QPushButton#windowButton:focus,
 QPushButton#closeButton:focus,
 QPushButton#playlistHeaderButton:focus,
-QPushButton#seekEdgeButton:focus,
 QPushButton#controlButton:focus,
 QPushButton#controlButtonWide:focus,
 QPushButton#volumeIcon:focus,

@@ -13,7 +13,7 @@ audio_placeholder::audio_placeholder(QWidget *parent) : QWidget(parent)
 
     constexpr int icon_size = 56;
     auto *icon = new QLabel(this);
-    icon->setPixmap(load_icon(":/icons/music.svg", &theme_colors::placeholder).pixmap(QSize(icon_size, icon_size), devicePixelRatioF()));
+    icon->setPixmap(load_icon("music.svg", &theme_colors::placeholder).pixmap(QSize(icon_size, icon_size), devicePixelRatioF()));
     title_ = new QLabel(this);
     title_->setObjectName("placeholderTitle");
     title_->setTextFormat(Qt::PlainText);

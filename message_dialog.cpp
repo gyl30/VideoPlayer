@@ -12,7 +12,7 @@ namespace
 {
 constexpr int k_icon_size = 28;
 
-void prepare_dialog(QMessageBox &dialog, const QString &title, const QString &text, icon_color color)
+void prepare_dialog(QMessageBox &dialog, const QString &title, const QString &text, const QString &icon, icon_color color)
 {
     dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     dialog.setObjectName("messageDialog");
@@ -20,7 +20,7 @@ void prepare_dialog(QMessageBox &dialog, const QString &title, const QString &te
     dialog.setTextFormat(Qt::PlainText);
     dialog.setText(text);
     dialog.setStyleSheet(load_stylesheet_resource(":/styles/message_dialog.qss"));
-    dialog.setIconPixmap(load_icon(":/icons/alert.svg", color).pixmap(QSize(k_icon_size, k_icon_size), dialog.devicePixelRatioF()));
+    dialog.setIconPixmap(load_icon(icon, color).pixmap(QSize(k_icon_size, k_icon_size), dialog.devicePixelRatioF()));
     // 带窗口边框的主题里，消息框与其他对话框一样显示标题栏。
     if (current_theme().frame_width > 0)
     {
@@ -44,7 +44,7 @@ QPushButton *add_button(QMessageBox &dialog, QMessageBox::StandardButton button,
 void show_error_message(QWidget *parent, const QString &text)
 {
     QMessageBox dialog(parent);
-    prepare_dialog(dialog, "错误", text, &theme_colors::error);
+    prepare_dialog(dialog, "错误", text, "error.svg", &theme_colors::error);
     add_button(dialog, QMessageBox::Ok, "确定", "primary");
     dialog.exec();
 }
@@ -52,7 +52,7 @@ void show_error_message(QWidget *parent, const QString &text)
 bool confirm_action(QWidget *parent, const QString &text, const QString &accept_text)
 {
     QMessageBox dialog(parent);
-    prepare_dialog(dialog, accept_text, text, &theme_colors::warning);
+    prepare_dialog(dialog, accept_text, text, "warning.svg", &theme_colors::warning);
     add_button(dialog, QMessageBox::Yes, accept_text, "primary");
     dialog.setDefaultButton(add_button(dialog, QMessageBox::No, "取消", "secondary"));
     return dialog.exec() == QMessageBox::Yes;

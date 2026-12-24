@@ -69,6 +69,8 @@ constexpr int k_default_volume = 80;
 constexpr int k_low_volume_limit = 50;
 constexpr int k_minimum_video_width = 320;
 constexpr int k_minimum_playlist_width = 220;
+// 图标按 20 像素网格绘制，以此尺寸显示时线条最清晰。
+constexpr int k_control_icon_size = 20;
 constexpr int k_default_playlist_width = 260;
 constexpr int k_maximum_playlist_width = 480;
 constexpr int k_playlist_item_type_role = Qt::UserRole;
@@ -129,7 +131,7 @@ QHBoxLayout *add_control_group(QHBoxLayout *row, int stretch)
     auto *group = new QWidget(row->parentWidget());
     auto *layout = new QHBoxLayout(group);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
+    layout->setSpacing(4);
     row->addWidget(group, stretch);
     return layout;
 }
@@ -170,8 +172,8 @@ int playlist_row_for_item(const QTreeWidgetItem *item) { return item->data(0, k_
 
 void update_playlist_item_icon(QTreeWidgetItem *item)
 {
-    static const QIcon collapsed_icon = load_icon(":/icons/playlist-folder.svg");
-    static const QIcon expanded_icon = load_icon(":/icons/playlist-folder-open.svg");
+    static const QIcon collapsed_icon = load_icon("playlist-folder.svg");
+    static const QIcon expanded_icon = load_icon("playlist-folder-open.svg");
     item->setIcon(0, item->isExpanded() ? expanded_icon : collapsed_icon);
 }
 }    // namespace
@@ -278,9 +280,9 @@ void main_window::create_title_bar()
     button_layout->setSpacing(0);
     title_layout->addWidget(title_button_box_);
 
-    btn_title_minimize_ = create_icon_button(this, "windowButton", load_icon(":/icons/title-minimize.svg", &theme_colors::title_icon), 14, "最小化");
+    btn_title_minimize_ = create_icon_button(this, "windowButton", load_icon("title-minimize.svg", &theme_colors::title_icon), 14, "最小化");
     btn_title_maximize_ = create_icon_button(this, "windowButton", QIcon(), 14, "最大化");
-    btn_title_close_ = create_icon_button(this, "closeButton", load_icon(":/icons/title-close.svg", &theme_colors::title_icon), 14, "关闭");
+    btn_title_close_ = create_icon_button(this, "closeButton", load_icon("title-close.svg", &theme_colors::title_icon), 14, "关闭");
     for (QPushButton *button : {btn_title_minimize_, btn_title_maximize_, btn_title_close_})
     {
         button_layout->addWidget(button);
@@ -343,8 +345,8 @@ void main_window::create_playlist_panel()
 
     auto *title = new QLabel("播放列表", this);
     title->setObjectName("playlistTitle");
-    auto *btn_create = create_icon_button(this, "playlistHeaderButton", load_icon(":/icons/playlist-add.svg"), 16, "新建播放列表");
-    auto *btn_manage = create_icon_button(this, "playlistHeaderButton", load_icon(":/icons/playlist-manage.svg"), 16, "管理播放列表");
+    auto *btn_create = create_icon_button(this, "playlistHeaderButton", load_icon("playlist-add.svg"), k_control_icon_size, "新建播放列表");
+    auto *btn_manage = create_icon_button(this, "playlistHeaderButton", load_icon("playlist-manage.svg"), k_control_icon_size, "管理播放列表");
 
     auto *header_group = new QWidget(this);
     header_group->setObjectName("playlistHeaderGroup");
@@ -365,6 +367,7 @@ void main_window::create_playlist_panel()
     playlist_view_->setObjectName("playlistView");
     playlist_view_->setHeaderHidden(true);
     playlist_view_->setIndentation(0);
+    playlist_view_->setIconSize(QSize(k_control_icon_size, k_control_icon_size));
     playlist_view_->setExpandsOnDoubleClick(false);
     playlist_view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     playlist_view_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -403,7 +406,6 @@ QWidget *main_window::create_seek_row()
     seek_layout->setContentsMargins(14, 0, 14, 0);
     seek_layout->setSpacing(8);
 
-    auto *btn_back = create_icon_button(this, "seekEdgeButton", load_icon(":/icons/seek-backward-15.svg"), 20, "快退 15 秒");
     lbl_time_ = new QLabel(this);
     lbl_time_->setObjectName("timeLabel");
     slider_seek_ = new seek_slider(this);
@@ -421,15 +423,10 @@ QWidget *main_window::create_seek_row()
         label->setAlignment(Qt::AlignCenter);
     }
     update_time_label(0.0);
-    auto *btn_forward = create_icon_button(this, "seekEdgeButton", load_icon(":/icons/seek-forward-15.svg"), 20, "快进 15 秒");
-    seek_layout->addWidget(btn_back);
     seek_layout->addWidget(lbl_time_);
     seek_layout->addWidget(slider_seek_, 1);
     seek_layout->addWidget(lbl_duration_);
-    seek_layout->addWidget(btn_forward);
 
-    connect(btn_back, &QPushButton::clicked, this, [this]() { do_seek_relative(-k_seek_step_seconds); });
-    connect(btn_forward, &QPushButton::clicked, this, [this]() { do_seek_relative(k_seek_step_seconds); });
     connect(slider_seek_, &QSlider::sliderPressed, this, &main_window::on_slider_pressed);
     connect(slider_seek_, &QSlider::sliderReleased, this, &main_window::on_slider_released);
     connect(slider_seek_, &QSlider::sliderMoved, this, &main_window::update_time_label);
@@ -440,36 +437,41 @@ QWidget *main_window::create_control_bar()
 {
     auto *control_bar = new QWidget(this);
     auto *bar_layout = setup_container<QVBoxLayout>(control_bar, "controlBar", QColor("#1f1f1f"));
-    bar_layout->setContentsMargins(14, 6, 14, 8);
+    // 两端按钮内的图标与上方的时间对齐。
+    bar_layout->setContentsMargins(4, 6, 4, 8);
 
-    auto *btn_stop = create_icon_button(this, "controlButton", load_icon(":/icons/stop.svg"), 18, "停止");
-    btn_playback_rate_ = create_icon_button(this, "controlButtonWide", QIcon(), 18, "播放速度");
-    btn_playback_rate_->setFixedSize(QSize(62, 36));
-    btn_mute_ = create_icon_button(this, "volumeIcon", QIcon(), 18, "静音");
+    auto *btn_stop = create_icon_button(this, "controlButton", load_icon("stop.svg"), k_control_icon_size, "停止");
+    btn_playback_rate_ = create_icon_button(this, "controlButtonWide", load_icon("chevron.svg"), 10, "播放速度");
+    // 箭头放在文字右侧，表示点击后弹出菜单。
+    btn_playback_rate_->setLayoutDirection(Qt::RightToLeft);
+    btn_playback_rate_->setFixedSize(QSize(58, 36));
+    btn_mute_ = create_icon_button(this, "volumeIcon", QIcon(), k_control_icon_size, "静音");
     volume_meter_ = new volume_meter(this);
     volume_meter_->setObjectName("volumeMeter");
     volume_meter_->setRange(0, 100);
     volume_meter_->setValue(k_default_volume);
-    volume_meter_->setFixedSize(84, 20);
+    volume_meter_->setFixedSize(72, 20);
     volume_meter_->setCursor(Qt::PointingHandCursor);
     volume_meter_->setOrientation(Qt::Horizontal);
     volume_meter_->setToolTip("音量");
 
-    btn_backward_ = create_icon_button(this, "controlButton", load_icon(":/icons/previous.svg"), 18, "播放上一个");
-    btn_play_pause_ = create_icon_button(this, "playButton", QIcon(), 26, QString());
-    btn_forward_ = create_icon_button(this, "controlButton", load_icon(":/icons/next.svg"), 18, "播放下一个");
-    for (QPushButton *button : {btn_stop, btn_backward_, btn_forward_})
+    btn_backward_ = create_icon_button(this, "controlButton", load_icon("previous.svg"), k_control_icon_size, "播放上一个");
+    auto *btn_seek_back = create_icon_button(this, "controlButton", load_icon("seek-backward-15.svg"), 24, "快退 15 秒");
+    btn_play_pause_ = create_icon_button(this, "playButton", QIcon(), 24, QString());
+    auto *btn_seek_forward = create_icon_button(this, "controlButton", load_icon("seek-forward-15.svg"), 24, "快进 15 秒");
+    btn_forward_ = create_icon_button(this, "controlButton", load_icon("next.svg"), k_control_icon_size, "播放下一个");
+    for (QPushButton *button : {btn_stop, btn_backward_, btn_seek_back, btn_seek_forward, btn_forward_})
     {
         button->setFixedSize(QSize(38, 38));
     }
     update_play_button();
 
-    btn_open_media_ = create_icon_button(this, "toolBlockButton", load_icon(":/icons/open-media.svg"), 18, "打开媒体");
-    btn_video_fullscreen_ = create_icon_button(this, "toolBlockButton", load_icon(":/icons/fullscreen-enter.svg"), 18, "全屏");
-    btn_playlist_ = create_icon_button(this, "toolBlockButton", load_checkable_icon(":/icons/playlist.svg"), 18, "显示播放列表");
+    btn_open_media_ = create_icon_button(this, "toolBlockButton", load_icon("open-media.svg"), k_control_icon_size, "打开媒体");
+    btn_playlist_ = create_icon_button(this, "toolBlockButton", load_checkable_icon("playlist.svg"), k_control_icon_size, "显示播放列表");
     btn_playlist_->setCheckable(true);
-    btn_more_ = create_icon_button(this, "toolBlockButton", load_icon(":/icons/more.svg"), 18, "更多");
-    for (QPushButton *button : {btn_open_media_, btn_video_fullscreen_, btn_playlist_, btn_more_})
+    btn_more_ = create_icon_button(this, "toolBlockButton", load_icon("more.svg"), k_control_icon_size, "更多");
+    btn_video_fullscreen_ = create_icon_button(this, "toolBlockButton", load_icon("fullscreen-enter.svg"), k_control_icon_size, "全屏");
+    for (QPushButton *button : {btn_open_media_, btn_playlist_, btn_more_, btn_video_fullscreen_})
     {
         button->setFixedSize(QSize(40, 36));
     }
@@ -478,7 +480,7 @@ QWidget *main_window::create_control_bar()
     auto *control_row = new QWidget(control_bar);
     auto *row_layout = new QHBoxLayout(control_row);
     row_layout->setContentsMargins(0, 0, 0, 0);
-    row_layout->setSpacing(12);
+    row_layout->setSpacing(8);
     QHBoxLayout *left_group = add_control_group(row_layout, 1);
     for (QWidget *widget : std::initializer_list<QWidget *>{btn_stop, btn_playback_rate_, btn_mute_, volume_meter_})
     {
@@ -486,13 +488,13 @@ QWidget *main_window::create_control_bar()
     }
     left_group->addStretch(1);
     QHBoxLayout *center_group = add_control_group(row_layout, 0);
-    for (QPushButton *button : {btn_backward_, btn_play_pause_, btn_forward_})
+    for (QPushButton *button : {btn_backward_, btn_seek_back, btn_play_pause_, btn_seek_forward, btn_forward_})
     {
         center_group->addWidget(button);
     }
     QHBoxLayout *right_group = add_control_group(row_layout, 1);
     right_group->addStretch(1);
-    for (QPushButton *button : {btn_open_media_, btn_video_fullscreen_, btn_playlist_, btn_more_})
+    for (QPushButton *button : {btn_open_media_, btn_playlist_, btn_more_, btn_video_fullscreen_})
     {
         right_group->addWidget(button);
     }
@@ -503,7 +505,9 @@ QWidget *main_window::create_control_bar()
     connect(volume_meter_, &volume_meter::value_changed, this, &main_window::on_volume_changed);
     connect(btn_stop, &QPushButton::clicked, this, &main_window::on_stop_pressed);
     connect(btn_backward_, &QPushButton::clicked, this, &main_window::on_play_previous);
+    connect(btn_seek_back, &QPushButton::clicked, this, [this]() { do_seek_relative(-k_seek_step_seconds); });
     connect(btn_play_pause_, &QPushButton::clicked, this, &main_window::on_toggle_pause);
+    connect(btn_seek_forward, &QPushButton::clicked, this, [this]() { do_seek_relative(k_seek_step_seconds); });
     connect(btn_forward_, &QPushButton::clicked, this, &main_window::on_play_next);
     connect(btn_open_media_, &QPushButton::clicked, this, [this]() { popup_above(open_media_menu_, btn_open_media_); });
     connect(btn_video_fullscreen_, &QPushButton::clicked, this, &main_window::on_toggle_fullscreen);
@@ -993,7 +997,7 @@ void main_window::toggle_window_maximized()
 
 void main_window::update_title_maximize_button()
 {
-    btn_title_maximize_->setIcon(load_icon(isMaximized() ? ":/icons/title-restore.svg" : ":/icons/title-maximize.svg", &theme_colors::title_icon));
+    btn_title_maximize_->setIcon(load_icon(isMaximized() ? "title-restore.svg" : "title-maximize.svg", &theme_colors::title_icon));
     btn_title_maximize_->setToolTip(isMaximized() ? "还原" : "最大化");
     update_window_frame();
 }
@@ -1059,7 +1063,7 @@ void main_window::update_fullscreen_button()
         enabled = false;
         tool_tip = "当前媒体没有视频画面";
     }
-    btn_video_fullscreen_->setIcon(load_icon(fullscreen ? ":/icons/fullscreen-exit.svg" : ":/icons/fullscreen-enter.svg"));
+    btn_video_fullscreen_->setIcon(load_icon(fullscreen ? "fullscreen-exit.svg" : "fullscreen-enter.svg"));
     btn_video_fullscreen_->setEnabled(enabled);
     btn_video_fullscreen_->setToolTip(tool_tip);
 }
@@ -1369,14 +1373,14 @@ void main_window::on_title_scroll_tick()
 
 void main_window::update_volume_icon(int value)
 {
-    const char *icon = ":/icons/volume-up.svg";
+    const char *icon = "volume-up.svg";
     if (value <= 0)
     {
-        icon = ":/icons/volume-mute.svg";
+        icon = "volume-mute.svg";
     }
     else if (value < k_low_volume_limit)
     {
-        icon = ":/icons/volume-down.svg";
+        icon = "volume-down.svg";
     }
     btn_mute_->setIcon(load_icon(icon));
     btn_mute_->setToolTip(value <= 0 ? "取消静音" : "静音");
@@ -1405,9 +1409,9 @@ void main_window::refresh_playlist_view()
 
     const QString active_id = active_playlist_id();
     const bool has_playing_item = current_playback_row_ >= 0;
-    const QIcon video_icon = load_icon(":/icons/open-media.svg");
-    const QIcon audio_icon = load_icon(":/icons/music.svg");
-    const QIcon playing_icon = load_icon(":/icons/play.svg", &theme_colors::accent);
+    const QIcon video_icon = load_icon("video-file.svg");
+    const QIcon audio_icon = load_icon("music.svg");
+    const QIcon playing_icon = load_icon("play.svg", &theme_colors::accent);
     const QBrush playlist_brush(current_theme().colors.text);
     const QBrush playing_brush(current_theme().colors.accent);
     QTreeWidgetItem *current_item = nullptr;
@@ -1854,7 +1858,7 @@ void main_window::on_toggle_pause()
 void main_window::update_play_button()
 {
     const bool running = session_ != nullptr && !paused_;
-    btn_play_pause_->setIcon(load_icon(running ? ":/icons/pause.svg" : ":/icons/play.svg", &theme_colors::play_icon));
+    btn_play_pause_->setIcon(load_icon(running ? "pause.svg" : "play.svg", &theme_colors::play_icon));
     btn_play_pause_->setToolTip(session_ == nullptr ? "播放/暂停" : (running ? "暂停" : "播放"));
 }
 

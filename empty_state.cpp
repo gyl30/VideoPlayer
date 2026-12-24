@@ -12,7 +12,7 @@ empty_state::empty_state(QWidget *parent) : QWidget(parent)
 
     constexpr int icon_size = 56;
     auto *icon = new QLabel(this);
-    icon->setPixmap(load_icon(":/icons/open-media.svg", &theme_colors::placeholder).pixmap(QSize(icon_size, icon_size), devicePixelRatioF()));
+    icon->setPixmap(load_icon("open-media.svg", &theme_colors::placeholder).pixmap(QSize(icon_size, icon_size), devicePixelRatioF()));
     icon->setAlignment(Qt::AlignCenter);
     auto *title = new QLabel("打开文件开始播放", this);
     title->setObjectName("placeholderTitle");

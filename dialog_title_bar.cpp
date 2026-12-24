@@ -17,7 +17,7 @@ QWidget *create_dialog_title_bar(QDialog *dialog, const QString &title)
     auto *label = new QLabel(title, title_bar);
     label->setObjectName("dialogTitleLabel");
 
-    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg", &theme_colors::title_icon), QString(), title_bar);
+    auto *btn_close = new QPushButton(load_icon("title-close.svg", &theme_colors::title_icon), QString(), title_bar);
     btn_close->setObjectName("dialogCloseButton");
     btn_close->setCursor(Qt::PointingHandCursor);
     btn_close->setIconSize(QSize(current_theme().title_icon_size, current_theme().title_icon_size));

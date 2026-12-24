@@ -39,6 +39,9 @@ class appearance_tests : public QObject
     void volume_handle_is_visible_data();
     void volume_handle_is_visible();
     void macos_buttons_on_left();
+    void icons_follow_theme();
+    void control_bar_is_stable_data();
+    void control_bar_is_stable();
 
    private:
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
@@ -267,7 +270,7 @@ void appearance_tests::theme_is_remembered()
 
 void appearance_tests::selected_icon_is_readable()
 {
-    const QIcon icon = load_icon(":/icons/stop.svg");
+    const QIcon icon = load_icon("play.svg");
     const auto color = [&icon](QIcon::Mode mode) { return icon.pixmap(QSize(16, 16), 1.0, mode).toImage().pixelColor(8, 8); };
     QCOMPARE(color(QIcon::Selected), color(QIcon::Normal));
     choose_theme("Windows XP");
@@ -358,6 +361,59 @@ void appearance_tests::macos_buttons_on_left()
     QVERIFY(left_of(button("最小化")) < left_of(button("最大化")));
     QVERIFY(left_of(button("最大化")) < left_of(button("关闭")));
     QCOMPARE(title->text(), QString());
+}
+
+void appearance_tests::icons_follow_theme()
+{
+    const auto draw = [](const char *name) { return load_icon(name).pixmap(QSize(20, 20), 1.0).toImage(); };
+    const auto is_colored = [](const QImage &image)
+    {
+        QSet<QRgb> colors;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (image.pixelColor(x, y).alpha() == 255)
+                {
+                    colors.insert(image.pixel(x, y));
+                }
+            }
+        }
+        return colors.size() > 3;
+    };
+    const QImage dark = draw("playlist-folder.svg");
+    choose_theme("Windows XP");
+    const QImage xp = draw("playlist-folder.svg");
+    choose_theme("Mac OS X");
+    const QImage macos = draw("playlist-folder.svg");
+    QVERIFY(!is_colored(dark));
+    QVERIFY(is_colored(xp));
+    QVERIFY(!is_colored(macos));
+    QVERIFY(macos != dark);
+
+    // 占位图标不随主题变化。
+    const QImage placeholder = load_icon("open-media.svg", &theme_colors::placeholder).pixmap(QSize(20, 20), 1.0).toImage();
+    choose_theme("Windows XP");
+    QCOMPARE(load_icon("open-media.svg", &theme_colors::placeholder).pixmap(QSize(20, 20), 1.0).toImage(), placeholder);
+}
+
+void appearance_tests::control_bar_is_stable_data() { volume_handle_is_visible_data(); }
+
+void appearance_tests::control_bar_is_stable()
+{
+    QFETCH(QString, theme_name);
+    choose_theme(theme_name);
+    window_->resize(window_->minimumSize());
+    QCoreApplication::processEvents();
+    const auto *play = window_->findChild<QPushButton *>("playButton");
+    const int center = play->mapTo(window_.get(), play->rect().center()).x();
+    QVERIFY2(std::abs(center - window_->rect().center().x()) <= 1, qPrintable(QString::number(center)));
+
+    // 倍速文字长短不同，不应推动旁边的控件。
+    const int volume_left = volume()->mapTo(window_.get(), QPoint()).x();
+    choose_theme("1.25x");
+    QCoreApplication::processEvents();
+    QCOMPARE(volume()->mapTo(window_.get(), QPoint()).x(), volume_left);
 }
 
 QTEST_MAIN(appearance_tests)

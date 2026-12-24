@@ -85,7 +85,6 @@ QLabel#durationLabel {
     color: #3c4043;
 }
 
-QPushButton#seekEdgeButton,
 QPushButton#controlButton,
 QPushButton#controlButtonWide,
 QPushButton#toolBlockButton {
@@ -94,7 +93,6 @@ QPushButton#toolBlockButton {
 
 QPushButton#windowButton:hover,
 QPushButton#playlistHeaderButton:hover,
-QPushButton#seekEdgeButton:hover,
 QPushButton#controlButton:hover,
 QPushButton#controlButtonWide:hover,
 QPushButton#volumeIcon:hover,
@@ -118,7 +116,6 @@ QPushButton#toolBlockButton:checked:hover {
 
 QPushButton#windowButton:pressed,
 QPushButton#playlistHeaderButton:pressed,
-QPushButton#seekEdgeButton:pressed,
 QPushButton#controlButton:pressed,
 QPushButton#controlButtonWide:pressed,
 QPushButton#volumeIcon:pressed,
@@ -173,7 +170,6 @@ QLabel#mediaInfoOverlayLabel {
 QPushButton#windowButton:focus,
 QPushButton#closeButton:focus,
 QPushButton#playlistHeaderButton:focus,
-QPushButton#seekEdgeButton:focus,
 QPushButton#controlButton:focus,
 QPushButton#controlButtonWide:focus,
 QPushButton#volumeIcon:focus,

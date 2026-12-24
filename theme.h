@@ -10,6 +10,8 @@ struct theme_colors
 {
     QColor text;
     QColor icon;
+    // 图标下方一像素处的亮边，形成凹刻效果，无效时不画。
+    QColor icon_highlight;
     // 列表选中行上的图标，无效时与未选中相同。
     QColor selected_icon;
     QColor title_icon;
@@ -37,6 +39,10 @@ struct theme
     int title_bar_height = 0;
     int frame_width = 0;
     int title_icon_size = 14;
+    // 主题专用图标在 :/icons 下的子目录，其中没有的图标使用公共图标。
+    QString icon_directory;
+    // 专用图标自带颜色，不按主题颜色着色。
+    bool colored_icons = false;
     // 窗口按钮按关闭、最小化、最大化的顺序放在左侧，标题栏只显示居中的标题。
     bool buttons_on_left = false;
     theme_colors colors;

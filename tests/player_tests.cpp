@@ -659,19 +659,21 @@ void player_tests::control_layout()
         QCoreApplication::processEvents();
         QCOMPARE(window.size(), size);
         QCOMPARE(panel->height(), 96);
-        QCOMPARE(controls_in("seekRow"), QStringList({"快退 15 秒", "timeLabel", "seekSlider", "durationLabel", "快进 15 秒"}));
+        QCOMPARE(controls_in("seekRow"), QStringList({"timeLabel", "seekSlider", "durationLabel"}));
         QCOMPARE(controls_in("controlBar"),
                  QStringList({"停止",
                               "播放速度：1x",
                               "静音",
                               "音量",
                               "播放上一个",
+                              "快退 15 秒",
                               "播放/暂停",
+                              "快进 15 秒",
                               "播放下一个",
                               "打开媒体",
-                              "当前媒体没有视频画面",
                               "显示播放列表",
-                              "更多"}));
+                              "更多",
+                              "当前媒体没有视频画面"}));
         const int center = play->mapTo(&window, play->rect().center()).x();
         QVERIFY2(std::abs(center - window.rect().center().x()) <= 1, qPrintable(QString::number(center)));
     }
