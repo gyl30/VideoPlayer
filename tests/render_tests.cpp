@@ -43,7 +43,9 @@ QRect content_rect(const QImage &image)
     {
         for (int x = 0; x < image.width(); ++x)
         {
-            if (!near_color(image.pixelColor(x, y), Qt::black, 40))
+            // 四周的填充色最亮约为 153，画面中的纯色都有一个分量接近 255。
+            const QColor color = image.pixelColor(x, y);
+            if (std::max({color.red(), color.green(), color.blue()}) > 200)
             {
                 content |= QRect(x, y, 1, 1);
             }
@@ -96,6 +98,7 @@ class render_tests : public QObject
     void screen_color_after_fullscreen();
     void screen_geometry_data();
     void screen_geometry();
+    void margins_follow_picture_color();
 
    private:
     void run_ffmpeg(const QStringList &arguments);
@@ -516,6 +519,36 @@ void render_tests::screen_geometry()
         const QColor actual = quadrant_color(screen, content, index);
         QVERIFY2(near_color(actual, quadrants[index], 12), qPrintable(QString("象限 %1 %2").arg(index).arg(describe(actual, quadrants[index]))));
     }
+}
+
+void render_tests::margins_follow_picture_color()
+{
+    if (QGuiApplication::platformName() == "offscreen")
+    {
+        QSKIP("此项需要 OpenGL 显示环境，使用 xvfb-run 和 xcb 执行");
+    }
+    const QString path = directory_.filePath("margins.mkv");
+    // 左红右蓝的竖长画面，左右两侧留白应分别偏红、偏蓝，且比画面暗。
+    run_ffmpeg({"-filter_complex",
+                "color=red:120x480:r=10:d=5[a];color=blue:120x480:r=10:d=5[b];[a][b]hstack,format=yuv420p",
+                "-c:v",
+                "ffv1",
+                path});
+    set_playlist(path);
+    main_window window;
+    window.show();
+    play(window);
+    auto *surface = window.findChild<video_widget *>("videoSurface");
+    const QImage screen = surface->grabFramebuffer();
+    const int middle = screen.height() / 2;
+    const QColor left = screen.pixelColor(2, middle);
+    const QColor right = screen.pixelColor(screen.width() - 3, middle);
+    QVERIFY2(near_color(left, QColor(153, 0, 0), 12), qPrintable(describe(left, QColor(153, 0, 0))));
+    QVERIFY2(near_color(right, QColor(0, 0, 153), 12), qPrintable(describe(right, QColor(0, 0, 153))));
+
+    // 停止后没有画面，恢复黑色。
+    surface->clear();
+    QCOMPARE(surface->grabFramebuffer().pixelColor(2, middle), QColor(Qt::black));
 }
 
 QTEST_MAIN(render_tests)

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <QImage>
 #include <QTransform>
@@ -48,6 +49,56 @@ display_rect calculate_display_rect(int scr_width, int scr_height, int pic_width
 
     return {std::max(1, static_cast<int>(width)), std::max(1, static_cast<int>(height))};
 }
+
+// 画面四周的留白用当前画面的模糊缩略图填充，压暗后不与画面本身混淆。
+constexpr int k_ambient_size = 32;
+constexpr GLfloat k_ambient_brightness = 0.6F;
+using ambient_plane = std::array<uint8_t, static_cast<size_t>(k_ambient_size) * k_ambient_size>;
+
+// 每格只取少量采样点，耗时与分辨率无关。
+ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width, int height)
+{
+    constexpr int k_samples = 4;
+    constexpr int k_blur_radius = 3;
+    constexpr int k_blur_passes = 2;
+    constexpr int k_points = k_ambient_size * k_samples;
+    const auto position = [](int point, int length) { return static_cast<int>((2 * static_cast<int64_t>(point) + 1) * length / (2 * k_points)); };
+    const auto index = [](int x, int y) { return (static_cast<size_t>(y) * k_ambient_size) + static_cast<size_t>(x); };
+
+    std::array<float, std::tuple_size_v<ambient_plane>> cells{};
+    for (int y = 0; y < k_points; ++y)
+    {
+        const uint8_t *row = data + (static_cast<ptrdiff_t>(position(y, height)) * linesize);
+        for (int x = 0; x < k_points; ++x)
+        {
+            cells[index(x / k_samples, y / k_samples)] += static_cast<float>(row[position(x, width)]) / (k_samples * k_samples);
+        }
+    }
+
+    // 横向、纵向交替做均值模糊。
+    for (int pass = 0; pass < k_blur_passes * 2; ++pass)
+    {
+        const auto source = cells;
+        const bool horizontal = pass % 2 == 0;
+        for (int y = 0; y < k_ambient_size; ++y)
+        {
+            for (int x = 0; x < k_ambient_size; ++x)
+            {
+                float sum = 0.0F;
+                for (int offset = -k_blur_radius; offset <= k_blur_radius; ++offset)
+                {
+                    const int moved = std::clamp((horizontal ? x : y) + offset, 0, k_ambient_size - 1);
+                    sum += horizontal ? source[index(moved, y)] : source[index(x, moved)];
+                }
+                cells[index(x, y)] = sum / (2 * k_blur_radius + 1);
+            }
+        }
+    }
+
+    ambient_plane plane{};
+    std::transform(cells.begin(), cells.end(), plane.begin(), [](float value) { return static_cast<uint8_t>(std::lround(value)); });
+    return plane;
+}
 }  // namespace
 
 video_widget::video_widget(QWidget *parent) : QOpenGLWidget(parent) { LOG_INFO("video widget constructed"); }
@@ -89,9 +140,9 @@ void video_widget::cleanup_gl_resources()
     if (texture_inited_)
     {
         glDeleteTextures(3, textures_);
-        textures_[0] = 0;
-        textures_[1] = 0;
-        textures_[2] = 0;
+        glDeleteTextures(3, ambient_textures_);
+        std::fill(std::begin(textures_), std::end(textures_), 0);
+        std::fill(std::begin(ambient_textures_), std::end(ambient_textures_), 0);
         texture_inited_ = false;
     }
 
@@ -229,12 +280,14 @@ void video_widget::initializeGL()
                                       "uniform sampler2D texU;\n"
                                       "uniform sampler2D texV;\n"
                                       "uniform mat4 colorMatrix;\n"
+                                      "uniform float brightness;\n"
                                       "void main() {\n"
                                       "    vec3 yuv;\n"
                                       "    yuv.x = texture2D(texY, vTexCoord).r;\n"
                                       "    yuv.y = texture2D(texU, vTexCoord).r;\n"
                                       "    yuv.z = texture2D(texV, vTexCoord).r;\n"
-                                      "    gl_FragColor = colorMatrix * vec4(yuv, 1.0);\n"
+                                      "    vec4 color = clamp(colorMatrix * vec4(yuv, 1.0), 0.0, 1.0);\n"
+                                      "    gl_FragColor = vec4(color.rgb * brightness, 1.0);\n"
                                       "}\n");
 
     if (!program_->link())
@@ -248,6 +301,7 @@ void video_widget::initializeGL()
 
     matrix_uniform_loc_ = program_->uniformLocation("colorMatrix");
     glGenTextures(3, textures_);
+    glGenTextures(3, ambient_textures_);
     tex_width_ = 0;
     tex_height_ = 0;
     texture_inited_ = false;
@@ -301,19 +355,19 @@ void video_widget::paintGL()
     glBindTexture(GL_TEXTURE_2D, textures_[0]);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[0]);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_width_, tex_height_, GL_RED, GL_UNSIGNED_BYTE, raw->data[0]);
-    program_->setUniformValue("texY", 0);
 
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, textures_[1]);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[1]);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, GL_UNSIGNED_BYTE, raw->data[1]);
-    program_->setUniformValue("texU", 1);
 
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, textures_[2]);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[2]);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, GL_UNSIGNED_BYTE, raw->data[2]);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    program_->setUniformValue("texY", 0);
+    program_->setUniformValue("texU", 1);
     program_->setUniformValue("texV", 2);
 
     if (matrix_uniform_loc_ >= 0)
@@ -330,6 +384,40 @@ void video_widget::paintGL()
 
     const GLfloat x_scale = static_cast<GLfloat>(static_cast<double>(rect.width) / static_cast<double>(widget_width));
     const GLfloat y_scale = static_cast<GLfloat>(static_cast<double>(rect.height) / static_cast<double>(widget_height));
+
+    if (rect.width < widget_width || rect.height < widget_height)
+    {
+        upload_ambient_light(raw);
+        draw_picture(ambient_textures_, 1.0F, 1.0F, k_ambient_brightness);
+    }
+    draw_picture(textures_, x_scale, y_scale, 1.0F);
+    program_->release();
+}
+
+void video_widget::upload_ambient_light(const AVFrame *frame)
+{
+    for (int i = 0; i < 3; ++i)
+    {
+        const int width = (i == 0) ? frame->width : (frame->width + 1) / 2;
+        const int height = (i == 0) ? frame->height : (frame->height + 1) / 2;
+        const ambient_plane plane = create_ambient_plane(frame->data[i], frame->linesize[i], width, height);
+        glBindTexture(GL_TEXTURE_2D, ambient_textures_[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, k_ambient_size, k_ambient_size, 0, GL_RED, GL_UNSIGNED_BYTE, plane.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+}
+
+void video_widget::draw_picture(const GLuint (&textures)[3], GLfloat x_scale, GLfloat y_scale, GLfloat brightness)
+{
+    for (int i = 0; i < 3; ++i)
+    {
+        glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + i));
+        glBindTexture(GL_TEXTURE_2D, textures[i]);
+    }
+    program_->setUniformValue("brightness", brightness);
 
     const GLfloat vertices[] = {-x_scale, -y_scale, x_scale, -y_scale, -x_scale, y_scale, x_scale, y_scale};
     // 顶点顺序为左下、右下、左上、右上，每行对应顺时针旋转 0、90、180、270 度。
@@ -352,7 +440,6 @@ void video_widget::paintGL()
 
     program_->disableAttributeArray(posLoc);
     program_->disableAttributeArray(texLoc);
-    program_->release();
 }
 
 QMatrix4x4 video_widget::get_color_matrix(AVColorSpace space, AVColorRange range)
