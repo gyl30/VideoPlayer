@@ -1,0 +1,167 @@
+#include "log.h"
+#include "playback_session.h"
+
+playback_session::~playback_session()
+{
+    LOG_INFO("playback session stopping");
+    video_decoder_.stop();
+    audio_decoder_.stop();
+    video_packets_.abort();
+    audio_packets_.abort();
+    video_frames_.abort();
+    audio_frames_.abort();
+    demuxer_.stop();
+
+    if (sync_thread_ != nullptr)
+    {
+        sync_thread_->stop();
+        sync_thread_->wait();
+    }
+    for (std::thread *thread : {&demux_thread_, &video_decoder_thread_, &audio_decoder_thread_})
+    {
+        if (thread->joinable())
+        {
+            thread->join();
+        }
+    }
+    audio_backend_.reset();
+    LOG_INFO("playback session stopped");
+}
+
+bool playback_session::open(const std::string &path, const playback_options &options)
+{
+    LOG_INFO("playback session opening {}", path);
+    clock_.set_rate(options.rate);
+    if (!demuxer_.open(path, &video_packets_, &audio_packets_))
+    {
+        LOG_ERROR("failed to open demuxer");
+        return false;
+    }
+    if ((has_video() && !open_video(options.hardware_decode)) || (demuxer_.audio_index() >= 0 && !open_audio(options)))
+    {
+        return false;
+    }
+    start_threads();
+    return true;
+}
+
+bool playback_session::open_video(bool hardware_decode)
+{
+    const int index = demuxer_.video_index();
+    if (!video_decoder_.open(demuxer_.codec_par(index), &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index)))
+    {
+        LOG_ERROR("failed to open video decoder");
+        return false;
+    }
+    return true;
+}
+
+bool playback_session::open_audio(const playback_options &options)
+{
+    const int index = demuxer_.audio_index();
+    const AVRational time_base = demuxer_.time_base(index);
+    const bool has_picture_stream = has_video() && !demuxer_.is_attached_picture(demuxer_.video_index());
+    audio_backend_ = std::make_unique<sdl_audio_backend>();
+    if (audio_decoder_.open(demuxer_.codec_par(index), &audio_packets_, &audio_frames_, "Audio", false, time_base) &&
+        audio_backend_->init(&audio_frames_, &audio_packets_, time_base, &clock_))
+    {
+        audio_backend_->set_playback_rate(options.rate);
+        audio_backend_->set_volume(options.volume);
+        if (has_picture_stream)
+        {
+            audio_decoder_.start_after(&video_decoder_);
+        }
+        return true;
+    }
+    if (!has_picture_stream)
+    {
+        LOG_ERROR("failed to open audio");
+        return false;
+    }
+
+    LOG_WARN("audio unavailable, playing video without sound");
+    audio_backend_.reset();
+    demuxer_.disable_audio();
+    return true;
+}
+
+void playback_session::start_threads()
+{
+    demuxer_.set_seek_cb(
+        [this](bool success, double position)
+        {
+            QMetaObject::invokeMethod(this,
+                                      [this, success, position]()
+                                      {
+                                          if (!success)
+                                          {
+                                              clock_.set(clock_.get(), -1);
+                                          }
+                                          emit seek_finished(success, position);
+                                      });
+        });
+
+    if (has_video())
+    {
+        sync_thread_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, demuxer_.time_base(demuxer_.video_index()), &clock_);
+        connect(sync_thread_.get(), &video_sync_thread::frame_ready, this, &playback_session::frame_ready);
+        sync_thread_->start();
+        video_decoder_thread_ = std::thread([this]() { video_decoder_.run(); });
+    }
+    if (audio_backend_ != nullptr)
+    {
+        audio_decoder_thread_ = std::thread([this]() { audio_decoder_.run(); });
+    }
+    demux_thread_ = std::thread([this]() { demuxer_.run(); });
+}
+
+bool playback_session::finished() const
+{
+    return demuxer_.eof_reached() && (sync_thread_ == nullptr || sync_thread_->finished()) &&
+           (audio_backend_ == nullptr || audio_backend_->finished());
+}
+
+void playback_session::set_paused(bool paused)
+{
+    if (audio_backend_ != nullptr)
+    {
+        audio_backend_->pause(paused);
+    }
+    paused ? clock_.pause() : clock_.resume();
+    if (sync_thread_ != nullptr)
+    {
+        sync_thread_->paused(paused);
+    }
+}
+
+void playback_session::set_rate(double rate)
+{
+    if (audio_backend_ != nullptr)
+    {
+        // 时钟随声音输出切换倍速，避免与尚未播完的旧倍速声音错开。
+        audio_backend_->set_playback_rate(rate);
+        return;
+    }
+    clock_.set_rate(rate);
+}
+
+void playback_session::set_volume(int percent)
+{
+    if (audio_backend_ != nullptr)
+    {
+        audio_backend_->set_volume(percent);
+    }
+}
+
+void playback_session::seek(double target)
+{
+    if (audio_backend_ != nullptr)
+    {
+        audio_backend_->flush();
+    }
+    video_frames_.clear();
+    audio_frames_.clear();
+    demuxer_.seek(target);
+    // 停在目标处，由跳转后最先输出的音频或画面重新驱动。
+    clock_.set(target, -1);
+}

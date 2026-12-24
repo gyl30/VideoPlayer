@@ -10,6 +10,7 @@
 #include <QMimeData>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSlider>
 #include <QTemporaryDir>
@@ -39,6 +40,11 @@ class playlist_ui_tests : public QObject
     void passing_by_keeps_saved_progress();
     void continued_playback_replaces_saved_progress();
     void appending_enables_next();
+    void appending_keeps_scroll_position_data();
+    void appending_keeps_scroll_position();
+    void starting_reveals_playing_item();
+    void progress_is_saved_sparingly();
+    void pausing_saves_progress();
     void drag_hover_does_not_scan();
     void drop_adds_directory_contents();
     void fullscreen_requires_video_data();
@@ -369,6 +375,102 @@ void playlist_ui_tests::appending_enables_next()
     QTRY_VERIFY(next->isEnabled());
     next->click();
     QVERIFY(is_playing(other_path_));
+}
+
+void playlist_ui_tests::appending_keeps_scroll_position_data()
+{
+    QTest::addColumn<bool>("playing");
+    QTest::newRow("播放中") << true;
+    QTest::newRow("未播放") << false;
+}
+
+void playlist_ui_tests::appending_keeps_scroll_position()
+{
+    QFETCH(bool, playing);
+    QStringList paths = {long_path_};
+    for (int index = 0; index < 200; ++index)
+    {
+        paths.append(directory_.filePath(QString("missing%1.wav").arg(index)));
+    }
+    set_playlist(paths);
+    open_window();
+    trigger("on_toggle_playlist");
+    if (playing)
+    {
+        play_selected();
+        QVERIFY(is_playing(long_path_));
+    }
+    QTest::qWait(50);
+
+    auto *scrollbar = window_->findChild<QTreeWidget *>()->verticalScrollBar();
+    const int position = scrollbar->maximum() / 2;
+    QVERIFY(position > 50);
+    scrollbar->setValue(position);
+    drop(other_path_);
+    QTest::qWait(50);
+    QCOMPARE(scrollbar->value(), position);
+}
+
+void playlist_ui_tests::starting_reveals_playing_item()
+{
+    QStringList paths;
+    for (int index = 0; index < 100; ++index)
+    {
+        paths.append(directory_.filePath(QString("missing%1.wav").arg(index)));
+    }
+    paths += {long_path_, other_path_};
+    const QString playlist_id = set_playlist(paths);
+    QSettings("gyl30", "VideoPlayer").setValue(QString("playlists/%1/current_row").arg(playlist_id), 100);
+    open_window();
+    trigger("on_toggle_playlist");
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+
+    auto *view = window_->findChild<QTreeWidget *>();
+    view->verticalScrollBar()->setValue(0);
+    trigger("on_play_next");
+    QVERIFY(is_playing(other_path_));
+    QTest::qWait(50);
+    QVERIFY(view->viewport()->rect().intersects(view->visualItemRect(view->topLevelItem(0)->child(101))));
+}
+
+void playlist_ui_tests::progress_is_saved_sparingly()
+{
+    set_playlist({long_path_});
+    open_window();
+    play_selected();
+    QTest::qWait(500);
+    const auto read_settings = []()
+    {
+        QFile file(QSettings("gyl30", "VideoPlayer").fileName());
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    const QByteArray before = read_settings();
+    QVERIFY(!before.isEmpty());
+    QTest::qWait(2500);
+    QCOMPARE(read_settings(), before);
+    QTRY_VERIFY_WITH_TIMEOUT(read_settings() != before, 5000);
+}
+
+void playlist_ui_tests::pausing_saves_progress()
+{
+    const QString playlist_id = set_playlist({long_path_});
+    open_window();
+    play_selected();
+    const auto saved_second = [&]()
+    {
+        return QSettings("gyl30", "VideoPlayer")
+            .value(QString("playback/by_playlist/%1/positions/%2").arg(playlist_id, QString::fromLatin1(QUrl::toPercentEncoding(long_path_))))
+            .toInt();
+    };
+    seek_to(30);
+    QCOMPARE(saved_second(), 30);
+    QTRY_COMPARE_WITH_TIMEOUT(slider()->value(), 32, 5000);
+    trigger("on_toggle_pause");
+    QVERIFY2(saved_second() >= 32, qPrintable(QString::number(saved_second())));
+    // 暂停时的小幅跳转也要保存，之后不会再有定时保存。
+    seek_to(31);
+    QCOMPARE(saved_second(), 31);
 }
 
 void playlist_ui_tests::drag_hover_does_not_scan()

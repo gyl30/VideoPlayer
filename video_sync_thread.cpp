@@ -32,7 +32,6 @@ void video_sync_thread::run()
 {
     LOG_INFO("video sync thread run loop started");
     std::shared_ptr<media_frame> frame;
-    auto render_frame = std::make_shared<media_frame>();
     // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
     int shown_serial = -1;
 
@@ -147,30 +146,13 @@ void video_sync_thread::run()
 
         shown_serial = frame->serial();
 
-        auto *raw_frame = render_frame->raw();
-
-        if (raw_frame->width != frame->raw()->width || raw_frame->height != frame->raw()->height || raw_frame->format != AV_PIX_FMT_YUV420P)
+        auto display_frame = scaler_.to_display_frame(decoded_frame);
+        if (display_frame == nullptr)
         {
-            av_frame_unref(raw_frame);
-            raw_frame->format = AV_PIX_FMT_YUV420P;
-            raw_frame->width = frame->raw()->width;
-            raw_frame->height = frame->raw()->height;
-            if (av_frame_get_buffer(raw_frame, 32) < 0)
-            {
-                LOG_ERROR("video sync av frame get buffer failed");
-                continue;
-            }
-        }
-
-        if (!scaler_.convert(frame->raw(), raw_frame))
-        {
-            LOG_ERROR("video sync scaler convert failed");
+            LOG_ERROR("video sync frame conversion failed");
             continue;
         }
-
-        auto frame_to_emit = std::make_shared<media_frame>();
-        av_frame_move_ref(frame_to_emit->raw(), raw_frame);
-        emit frame_ready(frame_to_emit);
+        emit frame_ready(std::move(display_frame));
     }
     LOG_INFO("video sync thread run loop finished");
 }

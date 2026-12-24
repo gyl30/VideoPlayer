@@ -196,27 +196,6 @@ bool playlist_store::rename_playlist(const QString &id, const QString &name)
     return true;
 }
 
-bool playlist_store::remove_playlist(const QString &id)
-{
-    if (playlists_.size() <= 1)
-    {
-        return false;
-    }
-
-    const int index = find_index_by_id(id);
-    if (index < 0)
-    {
-        return false;
-    }
-
-    playlists_.removeAt(index);
-    if (active_playlist_id_ == id)
-    {
-        active_playlist_id_ = playlists_.front().id;
-    }
-    return true;
-}
-
 bool playlist_store::set_active_playlist(const QString &id)
 {
     if (find_index_by_id(id) < 0)

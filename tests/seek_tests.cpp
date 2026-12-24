@@ -10,6 +10,7 @@
 #include <thread>
 #include "log.h"
 #include "main_window.h"
+#include "playback_session.h"
 #include "playlist_store.h"
 #include "video_widget.h"
 
@@ -119,7 +120,7 @@ void seek_tests::seek(main_window &window, int seconds)
 int seek_tests::picture_level(main_window &window) const
 {
     const QString path = directory_.filePath("frame.png");
-    if (!window.findChild<video_widget *>("videoSurface")->save_current_frame(path))
+    if (!window.findChild<video_widget *>("videoSurface")->capture_frame().save(path))
     {
         return -1;
     }

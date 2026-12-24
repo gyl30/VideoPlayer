@@ -1,3 +1,4 @@
+#include <QAbstractButton>
 #include <QApplication>
 #include <QFileDialog>
 #include <QLineEdit>
@@ -9,6 +10,8 @@
 #include <QtTest>
 #include "log.h"
 #include "main_window.h"
+#include "video_scaler.h"
+#include "video_widget.h"
 
 extern "C"
 {
@@ -78,6 +81,9 @@ class render_tests : public QObject
 
    private slots:
     void initTestCase();
+    void display_frame_shares_pixels_data();
+    void display_frame_shares_pixels();
+    void display_frame_flips_inverted_source();
     void color_data();
     void color();
     void rotation_data();
@@ -109,6 +115,70 @@ void render_tests::initTestCase()
     QSettings settings("gyl30", "VideoPlayer");
     QVERIFY(settings.fileName().startsWith(directory_.path()));
     set_level("warn");
+}
+
+void render_tests::display_frame_shares_pixels_data()
+{
+    QTest::addColumn<int>("format");
+    QTest::addColumn<int>("range");
+    QTest::addColumn<int>("expected_range");
+    QTest::newRow("未标记范围") << int(AV_PIX_FMT_YUV420P) << int(AVCOL_RANGE_UNSPECIFIED) << int(AVCOL_RANGE_MPEG);
+    QTest::newRow("标记为全范围") << int(AV_PIX_FMT_YUV420P) << int(AVCOL_RANGE_JPEG) << int(AVCOL_RANGE_JPEG);
+    QTest::newRow("全范围像素格式") << int(AV_PIX_FMT_YUVJ420P) << int(AVCOL_RANGE_UNSPECIFIED) << int(AVCOL_RANGE_JPEG);
+}
+
+void render_tests::display_frame_shares_pixels()
+{
+    QFETCH(int, format);
+    QFETCH(int, range);
+    QFETCH(int, expected_range);
+    media_frame source;
+    AVFrame *src = source.raw();
+    src->format = format;
+    src->width = 64;
+    src->height = 48;
+    src->pts = 7;
+    src->color_range = static_cast<AVColorRange>(range);
+    QCOMPARE(av_frame_get_buffer(src, 32), 0);
+
+    video_scaler scaler;
+    const auto shown = scaler.to_display_frame(src);
+    QVERIFY(shown != nullptr);
+    QVERIFY(shown->raw()->data[0] == src->data[0]);
+    QCOMPARE(shown->raw()->format, int(AV_PIX_FMT_YUV420P));
+    QCOMPARE(shown->raw()->pts, int64_t{7});
+    QCOMPARE(int(shown->raw()->colorspace), int(AVCOL_SPC_BT470BG));
+    QCOMPARE(int(shown->raw()->color_range), expected_range);
+    QCOMPARE(src->format, format);
+}
+
+void render_tests::display_frame_flips_inverted_source()
+{
+    media_frame source;
+    AVFrame *src = source.raw();
+    src->format = AV_PIX_FMT_YUV420P;
+    src->width = 64;
+    src->height = 48;
+    QCOMPARE(av_frame_get_buffer(src, 32), 0);
+    for (int plane = 0; plane < 3; ++plane)
+    {
+        const int rows = plane == 0 ? 48 : 24;
+        for (int y = 0; y < rows; ++y)
+        {
+            std::memset(src->data[plane] + y * src->linesize[plane], 40 + y, plane == 0 ? 64 : 32);
+        }
+        src->data[plane] += (rows - 1) * src->linesize[plane];
+        src->linesize[plane] = -src->linesize[plane];
+    }
+
+    video_scaler scaler;
+    const auto shown = scaler.to_display_frame(src);
+    QVERIFY(shown != nullptr);
+    const AVFrame *raw = shown->raw();
+    QVERIFY(raw->linesize[0] > 0);
+    QCOMPARE(int(raw->data[0][0]), 40 + 47);
+    QCOMPARE(int(raw->data[0][47 * raw->linesize[0]]), 40);
+    QCOMPARE(int(raw->data[1][0]), 40 + 23);
 }
 
 void render_tests::run_ffmpeg(const QStringList &arguments)
@@ -146,7 +216,7 @@ void render_tests::play(main_window &window)
 QImage render_tests::screenshot(const main_window &window)
 {
     const QString path = directory_.filePath("current.png");
-    return window.findChild<video_widget *>("videoSurface")->save_current_frame(path) ? QImage(path) : QImage();
+    return window.findChild<video_widget *>("videoSurface")->capture_frame().save(path) ? QImage(path) : QImage();
 }
 
 void render_tests::color_data()

@@ -1,5 +1,8 @@
 #include <QApplication>
 #include <QAction>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QProcess>
 #include <QtTest>
@@ -7,6 +10,8 @@
 #include "playlist_store.h"
 #include "main_window.h"
 #include "log.h"
+#include "playback_session.h"
+#include "video_widget.h"
 
 #ifdef TEST_FFMPEG_FAILURES
 namespace
@@ -329,7 +334,7 @@ void player_tests::window_interaction()
     QTRY_VERIFY_WITH_TIMEOUT(surface->has_frame(), 1000);
     QVERIFY(surface->context() != nullptr && surface->context()->isValid());
     const QString screenshot = directory_.filePath("frame.png");
-    QVERIFY(surface->save_current_frame(screenshot));
+    QVERIFY(surface->capture_frame().save(screenshot));
     QCOMPARE(QImage(screenshot).size(), QSize(64, 48));
     QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_fullscreen", Qt::DirectConnection));
     QVERIFY(surface->window() != &window);

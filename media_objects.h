@@ -41,32 +41,6 @@ class media_packet
     media_packet(const media_packet &) = delete;
     media_packet &operator=(const media_packet &) = delete;
 
-    media_packet(media_packet &&other) noexcept
-    {
-        pkt_ = other.pkt_;
-        flush_ = other.flush_;
-        seek_target_ = other.seek_target_;
-        serial_ = other.serial_;
-        other.pkt_ = nullptr;
-    }
-
-    media_packet &operator=(media_packet &&other) noexcept
-    {
-        if (this != &other)
-        {
-            if (pkt_ != nullptr)
-            {
-                av_packet_free(&pkt_);
-            }
-            pkt_ = other.pkt_;
-            flush_ = other.flush_;
-            seek_target_ = other.seek_target_;
-            serial_ = other.serial_;
-            other.pkt_ = nullptr;
-        }
-        return *this;
-    }
-
     [[nodiscard]] AVPacket *raw() const { return pkt_; }
 
     void set_serial(int s) { serial_ = s; }
@@ -111,30 +85,6 @@ class media_frame
 
     media_frame(const media_frame &) = delete;
     media_frame &operator=(const media_frame &) = delete;
-
-    media_frame(media_frame &&other) noexcept
-    {
-        frame_ = other.frame_;
-        type_ = other.type_;
-        serial_ = other.serial_;
-        other.frame_ = nullptr;
-    }
-
-    media_frame &operator=(media_frame &&other) noexcept
-    {
-        if (this != &other)
-        {
-            if (frame_ != nullptr)
-            {
-                av_frame_free(&frame_);
-            }
-            frame_ = other.frame_;
-            type_ = other.type_;
-            serial_ = other.serial_;
-            other.frame_ = nullptr;
-        }
-        return *this;
-    }
 
     [[nodiscard]] AVFrame *raw() const { return frame_; }
 

@@ -11,6 +11,8 @@
 #include <vector>
 #include "log.h"
 #include "main_window.h"
+#include "playback_session.h"
+#include "video_widget.h"
 
 namespace
 {

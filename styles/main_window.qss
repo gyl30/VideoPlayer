@@ -52,7 +52,6 @@ QToolTip {
     padding: 4px 8px;
 }
 
-QPushButton#titleToolButton,
 QPushButton#windowButton {
     background: transparent;
     border: 2px solid transparent;
@@ -65,12 +64,10 @@ QPushButton#windowButton {
     max-height: 40px;
 }
 
-QPushButton#titleToolButton:hover,
 QPushButton#windowButton:hover {
     background: #2a2a2a;
 }
 
-QPushButton#titleToolButton:pressed,
 QPushButton#windowButton:pressed {
     background: #303030;
 }
@@ -416,7 +413,6 @@ QPushButton#emptyStatePrimary:hover {
     background: #06ad56;
 }
 
-QPushButton#titleToolButton:focus,
 QPushButton#windowButton:focus,
 QPushButton#closeButton:focus,
 QPushButton#playlistHeaderButton:focus,

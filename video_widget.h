@@ -35,7 +35,6 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     void set_stream_display(int rotation, AVRational sample_aspect_ratio);
     // 按屏幕显示的颜色、比例和方向生成当前画面，没有画面时返回空图像。
     [[nodiscard]] QImage capture_frame() const;
-    [[nodiscard]] bool save_current_frame(const QString &path) const;
 
    public slots:
     void on_frame_ready(std::shared_ptr<media_frame> frame);

@@ -45,7 +45,14 @@ AVColorRange resolve_color_range(SwsContext *context, const AVFrame *frame)
     av_opt_get_int(context, "src_range", 0, &full_range);
     return full_range != 0 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
 }
-}  // namespace
+
+// 像素布局与显示格式相同，可以直接引用；倒置存储的画面仍需转换。
+bool is_displayable(const AVFrame *frame)
+{
+    return (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) && frame->linesize[0] > 0 && frame->linesize[1] > 0 &&
+           frame->linesize[2] > 0;
+}
+}    // namespace
 
 video_scaler::~video_scaler()
 {
@@ -55,60 +62,75 @@ video_scaler::~video_scaler()
     }
 }
 
-bool video_scaler::convert(const AVFrame *src, AVFrame *dst)
+std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
 {
-    if (src == nullptr || dst == nullptr)
+    auto result = std::make_shared<media_frame>();
+    AVFrame *dst = result->raw();
+    if (is_displayable(src))
     {
-        return false;
+        if (av_frame_ref(dst, src) < 0)
+        {
+            return nullptr;
+        }
+        if (src->color_range == AVCOL_RANGE_UNSPECIFIED)
+        {
+            dst->color_range = src->format == AV_PIX_FMT_YUVJ420P ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+        }
+        dst->format = AV_PIX_FMT_YUV420P;
+        dst->colorspace = resolve_color_space(src);
+        return result;
     }
 
-    const AVColorSpace color_space = resolve_color_space(src);
-    if (sws_ctx_ == nullptr || color_space != color_space_ || src->color_range != src_range_ || src->width != src_w_ ||
-        src->height != src_h_ || src->format != src_fmt_ || dst->width != dst_w_ || dst->height != dst_h_ || dst->format != dst_fmt_)
+    dst->format = AV_PIX_FMT_YUV420P;
+    dst->width = src->width;
+    dst->height = src->height;
+    if (av_frame_get_buffer(dst, 32) < 0 || !prepare_context(src))
     {
-        if (sws_ctx_ != nullptr)
-        {
-            sws_freeContext(sws_ctx_);
-        }
-
-        sws_ctx_ = sws_getContext(src->width,
-                                  src->height,
-                                  static_cast<AVPixelFormat>(src->format),
-                                  dst->width,
-                                  dst->height,
-                                  static_cast<AVPixelFormat>(dst->format),
-                                  SWS_BILINEAR,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr);
-
-        if (sws_ctx_ == nullptr)
-        {
-            return false;
-        }
-
-        // 源和目标使用相同的矩阵与范围，YUV 之间只改变采样格式，不改动颜色数值。
-        color_space_ = color_space;
-        src_range_ = src->color_range;
-        dst_range_ = resolve_color_range(sws_ctx_, src);
-        const int *coefficients = sws_getCoefficients(color_space_);
-        const int full_range = dst_range_ == AVCOL_RANGE_JPEG ? 1 : 0;
-        sws_setColorspaceDetails(sws_ctx_, coefficients, full_range, coefficients, full_range, 0, 1 << 16, 1 << 16);
-
-        src_w_ = src->width;
-        src_h_ = src->height;
-        src_fmt_ = src->format;
-        dst_w_ = dst->width;
-        dst_h_ = dst->height;
-        dst_fmt_ = dst->format;
+        return nullptr;
     }
-
     sws_scale(sws_ctx_, src->data, src->linesize, 0, src->height, dst->data, dst->linesize);
-
     dst->pts = src->pts;
     dst->sample_aspect_ratio = src->sample_aspect_ratio;
     dst->colorspace = color_space_;
     dst->color_range = dst_range_;
+    return result;
+}
 
+bool video_scaler::prepare_context(const AVFrame *src)
+{
+    const AVColorSpace color_space = resolve_color_space(src);
+    if (sws_ctx_ != nullptr && color_space == color_space_ && src->color_range == src_range_ && src->width == src_w_ && src->height == src_h_ &&
+        src->format == src_fmt_)
+    {
+        return true;
+    }
+
+    sws_freeContext(sws_ctx_);
+    sws_ctx_ = sws_getContext(src->width,
+                              src->height,
+                              static_cast<AVPixelFormat>(src->format),
+                              src->width,
+                              src->height,
+                              AV_PIX_FMT_YUV420P,
+                              SWS_BILINEAR,
+                              nullptr,
+                              nullptr,
+                              nullptr);
+    if (sws_ctx_ == nullptr)
+    {
+        return false;
+    }
+
+    // 源和目标使用相同的矩阵与范围，YUV 之间只改变采样格式，不改动颜色数值。
+    color_space_ = color_space;
+    src_range_ = src->color_range;
+    dst_range_ = resolve_color_range(sws_ctx_, src);
+    const int *coefficients = sws_getCoefficients(color_space_);
+    const int full_range = dst_range_ == AVCOL_RANGE_JPEG ? 1 : 0;
+    sws_setColorspaceDetails(sws_ctx_, coefficients, full_range, coefficients, full_range, 0, 1 << 16, 1 << 16);
+
+    src_w_ = src->width;
+    src_h_ = src->height;
+    src_fmt_ = src->format;
     return true;
 }

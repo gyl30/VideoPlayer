@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.16)
 
 project(VideoPlayer LANGUAGES CXX)
 
+# 未指定时按发布版编译，否则解码后的像素处理没有优化。
+get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT is_multi_config AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 include(GNUInstallDirs)
 include(CheckCXXCompilerFlag)
 
@@ -158,7 +164,14 @@ add_executable(VideoPlayer
     message_dialog.cpp
     empty_state.cpp
     fullscreen_controls.cpp
-    main_window.cpp 
+    dialog_title_bar.cpp
+    media_files.cpp
+    media_info_overlay.cpp
+    playback_history.cpp
+    playback_session.cpp
+    seek_slider.cpp
+    shortcuts_help_dialog.cpp
+    main_window.cpp
     launch_request.cpp
     single_instance.cpp
     volumemeter.cpp

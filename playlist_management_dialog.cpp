@@ -2,7 +2,6 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMouseEvent>
@@ -10,9 +9,9 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QVBoxLayout>
+#include "dialog_title_bar.h"
 #include "playlist_management_dialog.h"
 #include "style_loader.h"
-#include "icon_loader.h"
 
 namespace
 {
@@ -177,29 +176,8 @@ void playlist_management_dialog::setup_ui()
     root_layout->setContentsMargins(0, 0, 0, 0);
     root_layout->setSpacing(0);
 
-    title_bar_ = new QWidget(this);
-    title_bar_->setObjectName("dialogTitleBar");
-    title_bar_->setFixedHeight(44);
+    title_bar_ = create_dialog_title_bar(this, windowTitle());
     title_bar_->installEventFilter(this);
-
-    auto *title_layout = new QHBoxLayout(title_bar_);
-    title_layout->setContentsMargins(16, 0, 0, 0);
-    title_layout->setSpacing(0);
-
-    auto *title_label = new QLabel("管理播放列表", title_bar_);
-    title_label->setObjectName("dialogTitleLabel");
-
-    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg"), QString(), title_bar_);
-    btn_close->setObjectName("dialogCloseButton");
-    btn_close->setCursor(Qt::PointingHandCursor);
-    btn_close->setIconSize(QSize(14, 14));
-    btn_close->setToolTip("关闭");
-    btn_close->setAccessibleName("关闭");
-    btn_close->setFocusPolicy(Qt::NoFocus);
-
-    title_layout->addWidget(title_label);
-    title_layout->addStretch(1);
-    title_layout->addWidget(btn_close);
 
     auto *body = new QWidget(this);
     auto *main_layout = new QHBoxLayout(body);
@@ -303,7 +281,6 @@ void playlist_management_dialog::setup_ui()
     root_layout->addWidget(title_bar_);
     root_layout->addWidget(body);
 
-    connect(btn_close, &QPushButton::clicked, this, &QDialog::reject);
 }
 
 void playlist_management_dialog::setup_connections()

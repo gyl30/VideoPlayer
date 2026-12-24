@@ -3,7 +3,6 @@
 
 #include <QDialog>
 
-class QLabel;
 class QLineEdit;
 class QPushButton;
 
@@ -37,8 +36,6 @@ class playlist_name_dialog : public QDialog
     void update_accept_button_state();
 
    private:
-    QWidget *title_bar_ = nullptr;
-    QLabel *title_label_ = nullptr;
     QLineEdit *line_edit_ = nullptr;
     QPushButton *btn_accept_ = nullptr;
     QPushButton *btn_cancel_ = nullptr;

@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFileOpenEvent>
+#include <QDialog>
 #include <QLocalSocket>
 #include <QProcess>
 #include <QPushButton>

@@ -37,7 +37,6 @@ class playlist_store
 
     QString create_playlist(const QString &name);
     bool rename_playlist(const QString &id, const QString &name);
-    bool remove_playlist(const QString &id);
     bool set_active_playlist(const QString &id);
     bool set_current_row(const QString &id, int row);
     bool set_collapsed(const QString &id, bool collapsed);

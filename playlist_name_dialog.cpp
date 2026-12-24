@@ -10,8 +10,8 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include "dialog_title_bar.h"
 #include "style_loader.h"
-#include "icon_loader.h"
 
 playlist_name_dialog::playlist_name_dialog(const QString &title,
                                            const QString &label_text,
@@ -81,29 +81,6 @@ void playlist_name_dialog::setup_ui(const QString &title, const QString &label_t
     main_layout->setContentsMargins(0, 0, 0, 0);
     main_layout->setSpacing(0);
 
-    title_bar_ = new QWidget(this);
-    title_bar_->setObjectName("dialogTitleBar");
-    title_bar_->setFixedHeight(44);
-
-    auto *title_layout = new QHBoxLayout(title_bar_);
-    title_layout->setContentsMargins(14, 0, 0, 0);
-    title_layout->setSpacing(0);
-
-    title_label_ = new QLabel(title, title_bar_);
-    title_label_->setObjectName("dialogTitleLabel");
-
-    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg"), QString(), title_bar_);
-    btn_close->setObjectName("dialogCloseButton");
-    btn_close->setCursor(Qt::PointingHandCursor);
-    btn_close->setIconSize(QSize(14, 14));
-    btn_close->setToolTip("关闭");
-    btn_close->setAccessibleName("关闭");
-    btn_close->setFocusPolicy(Qt::NoFocus);
-
-    title_layout->addWidget(title_label_);
-    title_layout->addStretch(1);
-    title_layout->addWidget(btn_close);
-
     auto *body = new QWidget(this);
     auto *body_layout = new QVBoxLayout(body);
     body_layout->setContentsMargins(16, 14, 16, 14);
@@ -141,10 +118,9 @@ void playlist_name_dialog::setup_ui(const QString &title, const QString &label_t
     body_layout->addStretch(1);
     body_layout->addWidget(button_row);
 
-    main_layout->addWidget(title_bar_);
+    main_layout->addWidget(create_dialog_title_bar(this, title));
     main_layout->addWidget(body);
 
-    connect(btn_close, &QPushButton::clicked, this, &QDialog::reject);
     connect(btn_cancel_, &QPushButton::clicked, this, &QDialog::reject);
     connect(btn_accept_, &QPushButton::clicked, this, &QDialog::accept);
     connect(line_edit_, &QLineEdit::textChanged, this, [this](const QString &) { update_accept_button_state(); });

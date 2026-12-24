@@ -127,12 +127,6 @@ AVRational video_widget::display_aspect(const AVFrame *frame) const
     return AVRational{1, 1};
 }
 
-bool video_widget::save_current_frame(const QString &path) const
-{
-    const QImage image = capture_frame();
-    return !path.isEmpty() && !image.isNull() && image.save(path, "PNG");
-}
-
 QImage video_widget::capture_frame() const
 {
     if (!has_frame())

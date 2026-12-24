@@ -1,0 +1,72 @@
+#ifndef PLAYBACK_SESSION_H
+#define PLAYBACK_SESSION_H
+
+#include <QObject>
+#include <memory>
+#include <string>
+#include <thread>
+#include "av_clock.h"
+#include "decoder.h"
+#include "demuxer.h"
+#include "media_objects.h"
+#include "safe_queue.h"
+#include "sdl_audio_backend.h"
+#include "video_sync_thread.h"
+
+struct playback_options
+{
+    bool hardware_decode = false;
+    double rate = 1.0;
+    int volume = 0;
+};
+
+// 一次播放所需的队列、解码器、时钟和线程，析构时全部停止。
+// 信号总在所属线程发出，对象销毁后不会再有残留的画面或跳转通知。
+class playback_session : public QObject
+{
+    Q_OBJECT
+
+   public:
+    playback_session() = default;
+    ~playback_session() override;
+
+    bool open(const std::string &path, const playback_options &options);
+
+    [[nodiscard]] const demuxer &media() const { return demuxer_; }
+    [[nodiscard]] bool has_video() const { return demuxer_.video_index() >= 0; }
+    [[nodiscard]] bool using_hardware_decode() const { return video_decoder_.using_hardware_decode(); }
+    [[nodiscard]] double position() const { return clock_.get(); }
+    [[nodiscard]] bool finished() const;
+
+    void set_paused(bool paused);
+    void set_rate(double rate);
+    void set_volume(int percent);
+    void seek(double target);
+
+   signals:
+    void frame_ready(std::shared_ptr<media_frame> frame);
+    void seek_finished(bool success, double position);
+
+   private:
+    bool open_video(bool hardware_decode);
+    bool open_audio(const playback_options &options);
+    void start_threads();
+
+   private:
+    safe_queue<std::shared_ptr<media_packet>> video_packets_{100};
+    safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
+    safe_queue<std::shared_ptr<media_frame>> video_frames_{16};
+    safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
+    av_clock clock_;
+    demuxer demuxer_;
+    decoder video_decoder_;
+    decoder audio_decoder_;
+    // 没有对应的流或设备不可用时为空。
+    std::unique_ptr<sdl_audio_backend> audio_backend_;
+    std::unique_ptr<video_sync_thread> sync_thread_;
+    std::thread demux_thread_;
+    std::thread video_decoder_thread_;
+    std::thread audio_decoder_thread_;
+};
+
+#endif
