@@ -162,6 +162,7 @@ add_executable(VideoPlayer
     style_loader.cpp
     icon_loader.cpp
     message_dialog.cpp
+    audio_placeholder.cpp
     empty_state.cpp
     fullscreen_controls.cpp
     dialog_title_bar.cpp

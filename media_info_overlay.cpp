@@ -116,15 +116,9 @@ void media_info_overlay::set_media(const playback_session &session, const QStrin
     label_->setText(lines.join("<br>"));
 }
 
-void media_info_overlay::place(QWidget *container, const QRect &video_rect)
+void media_info_overlay::place(const QRect &video_rect)
 {
-    const bool shown = !isHidden();
-    if (parentWidget() != container)
-    {
-        setParent(container);
-        setVisible(shown);
-    }
-    if (!shown)
+    if (isHidden())
     {
         return;
     }

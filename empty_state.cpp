@@ -15,10 +15,10 @@ empty_state::empty_state(QWidget *parent) : QWidget(parent)
     icon->setPixmap(load_icon(":/icons/open-media.svg", QColor("#8a8a8a")).pixmap(QSize(icon_size, icon_size), devicePixelRatioF()));
     icon->setAlignment(Qt::AlignCenter);
     auto *title = new QLabel("打开文件开始播放", this);
-    title->setObjectName("emptyStateTitle");
+    title->setObjectName("placeholderTitle");
     title->setAlignment(Qt::AlignCenter);
     auto *hint = new QLabel("也可以把文件或文件夹拖放到这里", this);
-    hint->setObjectName("emptyStateHint");
+    hint->setObjectName("placeholderHint");
     hint->setAlignment(Qt::AlignCenter);
 
     auto *open_file = new QPushButton("打开文件", this);

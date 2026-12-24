@@ -7,9 +7,15 @@
 
 namespace
 {
+const QSet<QString> &audio_extensions()
+{
+    static const QSet<QString> extensions = {"mp3", "flac", "wav", "aac", "ogg", "m4a", "opus"};
+    return extensions;
+}
+
 const QSet<QString> &supported_media_extensions()
 {
-    static const QSet<QString> extensions = {"mp4", "mkv", "avi", "mov", "flv", "webm", "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus"};
+    static const QSet<QString> extensions = QSet<QString>{"mp4", "mkv", "avi", "mov", "flv", "webm"} | audio_extensions();
     return extensions;
 }
 
@@ -20,6 +26,8 @@ bool is_supported_media_file(const QFileInfo &file_info)
 }    // namespace
 
 QString normalize_media_path(const QString &path) { return QFileInfo(path).absoluteFilePath(); }
+
+bool is_audio_file(const QString &path) { return audio_extensions().contains(QFileInfo(path).suffix().toLower()); }
 
 QString media_file_dialog_filter()
 {

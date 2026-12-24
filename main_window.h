@@ -1,14 +1,17 @@
 #ifndef MAIN_WINDOW_H
 #define MAIN_WINDOW_H
 
+#include <QCursor>
 #include <QList>
 #include <QMainWindow>
 #include <QPoint>
+#include <QPointer>
 #include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
 #include <memory>
+#include <optional>
 #include <utility>
 #include "playlist_store.h"
 
@@ -19,10 +22,11 @@ class QLabel;
 class QMenu;
 class QPushButton;
 class QSlider;
+class QSplitter;
 class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
-class QVBoxLayout;
+class audio_placeholder;
 class empty_state;
 class fullscreen_controls;
 class media_frame;
@@ -72,6 +76,7 @@ class main_window : public QMainWindow
    private:
     // 界面搭建
     void create_title_bar();
+    void create_content_area();
     void create_video_area();
     void create_playlist_panel();
     void create_control_panel();
@@ -90,6 +95,8 @@ class main_window : public QMainWindow
     bool handle_window_resize(QObject *watched, QEvent *event);
     Qt::Edges hit_test_resize_edges(const QPoint &global_pos) const;
     static Qt::CursorShape cursor_shape_for_edges(Qt::Edges edges);
+    void set_resize_cursor(QWidget *widget, Qt::CursorShape shape);
+    void clear_resize_cursor();
     bool is_video_fullscreen() const;
     // 对话框、提示和菜单应附着的窗口，全屏时为全屏窗口。
     QWidget *current_window();
@@ -105,7 +112,7 @@ class main_window : public QMainWindow
     static void update_button_tool_tip(QAbstractButton *button, const QEvent *event);
     void update_fullscreen_button();
     void update_play_button();
-    void update_empty_state();
+    void update_placeholders();
     void update_volume_icon(int value);
     void toggle_mute();
     void update_playback_rate_button();
@@ -116,7 +123,6 @@ class main_window : public QMainWindow
     void set_media_title(const QString &title);
     void update_media_title_text();
     void update_media_info_overlay();
-    void update_media_info_overlay_geometry();
 
     // 播放列表
     QString active_playlist_id() const;
@@ -128,6 +134,9 @@ class main_window : public QMainWindow
     void refresh_playlist_view();
     void reveal_playlist_row(const QString &playlist_id, int row);
     void update_playlist_buttons();
+    // 全屏时列表浮在画面上，暂时随控制栏隐藏也算打开。
+    [[nodiscard]] bool is_playlist_open() const;
+    void apply_playlist_width();
     void show_playlist_context_menu(const QPoint &position);
     void rename_playlist(const QString &playlist_id);
     void open_playlist_management_dialog();
@@ -173,15 +182,15 @@ class main_window : public QMainWindow
     QLabel *lbl_media_title_ = nullptr;
     QPushButton *btn_title_maximize_ = nullptr;
 
+    QSplitter *content_splitter_ = nullptr;
     QFrame *video_frame_ = nullptr;
-    QVBoxLayout *video_frame_layout_ = nullptr;
     video_widget *video_widget_ = nullptr;
     media_info_overlay *media_info_overlay_ = nullptr;
     empty_state *empty_state_ = nullptr;
+    audio_placeholder *audio_placeholder_ = nullptr;
 
     // 首次全屏时创建。
     QWidget *video_fullscreen_window_ = nullptr;
-    QVBoxLayout *video_fullscreen_layout_ = nullptr;
     std::unique_ptr<fullscreen_controls> fullscreen_controls_;
 
     QFrame *playlist_panel_ = nullptr;
@@ -190,14 +199,13 @@ class main_window : public QMainWindow
     QWidget *control_panel_ = nullptr;
     QSlider *slider_seek_ = nullptr;
     QLabel *lbl_time_ = nullptr;
+    QLabel *lbl_duration_ = nullptr;
     QPushButton *btn_playback_rate_ = nullptr;
     QPushButton *btn_mute_ = nullptr;
     volume_meter *volume_meter_ = nullptr;
     QPushButton *btn_backward_ = nullptr;
     QPushButton *btn_play_pause_ = nullptr;
     QPushButton *btn_forward_ = nullptr;
-    QPushButton *btn_audio_only_ = nullptr;
-    QPushButton *btn_hardware_decode_ = nullptr;
     QPushButton *btn_open_media_ = nullptr;
     QPushButton *btn_video_fullscreen_ = nullptr;
     QPushButton *btn_playlist_ = nullptr;
@@ -210,6 +218,7 @@ class main_window : public QMainWindow
     QAction *screenshot_action_ = nullptr;
     QAction *sequential_action_ = nullptr;
     QAction *media_info_action_ = nullptr;
+    QAction *hardware_decode_action_ = nullptr;
 
     QTimer *ui_timer_ = nullptr;
     QTimer *seek_commit_timer_ = nullptr;
@@ -224,9 +233,14 @@ class main_window : public QMainWindow
     int drag_press_window_x_ = 0;
     QRect fullscreen_restore_geometry_;
     bool fullscreen_restore_maximized_ = false;
+    bool fullscreen_restore_playlist_ = false;
+    // 光标靠近窗口边缘时临时改过光标的控件，以及它原来自带的光标。
+    QPointer<QWidget> resize_cursor_widget_;
+    std::optional<QCursor> resize_cursor_backup_;
     QString media_title_full_text_;
     int media_title_scroll_offset_ = 0;
     bool playlist_scrollbar_visible_ = false;
+    int playlist_width_ = 0;
 
     playlist_store playlist_store_;
     int volume_before_mute_ = 0;

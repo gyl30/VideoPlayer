@@ -92,7 +92,7 @@ QPushButton#closeButton:pressed {
     background: #c50f1f;
 }
 
-QWidget#contentWidget {
+QSplitter#contentWidget {
     background: #000000;
 }
 
@@ -105,9 +105,17 @@ QOpenGLWidget#videoSurface {
     background: #000000;
 }
 
-QFrame#playlistPanel {
+QSplitter#contentWidget::handle {
     background: #1f1f1f;
     border-left: 1px solid #2a2a2a;
+}
+
+QSplitter#contentWidget::handle:hover {
+    background: #303030;
+}
+
+QFrame#playlistPanel {
+    background: #1f1f1f;
 }
 
 QWidget#playlistHeaderGroup {
@@ -268,19 +276,11 @@ QPushButton#controlButtonWide:pressed {
     background: #303030;
 }
 
-QPushButton#controlButtonWide:checked {
-    background: rgba(7, 193, 96, 0.18);
-    color: #07c160;
-}
-
-QPushButton#controlButtonWide:checked:hover {
-    background: rgba(7, 193, 96, 0.26);
-}
-
-QLabel#timeLabel {
+QLabel#timeLabel,
+QLabel#durationLabel {
     color: #d8d8d8;
     font-family: Consolas, "Microsoft YaHei", monospace;
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 400;
 }
 
@@ -374,17 +374,18 @@ QSlider#seekSlider::handle:horizontal:focus {
     border-color: #ffffff;
 }
 
-QWidget#emptyState {
+QWidget#emptyState,
+QWidget#audioPlaceholder {
     background: #000000;
 }
 
-QLabel#emptyStateTitle {
+QLabel#placeholderTitle {
     color: #f2f2f2;
     font-size: 16px;
     font-weight: 500;
 }
 
-QLabel#emptyStateHint {
+QLabel#placeholderHint {
     color: #a0a0a0;
     font-size: 13px;
 }

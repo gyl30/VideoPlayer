@@ -620,7 +620,8 @@ void player_tests::init_failure()
     }
     else
     {
-        QCOMPARE(window.findChild<QLabel *>("timeLabel")->text(), QString("00:00:00 / 00:00:00"));
+        QCOMPARE(window.findChild<QLabel *>("timeLabel")->text(), QString("00:00:00"));
+        QCOMPARE(window.findChild<QLabel *>("durationLabel")->text(), QString("00:00:00"));
     }
     QVERIFY(QMetaObject::invokeMethod(&window, "on_play_next", Qt::DirectConnection));
     QVERIFY(window.findChild<QSlider *>("seekSlider")->isEnabled());
@@ -631,31 +632,48 @@ void player_tests::init_failure()
 void player_tests::control_layout()
 {
     main_window window;
-    auto *bar = window.findChild<QWidget *>("controlBar");
-    QVERIFY(bar != nullptr);
-    const auto rows = bar->findChildren<QHBoxLayout *>();
-    QCOMPARE(rows.size(), 1);
-    QStringList controls;
-    for (int i = 0; i < rows.front()->count(); ++i)
+    window.show();
+    auto *panel = window.findChild<QWidget *>("controlPanel");
+    auto *play = window.findChild<QWidget *>("playButton");
+    QVERIFY(panel != nullptr);
+    QVERIFY(play != nullptr);
+
+    // 按屏幕上从左到右的顺序列出一行中的控件。
+    const auto controls_in = [&window](const char *row)
     {
-        QWidget *widget = rows.front()->itemAt(i)->widget();
-        if (widget == nullptr)
+        QMap<int, QString> controls;
+        auto *container = window.findChild<QWidget *>(row);
+        for (const auto *widget : container->findChildren<QWidget *>())
         {
-            continue;
+            const QString name = widget->toolTip().isEmpty() ? widget->objectName() : widget->toolTip();
+            if (!name.isEmpty())
+            {
+                controls.insert(widget->mapTo(&window, QPoint()).x(), name);
+            }
         }
-        controls.append(widget->toolTip().isEmpty() ? widget->objectName() : widget->toolTip());
-    }
-    QCOMPARE(controls, QStringList({"timeLabel", "播放速度：1x", "静音", "音量", "停止", "播放上一个",
-                                   "播放/暂停", "播放下一个", "隐藏视频画面，仅播放音频",
-                                   "开启后新打开的文件优先使用硬件解码，失败时回退软解", "打开媒体", "当前媒体没有视频画面", "显示播放列表", "更多"}));
-    QCOMPARE(window.findChild<QWidget *>("controlPanel")->height(), 96);
-    QCOMPARE(window.findChild<QLabel *>("timeLabel")->minimumWidth(), 168);
-    for (const QSize &size : {QSize(960, 480), QSize(1600, 900)})
+        return QStringList(controls.values());
+    };
+    for (const QSize &size : {window.minimumSize(), QSize(1080, 680), QSize(1601, 900)})
     {
         window.resize(size);
-        QCOMPARE(rows.front()->count(), 18);
+        QCoreApplication::processEvents();
         QCOMPARE(window.size(), size);
-        QCOMPARE(window.findChild<QWidget *>("controlPanel")->height(), 96);
+        QCOMPARE(panel->height(), 96);
+        QCOMPARE(controls_in("seekRow"), QStringList({"快退 15 秒", "timeLabel", "seekSlider", "durationLabel", "快进 15 秒"}));
+        QCOMPARE(controls_in("controlBar"),
+                 QStringList({"停止",
+                              "播放速度：1x",
+                              "静音",
+                              "音量",
+                              "播放上一个",
+                              "播放/暂停",
+                              "播放下一个",
+                              "打开媒体",
+                              "当前媒体没有视频画面",
+                              "显示播放列表",
+                              "更多"}));
+        const int center = play->mapTo(&window, play->rect().center()).x();
+        QVERIFY2(std::abs(center - window.rect().center().x()) <= 1, qPrintable(QString::number(center)));
     }
 }
 

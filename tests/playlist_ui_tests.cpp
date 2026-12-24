@@ -50,6 +50,8 @@ class playlist_ui_tests : public QObject
     void fullscreen_requires_video_data();
     void fullscreen_requires_video();
     void fullscreen_can_always_exit();
+    void audio_shows_placeholder();
+    void audio_has_own_icon();
     void legacy_progress_data();
     void legacy_progress();
     void finishing_clears_legacy_progress();
@@ -67,6 +69,7 @@ class playlist_ui_tests : public QObject
     [[nodiscard]] bool is_playing(const QString &path) const;
     [[nodiscard]] QSlider *slider() const { return window_->findChild<QSlider *>("seekSlider"); }
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
+    [[nodiscard]] QAction *action(const QString &text) const;
 
     QTemporaryDir directory_;
     QString short_path_;
@@ -184,6 +187,18 @@ QPushButton *playlist_ui_tests::button(const QString &tool_tip) const
     for (auto *candidate : window_->findChildren<QPushButton *>())
     {
         if (candidate->toolTip() == tool_tip)
+        {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+QAction *playlist_ui_tests::action(const QString &text) const
+{
+    for (auto *candidate : window_->findChildren<QAction *>())
+    {
+        if (candidate->text() == text)
         {
             return candidate;
         }
@@ -517,7 +532,7 @@ void playlist_ui_tests::fullscreen_requires_video()
     open_window();
     if (audio_only)
     {
-        button("隐藏视频画面，仅播放音频")->click();
+        action("仅音频")->trigger();
     }
     if (!path.isEmpty())
     {
@@ -536,18 +551,60 @@ void playlist_ui_tests::fullscreen_can_always_exit()
     set_playlist({video_path_});
     open_window();
     play_selected();
-    // 全屏时控制栏会移到全屏窗口，提前取得按钮。
-    QPushButton *audio_only = button("隐藏视频画面，仅播放音频");
     QTest::keyClick(window_.get(), Qt::Key_F);
     QVERIFY(!window_->isVisible());
 
-    audio_only->click();
+    action("仅音频")->trigger();
     trigger("on_stop_pressed");
     QTRY_VERIFY(QApplication::activeWindow() != nullptr);
     QWidget *fullscreen = QApplication::activeWindow();
     QVERIFY(fullscreen != window_.get());
     QTest::keyClick(fullscreen, Qt::Key_F);
     QVERIFY(window_->isVisible());
+}
+
+void playlist_ui_tests::audio_shows_placeholder()
+{
+    const QString long_name = directory_.filePath(QString("很长的文件名").repeated(12) + ".wav");
+    QVERIFY(QFile::copy(short_path_, long_name));
+    set_playlist({long_path_, video_path_, long_name});
+    open_window();
+    auto *placeholder = window_->findChild<QWidget *>("audioPlaceholder");
+    auto *title = placeholder->findChild<QLabel *>("placeholderTitle");
+    QVERIFY(!placeholder->isVisible());
+
+    play_selected();
+    QVERIFY(is_playing(long_path_));
+    QVERIFY(placeholder->isVisible());
+    QCOMPARE(title->text(), QString("long.wav"));
+
+    trigger("on_play_next");
+    QVERIFY(is_playing(video_path_));
+    QVERIFY(!placeholder->isVisible());
+    action("仅音频")->trigger();
+    QVERIFY(placeholder->isVisible());
+    QCOMPARE(title->text(), QString("video.mkv"));
+    action("仅音频")->trigger();
+    QVERIFY(!placeholder->isVisible());
+
+    trigger("on_play_next");
+    QVERIFY(is_playing(long_name));
+    window_->resize(window_->minimumSize());
+    QTRY_VERIFY(title->text().contains(QChar(0x2026)));
+    QVERIFY(title->fontMetrics().horizontalAdvance(title->text()) <= title->width());
+
+    trigger("on_stop_pressed");
+    QVERIFY(!placeholder->isVisible());
+}
+
+void playlist_ui_tests::audio_has_own_icon()
+{
+    set_playlist({long_path_, video_path_, other_path_});
+    open_window();
+    const QTreeWidgetItem *list = window_->findChild<QTreeWidget *>()->topLevelItem(0);
+    const auto icon = [list](int row) { return list->child(row)->icon(0).pixmap(16, 16).toImage(); };
+    QCOMPARE(icon(0), icon(2));
+    QVERIFY(icon(0) != icon(1));
 }
 
 void playlist_ui_tests::legacy_progress_data()

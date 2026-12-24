@@ -3,6 +3,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
+#include <QSplitter>
 #include <QTemporaryDir>
 #include "log.h"
 #include "main_window.h"
@@ -22,6 +23,9 @@ class interaction_tests : public QObject
     void fullscreen_controls_hide_when_idle();
     void fullscreen_controls_stay_while_focused();
     void fullscreen_returns_controls();
+    void fullscreen_playlist_slides_in();
+    void playlist_width_is_remembered();
+    void edge_cursor_is_restored();
     void closing_in_fullscreen();
     void more_menu_lists_actions();
     void more_menu_toggles_match_shortcuts();
@@ -130,7 +134,7 @@ void interaction_tests::empty_state_follows_playback()
     QVERIFY(guide != nullptr);
     QVERIFY(guide->isVisible());
     QCOMPARE(guide->size(), child("videoFrame")->size());
-    window_->resize(960, 480);
+    window_->resize(window_->minimumSize());
     QTRY_COMPARE(guide->size(), child("videoFrame")->size());
 
     play();
@@ -193,10 +197,8 @@ void interaction_tests::fullscreen_controls_stay_while_focused()
 
 void interaction_tests::fullscreen_returns_controls()
 {
-    QWidget *playlist = button("显示播放列表");
     const QRect geometry = panel_->geometry();
     enter_fullscreen();
-    QVERIFY(!playlist->isVisible());
     QTest::mouseMove(video_->window(), QPoint(20, 20));
     QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 5000);
 
@@ -204,8 +206,111 @@ void interaction_tests::fullscreen_returns_controls()
     QVERIFY(window_->isVisible());
     QCOMPARE(panel_->window(), window_.get());
     QVERIFY(panel_->isVisible());
-    QVERIFY(playlist->isVisible());
     QTRY_COMPARE(panel_->geometry(), geometry);
+}
+
+void interaction_tests::fullscreen_playlist_slides_in()
+{
+    QWidget *list = child("playlistPanel");
+    QPushButton *toggle = button("显示播放列表");
+    toggle->click();
+    QTRY_COMPARE(list->width(), 260);
+
+    enter_fullscreen();
+    QWidget *fullscreen = video_->window();
+    const QSize video_size = video_->size();
+    QCOMPARE(list->window(), fullscreen);
+    QVERIFY(!list->isVisible());
+    QVERIFY(!toggle->isChecked());
+
+    // 列表盖在画面右侧，不改变画面大小。
+    toggle->click();
+    QVERIFY(toggle->isChecked());
+    QTRY_COMPARE(list->geometry(), QRect(fullscreen->width() - 260, 0, 260, panel_->y()));
+    QVERIFY(list->isVisible());
+    QCOMPARE(video_->size(), video_size);
+
+    // 与控制栏一起隐藏和恢复，光标停在列表上时不隐藏。
+    QTest::mouseMove(fullscreen, QPoint(20, 20));
+    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 5000);
+    QVERIFY(!list->isVisible());
+    QVERIFY(toggle->isChecked());
+    QTest::mouseMove(fullscreen, list->geometry().center());
+    QTRY_VERIFY(list->isVisible());
+    QTest::qWait(3500);
+    QVERIFY(list->isVisible());
+
+    toggle->click();
+    QTRY_VERIFY(!list->isVisible());
+
+    // 退出后恢复进入前的状态。
+    QTest::keyClick(fullscreen, Qt::Key_F);
+    QCOMPARE(list->window(), window_.get());
+    QTRY_VERIFY(list->isVisible());
+    QVERIFY(toggle->isChecked());
+    QTRY_COMPARE(list->width(), 260);
+}
+
+void interaction_tests::playlist_width_is_remembered()
+{
+    window_->resize(1080, 680);
+    button("显示播放列表")->click();
+    QTRY_COMPARE(child("playlistPanel")->width(), 260);
+    QWidget *handle = window_->findChild<QSplitter *>()->handle(1);
+    const auto drag = [handle](int distance)
+    {
+        const auto send = [handle](QEvent::Type type, const QPoint &position, Qt::MouseButton pressed, Qt::MouseButtons buttons)
+        {
+            QMouseEvent event(type, position, handle->mapToGlobal(position), pressed, buttons, Qt::NoModifier);
+            QApplication::sendEvent(handle, &event);
+        };
+        send(QEvent::MouseButtonPress, QPoint(3, 50), Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, QPoint(3 - distance, 50), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, QPoint(3, 50), Qt::LeftButton, Qt::NoButton);
+    };
+    // 等分隔条完成显示后的首次布局。
+    QCoreApplication::processEvents();
+    drag(-200);
+    QCOMPARE(child("playlistPanel")->width(), 220);
+    drag(400);
+    QCOMPARE(child("playlistPanel")->width(), 480);
+
+    // 窗口变窄时让出画面的最小宽度，变宽后恢复。
+    window_->resize(window_->minimumSize());
+    QTRY_VERIFY(child("playlistPanel")->width() < 480);
+    QCOMPARE(child("videoFrame")->width(), 320);
+    window_->resize(1080, 680);
+    QTRY_COMPARE(child("playlistPanel")->width(), 480);
+
+    enter_fullscreen();
+    QVERIFY(QTest::qWaitForWindowActive(video_->window()));
+    QTest::keyClick(video_->window(), Qt::Key_F);
+    QCOMPARE(video_->window(), window_.get());
+    QTRY_COMPARE(child("playlistPanel")->width(), 480);
+
+    // 旧窗口销毁时才保存宽度。
+    window_.reset();
+    window_ = std::make_unique<main_window>();
+    window_->resize(1080, 680);
+    window_->show();
+    button("显示播放列表")->click();
+    QTRY_COMPARE(child("playlistPanel")->width(), 480);
+}
+
+void interaction_tests::edge_cursor_is_restored()
+{
+    // 关闭按钮紧贴窗口右边缘。
+    QPushButton *close = button("关闭");
+    QCOMPARE(close->cursor().shape(), Qt::PointingHandCursor);
+    const auto move = [close](const QPoint &position)
+    {
+        QMouseEvent event(QEvent::MouseMove, position, close->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(close, &event);
+    };
+    move(QPoint(close->width() - 2, close->height() / 2));
+    QCOMPARE(close->cursor().shape(), Qt::SizeHorCursor);
+    move(close->rect().center());
+    QCOMPARE(close->cursor().shape(), Qt::PointingHandCursor);
 }
 
 void interaction_tests::closing_in_fullscreen()
@@ -231,7 +336,7 @@ void interaction_tests::more_menu_lists_actions()
             names.append(action->text().section('\t', 0, 0));
         }
     }
-    QCOMPARE(names, QStringList({"截图", "顺播", "媒体信息", "最近播放", "快捷键说明"}));
+    QCOMPARE(names, QStringList({"截图", "顺播", "媒体信息", "仅音频", "硬件解码", "最近播放", "快捷键说明"}));
     QVERIFY(!menu->actions().front()->isEnabled());
     menu->close();
 }
