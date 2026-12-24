@@ -1,7 +1,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 
-#include "icon_loader.h"
+#include "theme.h"
 #include "volumemeter.h"
 
 namespace
@@ -41,13 +41,18 @@ void volume_meter::paintEvent(QPaintEvent * /*event*/)
     painter.setPen(Qt::NoPen);
 
     const QRectF groove = groove_rect();
-    painter.setBrush(QColor("#555555"));
+    const theme_colors &colors = current_theme().colors;
+    if (colors.slider_border.isValid())
+    {
+        painter.setPen(colors.slider_border);
+    }
+    painter.setBrush(colors.slider_groove);
     painter.drawRoundedRect(groove, k_groove_height / 2, k_groove_height / 2);
 
     const double level = static_cast<double>(value()) / qMax(1, maximum());
     QRectF filled = groove;
     filled.setWidth(groove.width() * level);
-    painter.setBrush(k_accent_color);
+    painter.setBrush(colors.slider_fill);
     painter.drawRoundedRect(filled, k_groove_height / 2, k_groove_height / 2);
 
     painter.setBrush(Qt::white);

@@ -5,6 +5,7 @@
 #include "media_info_overlay.h"
 #include "playback_session.h"
 #include "text_format.h"
+#include "theme.h"
 
 namespace
 {
@@ -69,17 +70,6 @@ media_info_overlay::media_info_overlay(QWidget *parent) : QFrame(parent)
     setObjectName("mediaInfoOverlay");
     setAttribute(Qt::WA_StyledBackground, true);
     setAttribute(Qt::WA_TransparentForMouseEvents);
-    setStyleSheet(
-        "QFrame#mediaInfoOverlay {"
-        "    background: rgba(31, 31, 31, 236);"
-        "    border: 1px solid rgba(255, 255, 255, 28);"
-        "    border-radius: 8px;"
-        "}"
-        "QLabel#mediaInfoOverlayLabel {"
-        "    color: #f2f2f2;"
-        "    font-size: 13px;"
-        "    font-family: \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif;"
-        "}");
 
     label_ = new QLabel(this);
     label_->setObjectName("mediaInfoOverlayLabel");
@@ -98,7 +88,10 @@ void media_info_overlay::set_media(const playback_session &session, const QStrin
 {
     QStringList lines;
     const auto add_line = [&lines](const QString &name, const QStringList &details)
-    { lines.append(QString("<span style=\"color:#07c160; font-weight:600;\">%1</span> %2").arg(name, details.join(" · ").toHtmlEscaped())); };
+    {
+        lines.append(QString("<span style=\"color:%1; font-weight:600;\">%2</span> %3")
+                         .arg(current_theme().colors.accent.name(), name, details.join(" · ").toHtmlEscaped()));
+    };
 
     const QFileInfo file(path);
     const demuxer &media = session.media();

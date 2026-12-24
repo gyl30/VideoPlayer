@@ -1,13 +1,16 @@
 #include <QtTest>
+#include <QAction>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include "icon_loader.h"
 #include "log.h"
 #include "main_window.h"
 #include "message_dialog.h"
+#include "theme.h"
 #include "volumemeter.h"
 
 class appearance_tests : public QObject
@@ -27,9 +30,15 @@ class appearance_tests : public QObject
     void menus_open_above_control_bar();
     void error_dialog_matches_theme();
     void confirm_dialog_shows_full_text();
+    void theme_switches_immediately();
+    void theme_is_remembered();
+    void selected_icon_is_readable();
+    void xp_frame_hides_when_maximized();
+    void xp_message_dialog_has_title_bar();
 
    private:
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
+    void choose_theme(const QString &name);
     [[nodiscard]] volume_meter *volume() const { return window_->findChild<volume_meter *>("volumeMeter"); }
 
     QTemporaryDir directory_;
@@ -200,6 +209,94 @@ void appearance_tests::confirm_dialog_shows_full_text()
                        });
     QVERIFY(!confirm_action(window_.get(), "/home/user/图片/一个很长的截图文件名称.png 已存在，是否覆盖？", "覆盖"));
     QVERIFY(complete);
+}
+
+void appearance_tests::choose_theme(const QString &name)
+{
+    for (auto *action : window_->findChildren<QAction *>())
+    {
+        if (action->text() == name)
+        {
+            action->trigger();
+            QVERIFY(action->isChecked());
+            return;
+        }
+    }
+    QFAIL(qPrintable(name));
+}
+
+void appearance_tests::theme_switches_immediately()
+{
+    auto *panel = window_->findChild<QWidget *>("controlPanel");
+    const auto background = [panel]() { return panel->grab().toImage().pixelColor(4, 60); };
+    const QImage dark = window_->grab().toImage();
+    const QImage more = button("更多")->grab().toImage();
+    QCOMPARE(background(), QColor("#1f1f1f"));
+
+    choose_theme("Windows XP");
+    QCOMPARE(background(), QColor("#ece9d8"));
+    // 图标已创建，也应换成新主题的颜色。
+    QVERIFY(button("更多")->grab().toImage() != more);
+
+    choose_theme("默认深色");
+    QCoreApplication::processEvents();
+    QCOMPARE(window_->grab().toImage(), dark);
+}
+
+void appearance_tests::theme_is_remembered()
+{
+    choose_theme("Windows XP");
+    window_.reset();
+    window_ = std::make_unique<main_window>();
+    QCOMPARE(current_theme().id, QString("xp"));
+
+    // 配置中的未知主题按默认处理。
+    window_.reset();
+    QSettings("gyl30", "VideoPlayer").setValue("appearance/theme", "unknown");
+    window_ = std::make_unique<main_window>();
+    QCOMPARE(current_theme().id, QString("dark"));
+}
+
+void appearance_tests::selected_icon_is_readable()
+{
+    const QIcon icon = load_icon(":/icons/stop.svg");
+    const auto color = [&icon](QIcon::Mode mode) { return icon.pixmap(QSize(16, 16), 1.0, mode).toImage().pixelColor(8, 8); };
+    QCOMPARE(color(QIcon::Selected), color(QIcon::Normal));
+    choose_theme("Windows XP");
+    QCOMPARE(color(QIcon::Selected), QColor(Qt::white));
+    QVERIFY(qGray(color(QIcon::Normal).rgb()) < 100);
+}
+
+void appearance_tests::xp_frame_hides_when_maximized()
+{
+    choose_theme("Windows XP");
+    const QWidget *bar = window_->findChild<QWidget *>("controlPanel");
+    QTRY_VERIFY(bar->mapTo(window_.get(), QPoint()).x() > 0);
+    QTest::mouseClick(button("最大化"), Qt::LeftButton);
+    QTRY_COMPARE(bar->mapTo(window_.get(), QPoint()).x(), 0);
+    QTest::mouseClick(button("还原"), Qt::LeftButton);
+    QTRY_VERIFY(bar->mapTo(window_.get(), QPoint()).x() > 0);
+}
+
+void appearance_tests::xp_message_dialog_has_title_bar()
+{
+    choose_theme("Windows XP");
+    QString title;
+    bool covered = true;
+    QTimer::singleShot(100,
+                       this,
+                       [&title, &covered]()
+                       {
+                           QWidget *dialog = QApplication::activeModalWidget();
+                           const auto *bar = dialog->findChild<QWidget *>("dialogTitleBar");
+                           title = dialog->findChild<QLabel *>("dialogTitleLabel")->text();
+                           covered = bar->geometry().intersects(dialog->findChild<QLabel *>("qt_msgbox_label")->geometry());
+                           QTest::mouseClick(dialog->findChild<QPushButton *>("dialogCloseButton"), Qt::LeftButton);
+                       });
+    // 关闭按钮等同于取消。
+    QVERIFY(!confirm_action(window_.get(), "图片.png 已存在，是否覆盖？", "覆盖"));
+    QCOMPARE(title, QString("覆盖"));
+    QVERIFY(!covered);
 }
 
 QTEST_MAIN(appearance_tests)

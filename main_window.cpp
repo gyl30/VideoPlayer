@@ -1,5 +1,6 @@
 #include <QAbstractButton>
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCursor>
 #include <QDateTime>
@@ -48,6 +49,7 @@
 #include "shortcuts_help_dialog.h"
 #include "style_loader.h"
 #include "text_format.h"
+#include "theme.h"
 #include "video_widget.h"
 #include "volumemeter.h"
 
@@ -69,7 +71,6 @@ constexpr int k_minimum_video_width = 320;
 constexpr int k_minimum_playlist_width = 220;
 constexpr int k_default_playlist_width = 260;
 constexpr int k_maximum_playlist_width = 480;
-const QColor k_play_icon_color(0x11, 0x11, 0x11);
 constexpr int k_playlist_item_type_role = Qt::UserRole;
 constexpr int k_playlist_id_role = Qt::UserRole + 1;
 constexpr int k_playlist_row_role = Qt::UserRole + 2;
@@ -154,11 +155,7 @@ QRect default_main_window_geometry(const QSize &window_size)
     return QRect(top_left, bounded_size);
 }
 
-QString popup_menu_stylesheet()
-{
-    static const QString stylesheet = load_stylesheet_resource(":/styles/popup_menu.qss");
-    return stylesheet;
-}
+QString popup_menu_stylesheet() { return load_stylesheet_resource(":/styles/popup_menu.qss"); }
 
 bool is_playlist_item(const QTreeWidgetItem *item) { return item != nullptr && item->data(0, k_playlist_item_type_role).toInt() == k_playlist_type; }
 
@@ -189,7 +186,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_StyledBackground, true);
     apply_windows_fallback_background(this, QColor("#111111"));
-    setStyleSheet(load_stylesheet_resource(":/styles/main_window.qss"));
+    set_current_theme(open_settings().value("appearance/theme").toString());
 
     auto *central_widget = new QWidget(this);
     setCentralWidget(central_widget);
@@ -204,6 +201,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     main_layout->addWidget(control_panel_);
 
     create_menus();
+    apply_theme();
     create_timers();
     install_playback_shortcuts(this);
     setup_accessibility();
@@ -236,7 +234,6 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
 void main_window::create_title_bar()
 {
     title_bar_ = new QWidget(this);
-    title_bar_->setFixedHeight(44);
     auto *title_layout = setup_container<QHBoxLayout>(title_bar_, "titleBar", QColor("#1f1f1f"));
 
     title_drag_area_ = new QWidget(title_bar_);
@@ -276,15 +273,14 @@ void main_window::create_title_bar()
 
     auto *button_box = new QWidget(title_bar_);
     button_box->setObjectName("titleButtonBox");
-    button_box->setFixedWidth(132);
     auto *button_layout = new QHBoxLayout(button_box);
     button_layout->setContentsMargins(0, 0, 0, 0);
     button_layout->setSpacing(0);
     title_layout->addWidget(button_box);
 
-    auto *btn_minimize = create_icon_button(this, "windowButton", load_icon(":/icons/title-minimize.svg"), 14, "最小化");
-    btn_title_maximize_ = create_icon_button(this, "windowButton", load_icon(":/icons/title-maximize.svg"), 14, "最大化");
-    auto *btn_close = create_icon_button(this, "closeButton", load_icon(":/icons/title-close.svg"), 14, "关闭");
+    auto *btn_minimize = create_icon_button(this, "windowButton", load_icon(":/icons/title-minimize.svg", &theme_colors::title_icon), 14, "最小化");
+    btn_title_maximize_ = create_icon_button(this, "windowButton", QIcon(), 14, "最大化");
+    auto *btn_close = create_icon_button(this, "closeButton", load_icon(":/icons/title-close.svg", &theme_colors::title_icon), 14, "关闭");
     for (QPushButton *button : {btn_minimize, btn_title_maximize_, btn_close})
     {
         button_layout->addWidget(button);
@@ -517,7 +513,6 @@ void main_window::create_menus()
     for (QMenu **menu : {&open_media_menu_, &playback_rate_menu_, &recent_history_menu_, &more_menu_})
     {
         *menu = new QMenu(this);
-        (*menu)->setStyleSheet(popup_menu_stylesheet());
     }
 
     connect(open_media_menu_->addAction("打开文件"), &QAction::triggered, this, &main_window::on_open_file);
@@ -544,6 +539,16 @@ void main_window::create_menus()
     hardware_decode_action_->setCheckable(true);
     hardware_decode_action_->setToolTip("开启后新打开的文件优先使用硬件解码，失败时回退软解");
     more_menu_->setToolTipsVisible(true);
+    auto *theme_menu = more_menu_->addMenu("界面风格");
+    auto *theme_group = new QActionGroup(theme_menu);
+    for (const theme &item : available_themes())
+    {
+        QAction *action = theme_menu->addAction(item.name);
+        action->setCheckable(true);
+        action->setChecked(item.id == current_theme().id);
+        theme_group->addAction(action);
+        connect(action, &QAction::triggered, this, [this, id = item.id]() { change_theme(id); });
+    }
     more_menu_->addSeparator();
     connect(more_menu_->addAction("最近播放\tCtrl+H"), &QAction::triggered, this, &main_window::show_recent_history_menu);
     connect(more_menu_->addAction("快捷键说明\t?"), &QAction::triggered, this, &main_window::show_shortcuts_help);
@@ -551,6 +556,39 @@ void main_window::create_menus()
     connect(media_info_action_, &QAction::toggled, this, &main_window::update_media_info_overlay);
     connect(audio_only_action, &QAction::toggled, this, &main_window::on_audio_only_toggled);
     connect(hardware_decode_action_, &QAction::toggled, this, &main_window::on_hardware_decode_toggled);
+}
+
+void main_window::change_theme(const QString &id)
+{
+    LOG_INFO("changing theme to {}", id.toStdString());
+    set_current_theme(id);
+    open_settings().setValue("appearance/theme", id);
+    apply_theme();
+    refresh_playlist_view();
+    update_media_info_overlay();
+}
+
+void main_window::apply_theme()
+{
+    const QString stylesheet = load_stylesheet_resource(":/styles/main_window.qss");
+    setStyleSheet(stylesheet);
+    if (video_fullscreen_window_ != nullptr)
+    {
+        // 控制栏会移入此窗口，需要与主窗口相同的样式。
+        video_fullscreen_window_->setStyleSheet(stylesheet + load_stylesheet_resource(":/styles/video_fullscreen_window.qss"));
+    }
+    for (QMenu *menu : {open_media_menu_, playback_rate_menu_, recent_history_menu_, more_menu_})
+    {
+        menu->setStyleSheet(popup_menu_stylesheet());
+    }
+    title_bar_->setFixedHeight(current_theme().title_bar_height);
+    update_window_frame();
+}
+
+void main_window::update_window_frame()
+{
+    const int frame = isMaximized() ? 0 : current_theme().frame_width;
+    centralWidget()->layout()->setContentsMargins(frame, 0, frame, frame);
 }
 
 void main_window::create_timers()
@@ -926,8 +964,9 @@ void main_window::toggle_window_maximized()
 
 void main_window::update_title_maximize_button()
 {
-    btn_title_maximize_->setIcon(load_icon(isMaximized() ? ":/icons/title-restore.svg" : ":/icons/title-maximize.svg"));
+    btn_title_maximize_->setIcon(load_icon(isMaximized() ? ":/icons/title-restore.svg" : ":/icons/title-maximize.svg", &theme_colors::title_icon));
     btn_title_maximize_->setToolTip(isMaximized() ? "还原" : "最大化");
+    update_window_frame();
 }
 
 void main_window::install_playback_shortcuts(QWidget *target)
@@ -1337,9 +1376,9 @@ void main_window::refresh_playlist_view()
     const bool has_playing_item = current_playback_row_ >= 0;
     const QIcon video_icon = load_icon(":/icons/open-media.svg");
     const QIcon audio_icon = load_icon(":/icons/music.svg");
-    const QIcon playing_icon = load_icon(":/icons/play.svg", k_accent_color);
-    const QBrush playlist_brush(QColor("#f2f2f2"));
-    const QBrush playing_brush(k_accent_color);
+    const QIcon playing_icon = load_icon(":/icons/play.svg", &theme_colors::accent);
+    const QBrush playlist_brush(current_theme().colors.text);
+    const QBrush playing_brush(current_theme().colors.accent);
     QTreeWidgetItem *current_item = nullptr;
     for (const playlist_entry &entry : playlist_store_.playlists())
     {
@@ -1603,8 +1642,7 @@ void main_window::create_fullscreen_window()
     video_fullscreen_window_->setObjectName("videoFullscreenWindow");
     video_fullscreen_window_->setFocusPolicy(Qt::StrongFocus);
     apply_windows_fallback_background(video_fullscreen_window_, QColor("#000000"));
-    // 控制栏会移入此窗口，需要与主窗口相同的样式。
-    video_fullscreen_window_->setStyleSheet(styleSheet() + load_stylesheet_resource(":/styles/video_fullscreen_window.qss"));
+    apply_theme();
     video_fullscreen_window_->setAcceptDrops(true);
     video_fullscreen_window_->installEventFilter(this);
     install_playback_shortcuts(video_fullscreen_window_);
@@ -1785,7 +1823,7 @@ void main_window::on_toggle_pause()
 void main_window::update_play_button()
 {
     const bool running = session_ != nullptr && !paused_;
-    btn_play_pause_->setIcon(load_icon(running ? ":/icons/pause.svg" : ":/icons/play.svg", k_play_icon_color));
+    btn_play_pause_->setIcon(load_icon(running ? ":/icons/pause.svg" : ":/icons/play.svg", &theme_colors::play_icon));
     btn_play_pause_->setToolTip(session_ == nullptr ? "播放/暂停" : (running ? "暂停" : "播放"));
 }
 

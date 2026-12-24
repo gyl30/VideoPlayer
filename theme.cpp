@@ -1,0 +1,68 @@
+#include "theme.h"
+
+namespace
+{
+theme create_dark_theme()
+{
+    theme dark;
+    dark.id = "dark";
+    dark.name = "默认深色";
+    dark.title_bar_height = 44;
+    dark.colors.text = QColor(0xf2, 0xf2, 0xf2);
+    dark.colors.icon = QColor(0xf2, 0xf2, 0xf2);
+    dark.colors.title_icon = QColor(0xf2, 0xf2, 0xf2);
+    dark.colors.checked_icon = QColor(0x07, 0xc1, 0x60);
+    dark.colors.play_icon = QColor(0x11, 0x11, 0x11);
+    dark.colors.accent = QColor(0x07, 0xc1, 0x60);
+    dark.colors.slider_groove = QColor(0x55, 0x55, 0x55);
+    dark.colors.slider_fill = QColor(0x07, 0xc1, 0x60);
+    dark.colors.error = QColor(0xf2, 0x60, 0x5c);
+    dark.colors.warning = QColor(0xe5, 0xa8, 0x3b);
+    return dark;
+}
+
+theme create_xp_theme()
+{
+    theme xp;
+    xp.id = "xp";
+    xp.name = "Windows XP";
+    xp.stylesheet = ":/styles/theme_xp.qss";
+    xp.title_bar_height = 28;
+    xp.frame_width = 4;
+    xp.colors.text = QColor(0x00, 0x00, 0x00);
+    xp.colors.icon = QColor(0x24, 0x5e, 0xdc);
+    xp.colors.selected_icon = QColor(0xff, 0xff, 0xff);
+    xp.colors.title_icon = QColor(0xff, 0xff, 0xff);
+    xp.colors.checked_icon = QColor(0x24, 0x5e, 0xdc);
+    xp.colors.play_icon = QColor(0xff, 0xff, 0xff);
+    xp.colors.accent = QColor(0x00, 0x46, 0xd5);
+    xp.colors.slider_groove = QColor(0xf0, 0xef, 0xe6);
+    xp.colors.slider_fill = QColor(0x21, 0xa1, 0x21);
+    xp.colors.slider_border = QColor(0x77, 0x88, 0x92);
+    xp.colors.error = QColor(0xc4, 0x1e, 0x0e);
+    xp.colors.warning = QColor(0xa8, 0x5f, 0x00);
+    return xp;
+}
+
+qsizetype current_index = 0;
+}    // namespace
+
+const QList<theme> &available_themes()
+{
+    static const QList<theme> themes = {create_dark_theme(), create_xp_theme()};
+    return themes;
+}
+
+const theme &current_theme() { return available_themes()[current_index]; }
+
+void set_current_theme(const QString &id)
+{
+    current_index = 0;
+    for (qsizetype i = 0; i < available_themes().size(); ++i)
+    {
+        if (available_themes()[i].id == id)
+        {
+            current_index = i;
+        }
+    }
+}

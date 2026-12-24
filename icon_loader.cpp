@@ -12,7 +12,7 @@ constexpr float k_disabled_opacity = 0.32F;
 class tinted_icon_engine : public QIconEngine
 {
    public:
-    tinted_icon_engine(const QString &path, const QColor &color, const QColor &checked_color)
+    tinted_icon_engine(const QString &path, icon_color color, icon_color checked_color)
         : renderer_(std::make_shared<QSvgRenderer>(path)), color_(color), checked_color_(checked_color)
     {
     }
@@ -32,8 +32,13 @@ class tinted_icon_engine : public QIconEngine
         QPainter painter(&image);
         renderer_->render(&painter);
         painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        QColor color = state == QIcon::On ? checked_color_ : color_;
-        if (mode == QIcon::Disabled)
+        const theme_colors &colors = current_theme().colors;
+        QColor color = colors.*(state == QIcon::On ? checked_color_ : color_);
+        if (mode == QIcon::Selected && colors.selected_icon.isValid())
+        {
+            color = colors.selected_icon;
+        }
+        else if (mode == QIcon::Disabled)
         {
             color.setAlphaF(k_disabled_opacity);
         }
@@ -45,11 +50,11 @@ class tinted_icon_engine : public QIconEngine
 
    private:
     std::shared_ptr<QSvgRenderer> renderer_;
-    QColor color_;
-    QColor checked_color_;
+    icon_color color_;
+    icon_color checked_color_;
 };
 }    // namespace
 
-QIcon load_icon(const QString &path, const QColor &color) { return QIcon(new tinted_icon_engine(path, color, color)); }
+QIcon load_icon(const QString &path, icon_color color) { return QIcon(new tinted_icon_engine(path, color, color)); }
 
-QIcon load_checkable_icon(const QString &path) { return QIcon(new tinted_icon_engine(path, k_icon_color, k_accent_color)); }
+QIcon load_checkable_icon(const QString &path) { return QIcon(new tinted_icon_engine(path, &theme_colors::icon, &theme_colors::checked_icon)); }

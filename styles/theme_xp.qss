@@ -1,0 +1,443 @@
+
+/* Windows XP（Luna 蓝）主题，追加在各样式表之后，只写与默认主题不同的部分。 */
+QMainWindow,
+QWidget#rootWidget {
+    background: #0855dd;
+    color: #000000;
+    font-family: Tahoma, "Microsoft YaHei", sans-serif;
+}
+
+QWidget#titleBar,
+QDialog QWidget#dialogTitleBar {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3c8cf6, stop:0.08 #2d74ea, stop:0.18 #1462dd, stop:0.55 #0a5ad8, stop:0.88 #0853cf, stop:1 #0640ae);
+    border: none;
+}
+
+/* 窗口失去焦点时标题栏和边框变浅。 */
+QWidget#titleBar:!active,
+QDialog QWidget#dialogTitleBar:!active {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #a6b9ef, stop:0.2 #8fa6e6, stop:1 #7a96df);
+}
+
+QWidget#rootWidget:!active {
+    background: #7a96df;
+}
+
+QLabel#appTitle,
+QLabel#mediaTitle,
+QDialog QLabel#dialogTitleLabel {
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QToolTip {
+    background: #ffffe1;
+    color: #000000;
+    border: 1px solid #000000;
+}
+
+QPushButton#windowButton,
+QPushButton#closeButton,
+QDialog QPushButton#dialogCloseButton {
+    border: 1px solid #ffffff;
+    border-radius: 3px;
+    min-width: 20px;
+    max-width: 20px;
+    min-height: 20px;
+    max-height: 20px;
+    margin: 3px 1px;
+    padding: 0;
+}
+
+QPushButton#windowButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7daaf8, stop:0.45 #3a72e6, stop:1 #1c4fc9);
+}
+
+QPushButton#windowButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #a4c5fb, stop:0.45 #5a8df0, stop:1 #2c5fd8);
+}
+
+QPushButton#windowButton:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1c4fc9, stop:1 #3a72e6);
+}
+
+QPushButton#closeButton,
+QDialog QPushButton#dialogCloseButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ee9c80, stop:0.45 #d9572f, stop:1 #b53a13);
+    margin-right: 3px;
+}
+
+QPushButton#closeButton:hover,
+QDialog QPushButton#dialogCloseButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f6bba6, stop:0.45 #e86f48, stop:1 #c8461d);
+}
+
+QPushButton#closeButton:pressed,
+QDialog QPushButton#dialogCloseButton:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #b53a13, stop:1 #d9572f);
+}
+
+QPushButton#windowButton:!active,
+QPushButton#closeButton:!active,
+QDialog QPushButton#dialogCloseButton:!active {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #b4c6f2, stop:1 #8da5e3);
+    border-color: #d8e4f8;
+}
+
+QSplitter#contentWidget::handle {
+    background: #ece9d8;
+    border-left: 1px solid #aca899;
+}
+
+QSplitter#contentWidget::handle:hover {
+    background: #c1d2ee;
+}
+
+QFrame#playlistPanel {
+    background: #ece9d8;
+}
+
+QLabel#playlistTitle {
+    color: #0046d5;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QTreeWidget#playlistView {
+    background: #ffffff;
+    color: #000000;
+    border: 1px solid #7f9db9;
+}
+
+QTreeWidget#playlistView::item {
+    border-radius: 0;
+}
+
+QTreeWidget#playlistView::item:hover {
+    background: #e3ecfb;
+    color: #000000;
+}
+
+QTreeWidget#playlistView::item:selected {
+    background: #316ac5;
+    color: #ffffff;
+}
+
+QTreeWidget#playlistView QScrollBar:vertical,
+QDialog QScrollBar:vertical {
+    background: #f7f7f2;
+    width: 15px;
+    margin: 0;
+}
+
+QTreeWidget#playlistView QScrollBar::handle:vertical,
+QDialog QScrollBar::handle:vertical {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #d2defc, stop:0.5 #c1d3fb, stop:1 #adc3f4);
+    border: 1px solid #9ab0e8;
+    border-radius: 2px;
+}
+
+QTreeWidget#playlistView QScrollBar::handle:vertical:hover,
+QDialog QScrollBar::handle:vertical:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e6eeff, stop:1 #c8d8fc);
+}
+
+QWidget#controlPanel {
+    background: #ece9d8;
+    border-top: 1px solid #aca899;
+}
+
+QWidget#seekRow,
+QWidget#controlBar {
+    background: #ece9d8;
+}
+
+QLabel#timeLabel,
+QLabel#durationLabel {
+    color: #000000;
+}
+
+QPushButton#playlistHeaderButton,
+QPushButton#seekEdgeButton,
+QPushButton#controlButton,
+QPushButton#controlButtonWide,
+QPushButton#volumeIcon,
+QPushButton#toolBlockButton {
+    background: transparent;
+    color: #000000;
+    border-radius: 3px;
+}
+
+QPushButton#playlistHeaderButton:hover,
+QPushButton#seekEdgeButton:hover,
+QPushButton#controlButton:hover,
+QPushButton#controlButtonWide:hover,
+QPushButton#volumeIcon:hover,
+QPushButton#toolBlockButton:hover {
+    background: #fbfaf5;
+    color: #000000;
+    border-color: #c9c5b2;
+}
+
+QPushButton#toolBlockButton:checked {
+    background: #c1d2ee;
+    border-color: #316ac5;
+}
+
+QPushButton#toolBlockButton:checked:hover {
+    background: #d6e2f6;
+}
+
+QPushButton#playlistHeaderButton:pressed,
+QPushButton#seekEdgeButton:pressed,
+QPushButton#controlButton:pressed,
+QPushButton#controlButtonWide:pressed,
+QPushButton#volumeIcon:pressed,
+QPushButton#toolBlockButton:pressed {
+    background: #dedaca;
+    border-color: #aca899;
+}
+
+QPushButton#toolBlockButton:disabled {
+    background: transparent;
+    border-color: transparent;
+}
+
+QPushButton#playButton {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #8fd08f, stop:0.12 #4aa84a, stop:0.8 #348534, stop:1 #256b25);
+    border: 2px solid #256b25;
+}
+
+QPushButton#playButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #a8e0a8, stop:0.12 #57b557, stop:0.8 #3c943c, stop:1 #2b782b);
+}
+
+QPushButton#playButton:pressed {
+    background: #256b25;
+}
+
+QSlider::groove:horizontal,
+QSlider::add-page:horizontal {
+    background: #f0efe6;
+    border: 1px solid #9d9c99;
+}
+
+QSlider::sub-page:horizontal {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #7ede7e, stop:0.5 #21a121, stop:1 #5cc95c);
+    border: 1px solid #5f8a5f;
+}
+
+QSlider#seekSlider::handle:horizontal,
+QSlider#seekSlider::handle:horizontal:hover,
+QSlider#seekSlider::handle:horizontal:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #21a121, stop:0.16 #21a121, stop:0.17 #f7f7f3, stop:0.83 #e5e4dd, stop:0.84 #21a121, stop:1 #21a121);
+    border: 1px solid #778892;
+    border-radius: 2px;
+    width: 10px;
+    margin: -5px 0;
+}
+
+QSlider#seekSlider::handle:horizontal:hover,
+QSlider#seekSlider::handle:horizontal:pressed {
+    border-color: #e68b2c;
+}
+
+QSlider#seekSlider::handle:horizontal:focus {
+    background: #316ac5;
+    border: 1px solid #000000;
+}
+
+QFrame#mediaInfoOverlay {
+    background: #ffffe1;
+    border: 1px solid #000000;
+    border-radius: 0;
+}
+
+QLabel#mediaInfoOverlayLabel {
+    color: #000000;
+}
+
+/* 普通按钮。获得焦点时边框加粗，用外边距抵消，避免尺寸跳动。 */
+QPushButton#emptyStatePrimary,
+QPushButton#emptyStateSecondary,
+QDialog QPushButton,
+QDialog QPushButton[role="primary"],
+QDialog QPushButton[role="secondary"],
+QDialog QPushButton#dialogActionButton[role="primary"],
+QDialog QPushButton#dialogActionButton[role="secondary"] {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:0.86 #ecebe6, stop:1 #d6d0c5);
+    color: #000000;
+    border: 1px solid #003c74;
+    border-radius: 3px;
+    margin: 1px;
+}
+
+QPushButton#emptyStatePrimary:hover,
+QPushButton#emptyStateSecondary:hover,
+QDialog QPushButton:hover,
+QDialog QPushButton[role="primary"]:hover,
+QDialog QPushButton[role="secondary"]:hover,
+QDialog QPushButton#dialogActionButton[role="primary"]:hover,
+QDialog QPushButton#dialogActionButton[role="secondary"]:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:0.86 #f3f2ee, stop:1 #e0dbd1);
+    color: #000000;
+    border-color: #e59700;
+}
+
+QPushButton#emptyStatePrimary:pressed,
+QPushButton#emptyStateSecondary:pressed,
+QDialog QPushButton:pressed,
+QDialog QPushButton[role="primary"]:pressed,
+QDialog QPushButton[role="secondary"]:pressed,
+QDialog QPushButton#dialogActionButton[role="primary"]:pressed,
+QDialog QPushButton#dialogActionButton[role="secondary"]:pressed {
+    background: #dedaca;
+}
+
+QDialog QPushButton:disabled,
+QDialog QPushButton#dialogActionButton[role="primary"]:disabled {
+    background: #f5f4ea;
+    color: #8d8b7c;
+    border-color: #c9c7ba;
+}
+
+QPushButton#playlistHeaderButton:focus,
+QPushButton#seekEdgeButton:focus,
+QPushButton#controlButton:focus,
+QPushButton#controlButtonWide:focus,
+QPushButton#volumeIcon:focus,
+QPushButton#toolBlockButton:focus {
+    border-color: #316ac5;
+}
+
+QPushButton#windowButton:focus,
+QPushButton#closeButton:focus {
+    border-color: #ffd36b;
+}
+
+QPushButton#playButton:focus {
+    border-color: #000000;
+}
+
+QPushButton#emptyStatePrimary:focus,
+QPushButton#emptyStateSecondary:focus,
+QDialog QPushButton:focus,
+QDialog QPushButton[role="primary"]:focus,
+QDialog QPushButton[role="secondary"]:focus,
+QDialog QPushButton#dialogActionButton:focus {
+    border: 2px solid #316ac5;
+    margin: 0;
+}
+
+/* 对话框 */
+QDialog {
+    background: #ece9d8;
+    color: #000000;
+}
+
+QDialog#playlistNameDialog,
+QDialog#playlistManagementDialog,
+QDialog#shortcutsHelpDialog,
+QMessageBox {
+    background: #ece9d8;
+    color: #000000;
+    border: 4px solid #0855dd;
+}
+
+QMessageBox QLabel,
+QDialog QLabel#dialogLabel {
+    color: #000000;
+}
+
+QDialog QLineEdit {
+    background: #ffffff;
+    color: #000000;
+    border: 1px solid #7f9db9;
+    border-radius: 0;
+    selection-background-color: #316ac5;
+    selection-color: #ffffff;
+}
+
+QDialog QLineEdit:focus {
+    border-color: #316ac5;
+}
+
+QDialog QWidget#playlistSection,
+QDialog QWidget#playlistActionPanel {
+    background: #ece9d8;
+    border: 1px solid #c2beaa;
+    border-radius: 4px;
+}
+
+QDialog QWidget#playlistActionFooter {
+    border-top: 1px solid #c2beaa;
+}
+
+QDialog QLabel#actionTitle,
+QDialog QLabel[sectionTitle="true"] {
+    color: #0046d5;
+    font-weight: 700;
+}
+
+QDialog QListWidget {
+    background: #ffffff;
+    color: #000000;
+    border: 1px solid #7f9db9;
+    border-radius: 0;
+}
+
+QDialog QListWidget::item {
+    border-radius: 0;
+}
+
+QDialog QListWidget::item:hover {
+    background: #e3ecfb;
+    color: #000000;
+}
+
+QDialog QListWidget::item:selected {
+    background: #316ac5;
+    color: #ffffff;
+}
+
+QDialog QTableWidget {
+    background: #ffffff;
+    color: #000000;
+    gridline-color: #d8d5c5;
+}
+
+/* 菜单 */
+QMenu {
+    background: #ffffff;
+    color: #000000;
+    border: 1px solid #aca899;
+    border-radius: 0;
+    padding: 2px;
+}
+
+QMenu::item {
+    border-radius: 0;
+}
+
+QMenu::item:checked {
+    background: transparent;
+    color: #000000;
+}
+
+QMenu::item:selected {
+    background: #316ac5;
+    color: #ffffff;
+}
+
+QMenu::item:disabled {
+    color: #7d7a6c;
+}
+
+QMenu::separator {
+    background: #aca899;
+}
+
+QMenu::indicator:checked {
+    background: #21a121;
+}

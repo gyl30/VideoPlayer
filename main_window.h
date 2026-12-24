@@ -83,6 +83,10 @@ class main_window : public QMainWindow
     QWidget *create_seek_row();
     QWidget *create_control_bar();
     void create_menus();
+    void change_theme(const QString &id);
+    void apply_theme();
+    // 主题的窗口边框，最大化时不显示。
+    void update_window_frame();
     void create_timers();
     void install_playback_shortcuts(QWidget *target);
     void setup_accessibility();

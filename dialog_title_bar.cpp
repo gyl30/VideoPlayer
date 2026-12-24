@@ -9,12 +9,15 @@ QWidget *create_dialog_title_bar(QDialog *dialog, const QString &title)
 {
     auto *title_bar = new QWidget(dialog);
     title_bar->setObjectName("dialogTitleBar");
-    title_bar->setFixedHeight(44);
+    title_bar->setFixedHeight(current_theme().title_bar_height);
+    // 留出主题边框，避免被内容盖住。
+    const int frame = current_theme().frame_width;
+    dialog->setContentsMargins(frame, frame, frame, frame);
 
     auto *label = new QLabel(title, title_bar);
     label->setObjectName("dialogTitleLabel");
 
-    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg"), QString(), title_bar);
+    auto *btn_close = new QPushButton(load_icon(":/icons/title-close.svg", &theme_colors::title_icon), QString(), title_bar);
     btn_close->setObjectName("dialogCloseButton");
     btn_close->setCursor(Qt::PointingHandCursor);
     btn_close->setIconSize(QSize(14, 14));

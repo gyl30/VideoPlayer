@@ -32,6 +32,7 @@
     <file alias="styles/playlist_name_dialog.qss">styles/playlist_name_dialog.qss</file>
     <file alias="styles/playlist_management_dialog.qss">styles/playlist_management_dialog.qss</file>
     <file alias="styles/shortcuts_help_dialog.qss">styles/shortcuts_help_dialog.qss</file>
+    <file alias="styles/theme_xp.qss">styles/theme_xp.qss</file>
     <file alias="styles/video_fullscreen_window.qss">styles/video_fullscreen_window.qss</file>
 </qresource>
 </RCC>

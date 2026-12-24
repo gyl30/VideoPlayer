@@ -159,6 +159,7 @@ add_executable(VideoPlayer
     playlist_store.cpp
     playlist_name_dialog.cpp
     playlist_management_dialog.cpp
+    theme.cpp
     style_loader.cpp
     icon_loader.cpp
     message_dialog.cpp
