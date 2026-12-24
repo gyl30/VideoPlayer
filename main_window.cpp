@@ -244,18 +244,18 @@ void main_window::create_title_bar()
     title_drag_layout->setSpacing(8);
     title_layout->addWidget(title_drag_area_, 1);
 
-    auto *app_badge = new QLabel(this);
-    app_badge->setObjectName("appBadge");
-    app_badge->setAlignment(Qt::AlignCenter);
-    app_badge->setFixedSize(26, 26);
-    app_badge->setAttribute(Qt::WA_TransparentForMouseEvents);
-    app_badge->setPixmap(QIcon(":/icons/app_icon.svg").pixmap(22, 22));
-    title_drag_layout->addWidget(app_badge);
+    app_badge_ = new QLabel(this);
+    app_badge_->setObjectName("appBadge");
+    app_badge_->setAlignment(Qt::AlignCenter);
+    app_badge_->setFixedSize(26, 26);
+    app_badge_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    app_badge_->setPixmap(QIcon(":/icons/app_icon.svg").pixmap(22, 22));
+    title_drag_layout->addWidget(app_badge_);
 
-    auto *app_title = new QLabel("视频播放器", this);
-    app_title->setObjectName("appTitle");
-    app_title->setAttribute(Qt::WA_TransparentForMouseEvents);
-    title_drag_layout->addWidget(app_title);
+    app_title_ = new QLabel("视频播放器", this);
+    app_title_->setObjectName("appTitle");
+    app_title_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    title_drag_layout->addWidget(app_title_);
     title_drag_layout->addSpacing(10);
 
     auto *media_title_wrap = new QWidget(title_drag_area_);
@@ -271,24 +271,28 @@ void main_window::create_title_bar()
     lbl_media_title_->setAttribute(Qt::WA_TransparentForMouseEvents);
     media_title_layout->addWidget(lbl_media_title_, 1);
 
-    auto *button_box = new QWidget(title_bar_);
-    button_box->setObjectName("titleButtonBox");
-    auto *button_layout = new QHBoxLayout(button_box);
+    title_button_box_ = new QWidget(title_bar_);
+    title_button_box_->setObjectName("titleButtonBox");
+    auto *button_layout = new QHBoxLayout(title_button_box_);
     button_layout->setContentsMargins(0, 0, 0, 0);
     button_layout->setSpacing(0);
-    title_layout->addWidget(button_box);
+    title_layout->addWidget(title_button_box_);
 
-    auto *btn_minimize = create_icon_button(this, "windowButton", load_icon(":/icons/title-minimize.svg", &theme_colors::title_icon), 14, "最小化");
+    btn_title_minimize_ = create_icon_button(this, "windowButton", load_icon(":/icons/title-minimize.svg", &theme_colors::title_icon), 14, "最小化");
     btn_title_maximize_ = create_icon_button(this, "windowButton", QIcon(), 14, "最大化");
-    auto *btn_close = create_icon_button(this, "closeButton", load_icon(":/icons/title-close.svg", &theme_colors::title_icon), 14, "关闭");
-    for (QPushButton *button : {btn_minimize, btn_title_maximize_, btn_close})
+    btn_title_close_ = create_icon_button(this, "closeButton", load_icon(":/icons/title-close.svg", &theme_colors::title_icon), 14, "关闭");
+    for (QPushButton *button : {btn_title_minimize_, btn_title_maximize_, btn_title_close_})
     {
         button_layout->addWidget(button);
     }
 
-    connect(btn_minimize, &QPushButton::clicked, this, &QWidget::showMinimized);
+    // 部分主题为两个按钮设置不同的颜色。
+    btn_title_minimize_->setProperty("kind", "minimize");
+    btn_title_maximize_->setProperty("kind", "maximize");
+
+    connect(btn_title_minimize_, &QPushButton::clicked, this, &QWidget::showMinimized);
     connect(btn_title_maximize_, &QPushButton::clicked, this, &main_window::toggle_window_maximized);
-    connect(btn_close, &QPushButton::clicked, this, &QWidget::close);
+    connect(btn_title_close_, &QPushButton::clicked, this, &QWidget::close);
 }
 
 void main_window::create_content_area()
@@ -566,6 +570,7 @@ void main_window::change_theme(const QString &id)
     apply_theme();
     refresh_playlist_view();
     update_media_info_overlay();
+    update_media_title_text();
 }
 
 void main_window::apply_theme()
@@ -582,7 +587,31 @@ void main_window::apply_theme()
         menu->setStyleSheet(popup_menu_stylesheet());
     }
     title_bar_->setFixedHeight(current_theme().title_bar_height);
+    arrange_title_bar();
     update_window_frame();
+}
+
+void main_window::arrange_title_bar()
+{
+    const bool left = current_theme().buttons_on_left;
+    auto *title_layout = static_cast<QHBoxLayout *>(title_bar_->layout());
+    title_layout->setDirection(left ? QBoxLayout::RightToLeft : QBoxLayout::LeftToRight);
+
+    auto *button_layout = static_cast<QHBoxLayout *>(title_button_box_->layout());
+    button_layout->removeWidget(btn_title_close_);
+    button_layout->insertWidget(left ? 0 : button_layout->count(), btn_title_close_);
+    button_layout->setContentsMargins(left ? 6 : 0, 0, 0, 0);
+    const QSize icon_size(current_theme().title_icon_size, current_theme().title_icon_size);
+    for (QPushButton *button : {btn_title_minimize_, btn_title_maximize_, btn_title_close_})
+    {
+        button->setIconSize(icon_size);
+    }
+
+    app_badge_->setVisible(!left);
+    app_title_->setVisible(!left);
+    // 按钮在左侧时，右侧留出相同的宽度，使标题相对整个窗口居中。
+    title_button_box_->ensurePolished();
+    title_drag_area_->layout()->setContentsMargins(left ? 0 : 14, 0, left ? title_button_box_->sizeHint().width() - 14 : 0, 0);
 }
 
 void main_window::update_window_frame()
@@ -1298,17 +1327,19 @@ void main_window::set_media_title(const QString &title)
 
 void main_window::update_media_title_text()
 {
+    // 应用名称随按钮移到左侧而隐藏时，没有媒体就在标题处显示它。
+    const QString title = media_title_full_text_.isEmpty() && current_theme().buttons_on_left ? app_title_->text() : media_title_full_text_;
     const QFontMetrics metrics(lbl_media_title_->font());
     const int available_width = std::max(1, lbl_media_title_->width() - 12);
-    if (metrics.horizontalAdvance(media_title_full_text_) <= available_width)
+    if (metrics.horizontalAdvance(title) <= available_width)
     {
         title_scroll_timer_->stop();
         lbl_media_title_->setAlignment(Qt::AlignCenter);
-        lbl_media_title_->setText(media_title_full_text_);
+        lbl_media_title_->setText(title);
         return;
     }
 
-    const QString scroll_text = media_title_full_text_ + QStringLiteral("      ");
+    const QString scroll_text = title + QStringLiteral("      ");
     media_title_scroll_offset_ %= static_cast<int>(scroll_text.size());
 
     const QString rotated = scroll_text.mid(media_title_scroll_offset_) + scroll_text.left(media_title_scroll_offset_);

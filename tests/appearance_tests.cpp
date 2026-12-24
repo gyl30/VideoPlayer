@@ -38,6 +38,7 @@ class appearance_tests : public QObject
     void message_dialog_has_title_bar();
     void volume_handle_is_visible_data();
     void volume_handle_is_visible();
+    void macos_buttons_on_left();
 
    private:
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
@@ -290,6 +291,7 @@ void appearance_tests::message_dialog_has_title_bar_data()
     QTest::addColumn<QString>("theme_name");
     QTest::newRow("普通模式") << "普通模式";
     QTest::newRow("Windows XP") << "Windows XP";
+    QTest::newRow("Mac OS X") << "Mac OS X";
 }
 
 void appearance_tests::volume_handle_is_visible_data()
@@ -337,6 +339,25 @@ void appearance_tests::message_dialog_has_title_bar()
     QVERIFY(!confirm_action(window_.get(), "图片.png 已存在，是否覆盖？", "覆盖"));
     QCOMPARE(title, QString("覆盖"));
     QVERIFY(!covered);
+}
+
+void appearance_tests::macos_buttons_on_left()
+{
+    const auto left_of = [this](const QWidget *widget) { return widget->mapTo(window_.get(), QPoint()).x(); };
+    const auto *title = window_->findChild<QLabel *>("mediaTitle");
+    choose_theme("Mac OS X");
+    QTRY_VERIFY(left_of(button("最大化")) < 100);
+    QVERIFY(left_of(button("关闭")) < left_of(button("最小化")));
+    QVERIFY(left_of(button("最小化")) < left_of(button("最大化")));
+    QCOMPARE(title->text(), QString("视频播放器"));
+    const int title_center = title->mapTo(window_.get(), title->rect().center()).x();
+    QVERIFY2(std::abs(title_center - window_->width() / 2) <= 2, qPrintable(QString::number(title_center)));
+
+    choose_theme("夜间模式");
+    QTRY_VERIFY(left_of(button("最小化")) > window_->width() - 150);
+    QVERIFY(left_of(button("最小化")) < left_of(button("最大化")));
+    QVERIFY(left_of(button("最大化")) < left_of(button("关闭")));
+    QCOMPARE(title->text(), QString());
 }
 
 QTEST_MAIN(appearance_tests)

@@ -85,6 +85,8 @@ class main_window : public QMainWindow
     void create_menus();
     void change_theme(const QString &id);
     void apply_theme();
+    // 按主题排列窗口按钮和标题。
+    void arrange_title_bar();
     // 主题的窗口边框，最大化时不显示。
     void update_window_frame();
     void create_timers();
@@ -183,8 +185,13 @@ class main_window : public QMainWindow
    private:
     QWidget *title_bar_ = nullptr;
     QWidget *title_drag_area_ = nullptr;
+    QLabel *app_badge_ = nullptr;
+    QLabel *app_title_ = nullptr;
     QLabel *lbl_media_title_ = nullptr;
+    QWidget *title_button_box_ = nullptr;
+    QPushButton *btn_title_minimize_ = nullptr;
     QPushButton *btn_title_maximize_ = nullptr;
+    QPushButton *btn_title_close_ = nullptr;
 
     QSplitter *content_splitter_ = nullptr;
     QFrame *video_frame_ = nullptr;

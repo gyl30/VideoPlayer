@@ -66,12 +66,37 @@ theme create_xp_theme()
     return xp;
 }
 
+theme create_macos_theme()
+{
+    theme macos;
+    macos.id = "macos";
+    macos.name = "Mac OS X";
+    macos.stylesheet = ":/styles/theme_macos.qss";
+    macos.title_bar_height = 28;
+    macos.frame_width = 1;
+    macos.title_icon_size = 8;
+    macos.buttons_on_left = true;
+    macos.colors.text = QColor(0x1a, 0x1a, 0x1a);
+    macos.colors.icon = QColor(0x33, 0x33, 0x33);
+    macos.colors.selected_icon = QColor(0xff, 0xff, 0xff);
+    macos.colors.title_icon = QColor(0x00, 0x00, 0x00, 0x99);
+    macos.colors.checked_icon = QColor(0x1d, 0x4f, 0x91);
+    macos.colors.play_icon = QColor(0x10, 0x23, 0x3f);
+    macos.colors.accent = QColor(0x1d, 0x4f, 0x91);
+    macos.colors.slider_groove = QColor(0xec, 0xec, 0xec);
+    macos.colors.slider_fill = QColor(0x5a, 0xa0, 0xe4);
+    macos.colors.slider_border = QColor(0x5c, 0x5c, 0x5c);
+    macos.colors.error = QColor(0xb3, 0x26, 0x1e);
+    macos.colors.warning = QColor(0x9a, 0x5b, 0x00);
+    return macos;
+}
+
 qsizetype current_index = 0;
 }    // namespace
 
 const QList<theme> &available_themes()
 {
-    static const QList<theme> themes = {create_dark_theme(), create_light_theme(), create_xp_theme()};
+    static const QList<theme> themes = {create_dark_theme(), create_light_theme(), create_xp_theme(), create_macos_theme()};
     return themes;
 }
 

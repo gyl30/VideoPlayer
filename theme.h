@@ -36,6 +36,9 @@ struct theme
     QString stylesheet;
     int title_bar_height = 0;
     int frame_width = 0;
+    int title_icon_size = 14;
+    // 窗口按钮按关闭、最小化、最大化的顺序放在左侧，标题栏只显示居中的标题。
+    bool buttons_on_left = false;
     theme_colors colors;
 };
 
