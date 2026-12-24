@@ -55,7 +55,7 @@ void volume_meter::paintEvent(QPaintEvent * /*event*/)
     painter.setBrush(colors.slider_fill);
     painter.drawRoundedRect(filled, k_groove_height / 2, k_groove_height / 2);
 
-    painter.setBrush(Qt::white);
+    painter.setBrush(colors.slider_handle);
     painter.drawEllipse(QPointF(filled.right(), groove.center().y()), k_handle_radius, k_handle_radius);
 }
 

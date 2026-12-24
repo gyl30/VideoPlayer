@@ -34,7 +34,10 @@ class appearance_tests : public QObject
     void theme_is_remembered();
     void selected_icon_is_readable();
     void xp_frame_hides_when_maximized();
-    void xp_message_dialog_has_title_bar();
+    void message_dialog_has_title_bar_data();
+    void message_dialog_has_title_bar();
+    void volume_handle_is_visible_data();
+    void volume_handle_is_visible();
 
    private:
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
@@ -238,7 +241,11 @@ void appearance_tests::theme_switches_immediately()
     // 图标已创建，也应换成新主题的颜色。
     QVERIFY(button("更多")->grab().toImage() != more);
 
-    choose_theme("默认深色");
+    choose_theme("普通模式");
+    QCOMPARE(background(), QColor("#ffffff"));
+    QVERIFY(button("更多")->grab().toImage() != more);
+
+    choose_theme("夜间模式");
     QCoreApplication::processEvents();
     QCOMPARE(window_->grab().toImage(), dark);
 }
@@ -278,9 +285,42 @@ void appearance_tests::xp_frame_hides_when_maximized()
     QTRY_VERIFY(bar->mapTo(window_.get(), QPoint()).x() > 0);
 }
 
-void appearance_tests::xp_message_dialog_has_title_bar()
+void appearance_tests::message_dialog_has_title_bar_data()
 {
-    choose_theme("Windows XP");
+    QTest::addColumn<QString>("theme_name");
+    QTest::newRow("普通模式") << "普通模式";
+    QTest::newRow("Windows XP") << "Windows XP";
+}
+
+void appearance_tests::volume_handle_is_visible_data()
+{
+    QTest::addColumn<QString>("theme_name");
+    for (const theme &item : available_themes())
+    {
+        QTest::newRow(qPrintable(item.name)) << item.name;
+    }
+}
+
+void appearance_tests::volume_handle_is_visible()
+{
+    QFETCH(QString, theme_name);
+    choose_theme(theme_name);
+    volume()->setValue(50);
+    const QImage image = window_->grab().toImage();
+    const QPoint center = volume()->mapTo(window_.get(), volume()->rect().center());
+    // 滑块上缘在滑槽之外，应与背景或自身描边有明显差别。
+    int contrast = 0;
+    for (int y = center.y() - 6; y <= center.y() - 3; ++y)
+    {
+        contrast = std::max(contrast, std::abs(qGray(image.pixel(center.x(), y)) - qGray(image.pixel(center.x(), center.y() - 9))));
+    }
+    QVERIFY2(contrast > 40, qPrintable(QString::number(contrast)));
+}
+
+void appearance_tests::message_dialog_has_title_bar()
+{
+    QFETCH(QString, theme_name);
+    choose_theme(theme_name);
     QString title;
     bool covered = true;
     QTimer::singleShot(100,

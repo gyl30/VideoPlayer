@@ -6,7 +6,7 @@ theme create_dark_theme()
 {
     theme dark;
     dark.id = "dark";
-    dark.name = "默认深色";
+    dark.name = "夜间模式";
     dark.title_bar_height = 44;
     dark.colors.text = QColor(0xf2, 0xf2, 0xf2);
     dark.colors.icon = QColor(0xf2, 0xf2, 0xf2);
@@ -19,6 +19,28 @@ theme create_dark_theme()
     dark.colors.error = QColor(0xf2, 0x60, 0x5c);
     dark.colors.warning = QColor(0xe5, 0xa8, 0x3b);
     return dark;
+}
+
+theme create_light_theme()
+{
+    theme light;
+    light.id = "light";
+    light.name = "普通模式";
+    light.stylesheet = ":/styles/theme_light.qss";
+    light.title_bar_height = 44;
+    light.frame_width = 1;
+    light.colors.text = QColor(0x1a, 0x1a, 0x1a);
+    light.colors.icon = QColor(0x3c, 0x40, 0x43);
+    light.colors.title_icon = QColor(0x3c, 0x40, 0x43);
+    light.colors.checked_icon = QColor(0x07, 0x84, 0x3f);
+    light.colors.play_icon = QColor(0xff, 0xff, 0xff);
+    light.colors.accent = QColor(0x07, 0x84, 0x3f);
+    light.colors.slider_groove = QColor(0xc4, 0xc8, 0xcc);
+    light.colors.slider_fill = QColor(0x07, 0x84, 0x3f);
+    light.colors.slider_handle = QColor(0x07, 0x84, 0x3f);
+    light.colors.error = QColor(0xb3, 0x26, 0x32);
+    light.colors.warning = QColor(0xa8, 0x5f, 0x00);
+    return light;
 }
 
 theme create_xp_theme()
@@ -49,7 +71,7 @@ qsizetype current_index = 0;
 
 const QList<theme> &available_themes()
 {
-    static const QList<theme> themes = {create_dark_theme(), create_xp_theme()};
+    static const QList<theme> themes = {create_dark_theme(), create_light_theme(), create_xp_theme()};
     return themes;
 }
 

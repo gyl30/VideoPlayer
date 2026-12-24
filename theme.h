@@ -20,6 +20,7 @@ struct theme_colors
     QColor slider_fill;
     // 无效时不画边框。
     QColor slider_border;
+    QColor slider_handle = QColor(0xff, 0xff, 0xff);
     QColor error;
     QColor warning;
     // 画面区在各主题下都是黑底，提示图标不随主题变化。

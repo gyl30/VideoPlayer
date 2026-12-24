@@ -50,3 +50,23 @@ QPushButton:focus {
     outline: none;
     border-color: #ffffff;
 }
+
+QWidget#dialogTitleBar {
+    background: #1f1f1f;
+    border-bottom: 1px solid #2a2a2a;
+}
+
+QMessageBox QLabel#dialogTitleLabel {
+    font-weight: 500;
+}
+
+QPushButton#dialogCloseButton {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    min-width: 44px;
+    max-width: 44px;
+    min-height: 44px;
+    max-height: 44px;
+    padding: 0;
+}
