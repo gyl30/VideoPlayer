@@ -30,6 +30,9 @@ class video_sync_thread : public QThread
     void frame_ready(std::shared_ptr<media_frame> frame);
 
    private:
+    double frame_position(const media_frame &frame);
+
+   private:
     std::atomic<int> finished_serial_{-1};
     video_scaler scaler_;
     av_clock *clock_ = nullptr;
@@ -37,6 +40,13 @@ class video_sync_thread : public QThread
     std::atomic<bool> paused_{false};
     safe_queue<std::shared_ptr<media_frame>> *frame_queue_ = nullptr;
     safe_queue<std::shared_ptr<media_packet>> *packet_queue_ = nullptr;
+
+    // 上一帧的原始时间、换算后的播放时间、声明的时长和与前一帧的间隔，均以秒为单位。
+    bool timeline_valid_ = false;
+    double last_timestamp_ = 0.0;
+    double last_position_ = 0.0;
+    double last_duration_ = 0.0;
+    double last_interval_ = 0.0;
 };
 
 #endif

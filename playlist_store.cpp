@@ -14,6 +14,12 @@ QString normalize_playlist_name(const QString &name)
     return playlist_store::default_playlist_name();
 }
 
+// 没有当前项时为 -1，越界的值收回到有效范围。
+int load_current_row(const QSettings &settings, const QString &key, const QStringList &paths)
+{
+    return std::clamp(settings.value(key, -1).toInt(), -1, static_cast<int>(paths.size()) - 1);
+}
+
 QList<int> normalize_rows(const QList<int> &rows, int max_size)
 {
     QList<int> normalized = rows;
@@ -53,14 +59,9 @@ void playlist_store::load(QSettings &settings)
         entry.id = id;
         entry.name = normalize_playlist_name(settings.value("name").toString());
         entry.paths = settings.value("paths").toStringList();
-        entry.current_row = settings.value("current_row", -1).toInt();
+        entry.current_row = load_current_row(settings, "current_row", entry.paths);
         entry.collapsed = settings.value("collapsed", false).toBool();
         settings.endGroup();
-
-        if (entry.current_row >= entry.paths.size())
-        {
-            entry.current_row = entry.paths.isEmpty() ? -1 : static_cast<int>(entry.paths.size() - 1);
-        }
         playlists_.append(std::move(entry));
     }
     settings.endGroup();
@@ -71,11 +72,7 @@ void playlist_store::load(QSettings &settings)
         migrated_entry.id = create_playlist_id();
         migrated_entry.name = default_playlist_name();
         migrated_entry.paths = settings.value("playlist/paths").toStringList();
-        migrated_entry.current_row = settings.value("playlist/currentRow", -1).toInt();
-        if (migrated_entry.current_row >= migrated_entry.paths.size())
-        {
-            migrated_entry.current_row = migrated_entry.paths.isEmpty() ? -1 : static_cast<int>(migrated_entry.paths.size() - 1);
-        }
+        migrated_entry.current_row = load_current_row(settings, "playlist/currentRow", migrated_entry.paths);
         playlists_.append(std::move(migrated_entry));
     }
 

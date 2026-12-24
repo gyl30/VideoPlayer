@@ -101,7 +101,9 @@ bool demuxer::is_attached_picture(int stream_index) const
     {
         return 0.0;
     }
-    return static_cast<double>(fmt_ctx_->duration) / AV_TIME_BASE;
+    const double seconds = static_cast<double>(fmt_ctx_->duration) / AV_TIME_BASE;
+    // 损坏的时长按未知处理。
+    return seconds >= 0.0 && seconds <= k_max_media_seconds ? seconds : 0.0;
 }
 
 QString demuxer::format_name() const

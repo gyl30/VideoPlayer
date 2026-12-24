@@ -1,5 +1,18 @@
+#include <algorithm>
 #include "log.h"
 #include "video_sync_thread.h"
+
+namespace
+{
+int64_t frame_duration(const AVFrame *frame)
+{
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
+    return frame->duration;
+#else
+    return frame->pkt_duration;
+#endif
+}
+}    // namespace
 
 video_sync_thread::video_sync_thread(safe_queue<std::shared_ptr<media_frame>> *frame_queue,
                                      safe_queue<std::shared_ptr<media_packet>> *packet_queue,
@@ -26,6 +39,33 @@ void video_sync_thread::paused(bool p)
 bool video_sync_thread::finished() const
 {
     return finished_serial_.load() == packet_queue_->serial();
+}
+
+// 时间戳断裂时接着上一帧继续，与声音的处理一致，否则画面会一直等待或全部过期。
+double video_sync_thread::frame_position(const media_frame &frame)
+{
+    if (frame.timestamp() == AV_NOPTS_VALUE)
+    {
+        return clock_->get();
+    }
+
+    const double timestamp = static_cast<double>(frame.timestamp()) * av_q2d(time_base_);
+    // 幻灯片式视频会声明很长的帧时长，这样的间隔不是断裂。
+    const double max_gap = std::max(k_max_gap_seconds, last_duration_ + k_max_overlap_seconds);
+    const auto continuous = [max_gap](double from, double to) { return to - from >= -k_max_overlap_seconds && to - from <= max_gap; };
+    double position = timestamp;
+    if (timeline_valid_ && !continuous(last_position_, timestamp))
+    {
+        const double interval = timestamp - last_timestamp_;
+        position = last_position_ + (interval >= 0.0 && interval <= max_gap ? interval : last_interval_);
+    }
+
+    last_interval_ = timeline_valid_ ? std::max(0.0, position - last_position_) : 0.0;
+    last_timestamp_ = timestamp;
+    last_position_ = position;
+    last_duration_ = static_cast<double>(frame_duration(frame.raw())) * av_q2d(time_base_);
+    timeline_valid_ = true;
+    return position;
 }
 
 void video_sync_thread::run()
@@ -63,6 +103,7 @@ void video_sync_thread::run()
         {
             LOG_INFO("video sync thread received flush");
             finished_serial_.store(-1);
+            timeline_valid_ = false;
             continue;
         }
 
@@ -74,8 +115,7 @@ void video_sync_thread::run()
         }
 
         auto *decoded_frame = frame->raw();
-        const int64_t timestamp = frame->timestamp();
-        const double pts = timestamp == AV_NOPTS_VALUE ? clock_->get() : static_cast<double>(timestamp) * av_q2d(time_base_);
+        const double pts = frame_position(*frame);
         bool discard_frame = false;
         bool preview_frame = false;
 

@@ -1,6 +1,7 @@
 #ifndef MEDIA_OBJECTS_H
 #define MEDIA_OBJECTS_H
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -13,6 +14,13 @@ extern "C"
 
 // 视频缺包时允许音频包积压到的数量，见 demuxer::push_audio。
 constexpr size_t k_max_audio_backlog = 2000;
+
+// 超出这两个范围的跳变是时间戳断裂而非真实空洞，此时音视频都接着连续播放，两者须用同一标准才能保持同步。
+constexpr double k_max_gap_seconds = 600.0;
+constexpr double k_max_overlap_seconds = 1.0;
+
+// 界面以 int 秒表示时间，更大的值只会来自损坏的文件。
+constexpr double k_max_media_seconds = std::numeric_limits<int>::max();
 
 class media_packet
 {

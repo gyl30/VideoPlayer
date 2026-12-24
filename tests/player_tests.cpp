@@ -84,6 +84,17 @@ SDL_AudioDeviceID __wrap_SDL_OpenAudioDevice(const char *device, int capture, co
 }
 #endif
 
+namespace
+{
+void run_ffmpeg(const QStringList &arguments)
+{
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", QStringList{"-v", "error", "-y"} + arguments);
+    QVERIFY(ffmpeg.waitForFinished());
+    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
+}
+}    // namespace
+
 class player_tests : public QObject
 {
     Q_OBJECT
@@ -100,6 +111,13 @@ class player_tests : public QObject
     void finish_playback_data();
     void finish_playback();
     void seek_after_eof();
+    void very_low_sample_rate();
+    void broken_timestamps_data();
+    void broken_timestamps();
+    void declared_long_frame();
+    void absurd_duration();
+    void no_playable_stream();
+    void negative_current_row();
     void window_interaction();
 #ifdef TEST_FFMPEG_FAILURES
     void init_failure_data();
@@ -318,6 +336,154 @@ void player_tests::seek_after_eof()
     auto *surface = window.findChild<video_widget *>("videoSurface");
     QTRY_VERIFY_WITH_TIMEOUT(surface->has_frame(), 1000);
     QTRY_VERIFY_WITH_TIMEOUT(!slider->isEnabled(), 3000);
+}
+
+void player_tests::very_low_sample_rate()
+{
+    const QString path = directory_.filePath("low-rate.wav");
+    run_ffmpeg({"-f", "lavfi", "-i", "sine=duration=1:sample_rate=1", "-c:a", "pcm_s16le", path});
+    playback_session session;
+    QVERIFY(session.open(path.toStdString(), {}));
+    QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 4000);
+    // 样本太少时跳转后可能没有任何声音输出，时钟仍要走到结尾。
+    session.seek(0.0);
+    QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 4000);
+}
+
+void player_tests::broken_timestamps_data()
+{
+    QTest::addColumn<int>("first_offset");
+    QTest::addColumn<int>("second_offset");
+    QTest::addColumn<bool>("with_audio");
+    for (const bool with_audio : {true, false})
+    {
+        const QByteArray suffix = with_audio ? " 音视频" : " 仅视频";
+        QTest::newRow("向前跳" + suffix) << 0 << 5000 << with_audio;
+        QTest::newRow("向后跳" + suffix) << 5000 << 0 << with_audio;
+        QTest::newRow("从头重复" + suffix) << 0 << 0 << with_audio;
+    }
+}
+
+void player_tests::broken_timestamps()
+{
+    QFETCH(int, first_offset);
+    QFETCH(int, second_offset);
+    QFETCH(bool, with_audio);
+
+    // 首尾相接的两段录像，每段 1.4 秒 35 帧；回跳不足 1 秒时按重叠处理，不属于断裂。
+    constexpr int segment_frames = 35;
+    const QString path = directory_.filePath("joined.ts");
+    QFile joined(path);
+    QVERIFY(joined.open(QIODevice::WriteOnly));
+    for (const int offset : {first_offset, second_offset})
+    {
+        const QString segment_path = directory_.filePath("segment.ts");
+        QStringList arguments = {"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=1.4"};
+        if (with_audio)
+        {
+            arguments += {"-f", "lavfi", "-i", "sine=duration=1.4", "-c:a", "mp2"};
+        }
+        run_ffmpeg(arguments + QStringList{"-c:v", "mpeg2video", "-output_ts_offset", QString::number(offset), segment_path});
+        QFile segment(segment_path);
+        QVERIFY(segment.open(QIODevice::ReadOnly));
+        joined.write(segment.readAll());
+    }
+    joined.close();
+
+    playback_session session;
+    QList<qint64> frame_times;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    connect(&session, &playback_session::frame_ready, this, [&]() { frame_times.append(elapsed.elapsed()); });
+    QVERIFY(session.open(path.toStdString(), {}));
+    QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 5000);
+    // 接缝处允许丢一两帧，其余都应显示，且第二段仍按正常速度播放。
+    QVERIFY2(frame_times.size() >= 2 * segment_frames - 4, qPrintable(QString::number(frame_times.size())));
+    const qint64 second_segment_ms = frame_times.back() - frame_times[segment_frames];
+    QVERIFY2(second_segment_ms > 1100 && second_segment_ms < 1900, qPrintable(QString::number(second_segment_ms)));
+}
+
+void player_tests::declared_long_frame()
+{
+    // 幻灯片式视频的一帧可以合法地停留很久，不能当作时间戳断裂。
+    safe_queue<std::shared_ptr<media_frame>> frames;
+    safe_queue<std::shared_ptr<media_packet>> packets;
+    av_clock clock;
+    clock.set(0.0, packets.serial());
+    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock);
+    std::atomic<int> shown{0};
+    connect(&sync, &video_sync_thread::frame_ready, &sync, [&]() { ++shown; }, Qt::DirectConnection);
+    for (const int64_t pts : {0, 1000})
+    {
+        auto frame = std::make_shared<media_frame>();
+        AVFrame *raw = frame->raw();
+        raw->format = AV_PIX_FMT_YUV420P;
+        raw->width = 16;
+        raw->height = 16;
+        QVERIFY(av_frame_get_buffer(raw, 0) >= 0);
+        raw->pts = pts;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
+        raw->duration = 1000;
+#else
+        raw->pkt_duration = 1000;
+#endif
+        QVERIFY(frames.push(frame));
+    }
+    sync.start();
+    QTest::qSleep(300);
+    const int shown_count = shown.load();
+    frames.abort();
+    sync.stop();
+    QVERIFY(sync.wait(1000));
+    QCOMPARE(shown_count, 1);
+}
+
+void player_tests::absurd_duration()
+{
+    const QString path = directory_.filePath("absurd.avi");
+    run_ffmpeg({"-i", video_path_, "-c", "copy", path});
+    QFile media(path);
+    QVERIFY(media.open(QIODevice::ReadWrite));
+    // 视频流头中的 dwScale，改成每帧约 21 亿秒。
+    const qsizetype header = media.readAll().indexOf("strh");
+    QVERIFY(header > 0);
+    QVERIFY(media.seek(header + 28));
+    QCOMPARE(media.write(QByteArray::fromHex("ffffff7f01000000")), qint64(8));
+    media.close();
+
+    demuxer source;
+    QVERIFY(source.open(path.toStdString(), nullptr, nullptr));
+    QCOMPARE(source.duration(), 0.0);
+}
+
+void player_tests::no_playable_stream()
+{
+    const QString subtitle_path = directory_.filePath("text.srt");
+    QFile subtitle(subtitle_path);
+    QVERIFY(subtitle.open(QIODevice::WriteOnly));
+    subtitle.write("1\n00:00:00,000 --> 00:00:01,000\ntext\n");
+    subtitle.close();
+    const QString path = directory_.filePath("subtitle-only.mkv");
+    run_ffmpeg({"-i", subtitle_path, path});
+    playback_session session;
+    QVERIFY(!session.open(path.toStdString(), {}));
+}
+
+void player_tests::negative_current_row()
+{
+    QSettings settings(directory_.filePath("negative.ini"), QSettings::IniFormat);
+    settings.setValue("playlists/order", QStringList{"test"});
+    settings.setValue("playlists/test/paths", QStringList{"a", "b"});
+    settings.setValue("playlists/test/current_row", -5);
+    playlist_store store;
+    store.load(settings);
+    QCOMPARE(store.current_row("test"), -1);
+
+    settings.clear();
+    settings.setValue("playlist/paths", QStringList{"a", "b"});
+    settings.setValue("playlist/currentRow", -5);
+    store.load(settings);
+    QCOMPARE(store.current_row(store.active_playlist_id()), -1);
 }
 
 void player_tests::window_interaction()

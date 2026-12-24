@@ -37,6 +37,11 @@ bool playback_session::open(const std::string &path, const playback_options &opt
         LOG_ERROR("failed to open demuxer");
         return false;
     }
+    if (!has_video() && demuxer_.audio_index() < 0)
+    {
+        LOG_ERROR("no playable stream in {}", path);
+        return false;
+    }
     if ((has_video() && !open_video(options.hardware_decode)) || (demuxer_.audio_index() >= 0 && !open_audio(options)))
     {
         return false;

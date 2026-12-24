@@ -20,9 +20,6 @@ double frame_pts_seconds(const AVFrame *frame, AVRational time_base) { return st
 constexpr double k_rate_epsilon = 0.0001;
 // 小于此值的时间戳误差视为容器精度或编码抖动，平滑修正而不插入静音。
 constexpr double k_gap_seconds = 0.1;
-// 超出这两个范围的跳变是时间戳断裂而非真实空洞，声音继续连续播放。
-constexpr double k_max_gap_seconds = 600.0;
-constexpr double k_max_overlap_seconds = 1.0;
 constexpr double k_timestamp_correction_ratio = 0.1;
 constexpr double k_silence_tolerance_seconds = 0.02;
 constexpr std::chrono::milliseconds k_starvation_poll_interval(5);
@@ -424,6 +421,13 @@ void sdl_audio_backend::finish_stream(int serial)
     drain_filter_graph(serial);
     finished_pts_.store(input_end_);
     finished_serial_.store(serial);
+
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    if (pcm_queue_.empty() && clock_->serial() < 0 && serial == packet_queue_->serial())
+    {
+        // 跳转后没有任何声音输出，时钟无人驱动，须自行走到结尾。
+        clock_->set(clock_->get(), serial);
+    }
 }
 
 void sdl_audio_backend::process_frame(AVFrame *frame, int serial)
@@ -608,9 +612,11 @@ void sdl_audio_backend::configure_filter_graph(const AVFrame *frame)
 bool sdl_audio_backend::create_filter_graph(const std::string &source_args, const std::string &filters)
 {
     const double playback_rate = playback_rate_.load();
+    // atempo 遇到过低的采样率会触发断言终止进程，因此先统一采样率。
     // atempo 前切成小块，使超长音频帧处理途中也能及时响应倍速变化。
-    const std::string description = filters + "asetnsamples=n=512:p=0,atempo=" + std::to_string(playback_rate) +
-                                    ",aformat=sample_fmts=s16:sample_rates=" + std::to_string(k_output_sample_rate) + ":channel_layouts=stereo";
+    const std::string sample_rate = std::to_string(k_output_sample_rate);
+    const std::string description = filters + "aresample=" + sample_rate + ",asetnsamples=n=512:p=0,atempo=" + std::to_string(playback_rate) +
+                                    ",aformat=sample_fmts=s16:sample_rates=" + sample_rate + ":channel_layouts=stereo";
 
     AVFilterInOut *outputs = avfilter_inout_alloc();
     AVFilterInOut *inputs = avfilter_inout_alloc();

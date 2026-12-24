@@ -2,6 +2,7 @@
 #define PLAYBACK_SESSION_H
 
 #include <QObject>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <thread>
@@ -35,7 +36,7 @@ class playback_session : public QObject
     [[nodiscard]] const demuxer &media() const { return demuxer_; }
     [[nodiscard]] bool has_video() const { return demuxer_.video_index() >= 0; }
     [[nodiscard]] bool using_hardware_decode() const { return video_decoder_.using_hardware_decode(); }
-    [[nodiscard]] double position() const { return clock_.get(); }
+    [[nodiscard]] double position() const { return std::min(clock_.get(), k_max_media_seconds); }
     [[nodiscard]] bool finished() const;
 
     void set_paused(bool paused);
