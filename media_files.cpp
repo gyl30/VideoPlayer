@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
@@ -8,21 +9,55 @@
 
 namespace
 {
-const QSet<QString> &audio_extensions()
+// 首个传输流包可能不在文件开头，蓝光和摄像机的每包前还有 4 字节时间。
+constexpr int k_transport_probe_size = 4096;
+
+const QStringList &audio_extensions()
 {
-    static const QSet<QString> extensions = {"mp3", "flac", "wav", "aac", "ogg", "m4a", "opus"};
+    static const QStringList extensions = {"mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape"};
     return extensions;
 }
 
-const QSet<QString> &supported_media_extensions()
+const QStringList &video_extensions()
 {
-    static const QSet<QString> extensions = QSet<QString>{"mp4", "mkv", "avi", "mov", "flv", "webm"} | audio_extensions();
+    static const QStringList extensions = {
+        "mp4", "mkv", "avi", "mov", "flv", "webm", "m4v", "wmv", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "3gp", "ogv", "rm", "rmvb"};
     return extensions;
+}
+
+bool has_media_extension(const QFileInfo &file_info)
+{
+    const QString suffix = file_info.suffix().toLower();
+    return video_extensions().contains(suffix) || audio_extensions().contains(suffix);
+}
+
+// .ts 也是 TypeScript 源码和 Qt 翻译文件的扩展名，按传输流固定间隔的同步字节区分。
+bool is_transport_stream(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return false;
+    }
+    const QByteArray head = file.read(k_transport_probe_size);
+    for (const int packet_size : {188, 192})
+    {
+        for (int offset = 0; offset < packet_size && offset + (3 * packet_size) < head.size(); ++offset)
+        {
+            if (head[offset] == 'G' && head[offset + packet_size] == 'G' && head[offset + (2 * packet_size)] == 'G' &&
+                head[offset + (3 * packet_size)] == 'G')
+            {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool is_supported_media_file(const QFileInfo &file_info)
 {
-    return file_info.isFile() && supported_media_extensions().contains(file_info.suffix().toLower());
+    return file_info.isFile() && has_media_extension(file_info) &&
+           (file_info.suffix().compare("ts", Qt::CaseInsensitive) != 0 || is_transport_stream(file_info.filePath()));
 }
 }    // namespace
 
@@ -32,11 +67,9 @@ bool is_audio_file(const QString &path) { return audio_extensions().contains(QFi
 
 QString media_file_dialog_filter()
 {
-    return QStringLiteral(
-        "媒体文件 (*.mp4 *.mkv *.avi *.mov *.flv *.webm *.mp3 *.flac *.wav *.aac *.ogg *.m4a *.opus);;"
-        "视频文件 (*.mp4 *.mkv *.avi *.mov *.flv *.webm);;"
-        "音频文件 (*.mp3 *.flac *.wav *.aac *.ogg *.m4a *.opus);;"
-        "所有文件 (*)");
+    const QString video = "*." + video_extensions().join(" *.");
+    const QString audio = "*." + audio_extensions().join(" *.");
+    return QString("媒体文件 (%1 %2);;视频文件 (%1);;音频文件 (%2);;所有文件 (*)").arg(video, audio);
 }
 
 bool may_contain_media(const QList<QUrl> &urls)
@@ -50,7 +83,7 @@ bool may_contain_media(const QList<QUrl> &urls)
                                return false;
                            }
                            const QFileInfo file_info(url.toLocalFile());
-                           return supported_media_extensions().contains(file_info.suffix().toLower()) || file_info.isDir();
+                           return has_media_extension(file_info) || file_info.isDir();
                        });
 }
 

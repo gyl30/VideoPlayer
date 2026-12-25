@@ -47,7 +47,7 @@ class mpris_root_adaptor : public QDBusAbstractAdaptor
     [[nodiscard]] QString identity() const { return "视频播放器"; }
     [[nodiscard]] QString desktop_entry() const { return "VideoPlayer"; }
     [[nodiscard]] QStringList uri_schemes() const { return {"file"}; }
-    [[nodiscard]] QStringList mime_types() const { return {"video/mp4", "video/x-matroska", "video/webm", "audio/mpeg", "audio/flac"}; }
+    [[nodiscard]] QStringList mime_types() const { return {"video/mp4", "video/x-matroska", "video/webm", "video/mp2t", "video/mpeg", "audio/mpeg", "audio/flac"}; }
 
    public slots:
     void Raise();

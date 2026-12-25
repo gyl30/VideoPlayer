@@ -7,4 +7,4 @@ Exec=VideoPlayer %U
 Icon=VideoPlayer
 Terminal=false
 Categories=AudioVideo;Player;Video;
-MimeType=video/mp4;video/x-matroska;video/x-msvideo;video/quicktime;video/webm;audio/mpeg;audio/flac;audio/x-wav;audio/aac;audio/ogg;audio/mp4;
+MimeType=video/mp4;video/x-matroska;video/x-msvideo;video/quicktime;video/webm;video/x-flv;video/x-m4v;video/x-ms-wmv;video/mp2t;video/mpeg;video/3gpp;video/ogg;video/vnd.rn-realvideo;application/vnd.rn-realmedia;audio/mpeg;audio/flac;audio/x-wav;audio/aac;audio/ogg;audio/mp4;audio/x-ms-wma;audio/x-ape;

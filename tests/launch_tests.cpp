@@ -14,6 +14,8 @@
 #include "launch_request.h"
 #include "log.h"
 #include "main_window.h"
+#include "media_files.h"
+#include "playback_session.h"
 #include "playlist_store.h"
 #include "single_instance.h"
 
@@ -40,6 +42,7 @@ class launch_tests : public QObject
     void recovers_unverifiable_lock();
     void restricts_socket_access();
     void waits_for_modal_dialog();
+    void finds_recorded_video();
 
    private:
     std::unique_ptr<QProcess> start_player(const QStringList &arguments, const QString &working_directory = {}) const;
@@ -349,6 +352,46 @@ void launch_tests::waits_for_modal_dialog()
     playlist_store store;
     store.load(settings);
     QCOMPARE(store.active_playlist()->paths, QStringList({second_path_}));
+}
+
+void launch_tests::finds_recorded_video()
+{
+    const QTemporaryDir directory;
+    const QStringList names{"a.ts", "b.m2ts", "c.MTS", "d.mpg", "e.mpeg", "f.vob", "g.wmv", "h.m4v"};
+    QStringList expected;
+    for (const QString &name : names)
+    {
+        const QString path = directory.filePath(name);
+        const QString codec = name.endsWith("wmv") ? "wmv2" : (name.endsWith("m4v") ? "mpeg4" : "mpeg2video");
+        const QStringList container = name.endsWith("m4v") ? QStringList{"-f", "mp4"} : QStringList();
+        QProcess ffmpeg;
+        const QStringList source{"-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1", "-c:v", codec};
+        ffmpeg.start("ffmpeg", source + container + QStringList{path});
+        QVERIFY(ffmpeg.waitForFinished());
+        QCOMPARE(ffmpeg.exitCode(), 0);
+        playback_session session;
+        QVERIFY2(session.open(path.toStdString(), {}), qPrintable(name));
+        QVERIFY(session.has_video());
+        expected.append(path);
+    }
+
+    // 开头残缺的录像仍能认出，同扩展名的源码不算。
+    QFile whole(expected.first());
+    QVERIFY(whole.open(QIODevice::ReadOnly));
+    QFile partial(directory.filePath("partial.ts"));
+    QVERIFY(partial.open(QIODevice::WriteOnly));
+    partial.write(whole.readAll().mid(100));
+    partial.close();
+    expected.append(partial.fileName());
+    QFile source(directory.filePath("source.ts"));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    source.write(QByteArray("export const GREETING = 'G';\n").repeated(200));
+    source.close();
+
+    QCOMPARE(collect_media_files_from_directory(directory.path()), expected);
+    QCOMPARE(local_media_files_from_urls({QUrl::fromLocalFile(directory.path())}), expected);
+    QVERIFY(may_contain_media({QUrl::fromLocalFile(expected.first())}));
+    QVERIFY(media_file_dialog_filter().contains("*.m2ts"));
 }
 
 QTEST_MAIN(launch_tests)
