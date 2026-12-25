@@ -26,6 +26,7 @@ struct playback_options
     int volume = 0;
     // 影片有多条音轨时希望使用的一条，找不到时自动选择。
     track_label audio = {};
+    bool deinterlace = true;
 };
 
 struct audio_track
@@ -63,6 +64,7 @@ class playback_session : public QObject
     void set_paused(bool paused);
     void set_rate(double rate);
     void set_volume(int percent);
+    void set_deinterlace(bool enabled);
     void seek(double target);
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
     void select_audio(int stream_index) { demuxer_.select_audio(stream_index); }
@@ -76,7 +78,7 @@ class playback_session : public QObject
     bool open_audio(const playback_options &options);
     [[nodiscard]] QList<audio_track> playable_audio_tracks() const;
     void open_subtitles(const std::string &path);
-    void start_threads();
+    void start_threads(const playback_options &options);
 
    private:
     safe_queue<std::shared_ptr<media_packet>> video_packets_{100};

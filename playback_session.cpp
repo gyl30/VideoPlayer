@@ -63,7 +63,7 @@ bool playback_session::open(const std::string &path, const playback_options &opt
     {
         open_subtitles(path);
     }
-    start_threads();
+    start_threads(options);
     return true;
 }
 
@@ -147,7 +147,7 @@ int playback_session::load_subtitle(const QString &path)
     return static_cast<int>(position);
 }
 
-void playback_session::start_threads()
+void playback_session::start_threads(const playback_options &options)
 {
     std::vector<subtitle_track *> embedded;
     for (const auto &track : subtitles_)
@@ -185,6 +185,7 @@ void playback_session::start_threads()
     {
         sync_thread_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, demuxer_.time_base(demuxer_.video_index()), &clock_);
         connect(sync_thread_.get(), &video_sync_thread::frame_ready, this, &playback_session::frame_ready);
+        sync_thread_->set_deinterlace(options.deinterlace);
         sync_thread_->start();
         video_decoder_thread_ = std::thread([this]() { video_decoder_.run(); });
     }
@@ -257,6 +258,14 @@ void playback_session::set_volume(int percent)
     if (audio_backend_ != nullptr)
     {
         audio_backend_->set_volume(percent);
+    }
+}
+
+void playback_session::set_deinterlace(bool enabled)
+{
+    if (sync_thread_ != nullptr)
+    {
+        sync_thread_->set_deinterlace(enabled);
     }
 }
 

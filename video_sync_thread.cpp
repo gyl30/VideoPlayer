@@ -192,6 +192,10 @@ void video_sync_thread::run()
             LOG_ERROR("video sync frame conversion failed");
             continue;
         }
+        if (deinterlace_.load())
+        {
+            display_frame = deinterlacer_.process(std::move(display_frame));
+        }
         emit frame_ready(std::move(display_frame));
     }
     LOG_INFO("video sync thread run loop finished");

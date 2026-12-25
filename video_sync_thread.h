@@ -3,6 +3,7 @@
 
 #include <QThread>
 #include "av_clock.h"
+#include "deinterlacer.h"
 #include "safe_queue.h"
 #include "video_scaler.h"
 #include "media_objects.h"
@@ -21,6 +22,8 @@ class video_sync_thread : public QThread
    public:
     void stop();
     void paused(bool p);
+    // 去除隔行画面的梳齿纹，从下一帧起生效。
+    void set_deinterlace(bool enabled) { deinterlace_.store(enabled); }
     [[nodiscard]] bool finished() const;
 
    protected:
@@ -35,6 +38,8 @@ class video_sync_thread : public QThread
    private:
     std::atomic<int> finished_serial_{-1};
     video_scaler scaler_;
+    deinterlacer deinterlacer_;
+    std::atomic<bool> deinterlace_{true};
     av_clock *clock_ = nullptr;
     AVRational time_base_{0, 1};
     std::atomic<bool> paused_{false};

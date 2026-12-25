@@ -69,6 +69,7 @@ constexpr int k_max_subtitle_delay_ms = 600000;
 constexpr const char *k_audio_track_key = "playback/audio_track";
 constexpr const char *k_subtitle_track_key = "playback/subtitle_track";
 constexpr const char *k_play_order_key = "playback/order";
+constexpr const char *k_deinterlace_key = "playback/deinterlace";
 constexpr int k_open_failure_limit = 20;
 constexpr double k_seek_step_seconds = 15.0;
 constexpr int k_volume_step = 5;
@@ -588,6 +589,7 @@ void main_window::create_menus()
     subtitle_menu_ = more_menu_->addMenu("字幕");
     subtitle_group_ = new QActionGroup(this);
     update_subtitle_menu();
+    create_picture_menu();
     auto *theme_menu = more_menu_->addMenu("界面风格");
     auto *theme_group = new QActionGroup(theme_menu);
     for (const theme &item : available_themes())
@@ -602,6 +604,41 @@ void main_window::create_menus()
     connect(media_info_action_, &QAction::toggled, this, &main_window::update_media_info_overlay);
     connect(audio_only_action, &QAction::toggled, this, &main_window::on_audio_only_toggled);
     connect(hardware_decode_action_, &QAction::toggled, this, &main_window::on_hardware_decode_toggled);
+}
+
+void main_window::create_picture_menu()
+{
+    picture_menu_ = more_menu_->addMenu("画面");
+    auto *fit_group = new QActionGroup(picture_menu_);
+    const std::pair<const char *, picture_fit> fits[] = {{"原始比例", picture_fit::original},
+                                                         {"4:3", picture_fit::ratio_4_3},
+                                                         {"16:9", picture_fit::ratio_16_9},
+                                                         {"2.35:1", picture_fit::ratio_cinema},
+                                                         {"裁剪填满", picture_fit::crop},
+                                                         {"拉伸填满", picture_fit::stretch}};
+    for (const auto &[name, fit] : fits)
+    {
+        connect(add_choice(picture_menu_, fit_group, name, fit == picture_fit::original),
+                &QAction::triggered,
+                this,
+                [this, fit = fit]() { video_widget_->set_picture_fit(fit); });
+    }
+    picture_menu_->addSeparator();
+    deinterlace_action_ = picture_menu_->addAction("去隔行");
+    deinterlace_action_->setCheckable(true);
+    deinterlace_action_->setToolTip("消除电视录像和旧 DVD 在运动处的横纹");
+    picture_menu_->setToolTipsVisible(true);
+    connect(deinterlace_action_,
+            &QAction::toggled,
+            this,
+            [this](bool checked)
+            {
+                open_settings().setValue(k_deinterlace_key, checked);
+                if (session_ != nullptr)
+                {
+                    session_->set_deinterlace(checked);
+                }
+            });
 }
 
 void main_window::change_theme(const QString &id)
@@ -1925,6 +1962,10 @@ void main_window::restore_persistent_state()
         const QSignalBlocker blocker(hardware_decode_action_);
         hardware_decode_action_->setChecked(settings.value("playback/hardware_decode_enabled", false).toBool());
     }
+    {
+        const QSignalBlocker blocker(deinterlace_action_);
+        deinterlace_action_->setChecked(settings.value(k_deinterlace_key, true).toBool());
+    }
     const int order = settings.value(k_play_order_key, 0).toInt();
     if (order >= 0 && order < static_cast<int>(std::size(k_play_orders)))
     {
@@ -2666,7 +2707,11 @@ bool main_window::start_play(const QString &path)
 {
     auto session = std::make_unique<playback_session>();
     if (!session->open(path.toStdString(),
-                       {hardware_decode_action_->isChecked(), playback_rate_, volume_meter_->value(), load_track_choice(k_audio_track_key)}))
+                       {hardware_decode_action_->isChecked(),
+                        playback_rate_,
+                        volume_meter_->value(),
+                        load_track_choice(k_audio_track_key),
+                        deinterlace_action_->isChecked()}))
     {
         LOG_ERROR("failed to start play for {}", path.toStdString());
         duration_ = 0.0;

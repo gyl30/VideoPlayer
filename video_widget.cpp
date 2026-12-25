@@ -3,6 +3,7 @@
 #include <cmath>
 #include <QImage>
 #include <QTransform>
+#include "hdr_tone_map.h"
 #include "log.h"
 #include "video_widget.h"
 
@@ -13,6 +14,10 @@ extern "C"
 #include <libavutil/rational.h>
 }
 
+#ifndef GL_R16
+#define GL_R16 0x822A
+#endif
+
 namespace
 {
 struct display_rect
@@ -20,6 +25,24 @@ struct display_rect
     int width = 1;
     int height = 1;
 };
+
+AVRational forced_ratio(picture_fit fit)
+{
+    switch (fit)
+    {
+        case picture_fit::ratio_4_3:
+            return {4, 3};
+        case picture_fit::ratio_16_9:
+            return {16, 9};
+        case picture_fit::ratio_cinema:
+            return {47, 20};
+        case picture_fit::original:
+        case picture_fit::crop:
+        case picture_fit::stretch:
+            break;
+    }
+    return {0, 1};
+}
 
 display_rect calculate_display_rect(int scr_width, int scr_height, int pic_width, int pic_height, AVRational pic_sar)
 {
@@ -55,9 +78,13 @@ constexpr int k_ambient_size = 32;
 constexpr GLfloat k_ambient_brightness = 0.6F;
 using ambient_plane = std::array<uint8_t, static_cast<size_t>(k_ambient_size) * k_ambient_size>;
 
-// 每格只取少量采样点，耗时与分辨率无关。
+bool is_high_depth(const AVFrame *frame) { return frame->format == AV_PIX_FMT_YUV420P10; }
+
+// 每格只取少量采样点，耗时与分辨率无关。10 位画面也折算为 8 位。
+template <typename sample_type>
 ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width, int height)
 {
+    constexpr int k_unit = sizeof(sample_type) == 1 ? 1 : 4;
     constexpr int k_samples = 4;
     constexpr int k_blur_radius = 3;
     constexpr int k_blur_passes = 2;
@@ -68,10 +95,10 @@ ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width,
     std::array<float, std::tuple_size_v<ambient_plane>> cells{};
     for (int y = 0; y < k_points; ++y)
     {
-        const uint8_t *row = data + (static_cast<ptrdiff_t>(position(y, height)) * linesize);
+        const auto *row = reinterpret_cast<const sample_type *>(data + (static_cast<ptrdiff_t>(position(y, height)) * linesize));
         for (int x = 0; x < k_points; ++x)
         {
-            cells[index(x / k_samples, y / k_samples)] += static_cast<float>(row[position(x, width)]) / (k_samples * k_samples);
+            cells[index(x / k_samples, y / k_samples)] += static_cast<float>(row[position(x, width)]) / (k_samples * k_samples * k_unit);
         }
     }
 
@@ -96,7 +123,7 @@ ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width,
     }
 
     ambient_plane plane{};
-    std::transform(cells.begin(), cells.end(), plane.begin(), [](float value) { return static_cast<uint8_t>(std::lround(value)); });
+    std::transform(cells.begin(), cells.end(), plane.begin(), [](float value) { return static_cast<uint8_t>(std::min(std::lround(value), 255L)); });
     return plane;
 }
 }  // namespace
@@ -166,8 +193,20 @@ void video_widget::set_stream_display(int rotation, AVRational sample_aspect_rat
     update();
 }
 
+void video_widget::set_picture_fit(picture_fit fit)
+{
+    fit_ = fit;
+    update();
+}
+
 AVRational video_widget::display_aspect(const AVFrame *frame) const
 {
+    if (const AVRational ratio = forced_ratio(fit_); ratio.num > 0)
+    {
+        // 指定的是旋转后所见的宽高比，换算为旋转前的像素比例。
+        const AVRational pixels = av_make_q(frame->height, frame->width);
+        return av_mul_q(rotation_ % 180 != 0 ? av_inv_q(ratio) : ratio, pixels);
+    }
     for (const AVRational aspect : {stream_aspect_, frame->sample_aspect_ratio})
     {
         if (aspect.num > 0 && aspect.den > 0)
@@ -186,12 +225,15 @@ QImage video_widget::capture_frame() const
     }
 
     const AVFrame *raw = current_frame_->raw();
-    if (raw->format != AV_PIX_FMT_YUV420P || raw->width <= 0 || raw->height <= 0)
+    if ((raw->format != AV_PIX_FMT_YUV420P && !is_high_depth(raw)) || raw->width <= 0 || raw->height <= 0)
     {
         return {};
     }
 
-    QImage image(raw->width, raw->height, QImage::Format_RGBA8888);
+    // HDR 画面换算亮度前保留 16 位精度。
+    const hdr_parameters hdr = read_hdr_parameters(raw);
+    const bool precise = hdr.transfer != hdr_parameters::curve::none;
+    QImage image(raw->width, raw->height, precise ? QImage::Format_RGBA64 : QImage::Format_RGBA8888);
     if (image.isNull())
     {
         return {};
@@ -203,7 +245,7 @@ QImage video_widget::capture_frame() const
                                          static_cast<AVPixelFormat>(raw->format),
                                          raw->width,
                                          raw->height,
-                                         AV_PIX_FMT_RGBA,
+                                         precise ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_RGBA,
                                          SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT,
                                          nullptr,
                                          nullptr,
@@ -225,6 +267,11 @@ QImage video_widget::capture_frame() const
     int dst_linesize[4] = {static_cast<int>(image.bytesPerLine()), 0, 0, 0};
     sws_scale(sws_ctx, raw->data, raw->linesize, 0, raw->height, dst_data, dst_linesize);
     sws_freeContext(sws_ctx);
+    if (precise)
+    {
+        tone_map_image(image, hdr);
+        image = image.convertToFormat(QImage::Format_RGBA8888);
+    }
 
     const AVRational aspect = display_aspect(raw);
     const int target_width = std::max(1, static_cast<int>(std::lround(static_cast<double>(raw->width) * av_q2d(aspect))));
@@ -274,11 +321,12 @@ void video_widget::initializeGL()
                                       "}\n");
 
     program_->addShaderFromSourceCode(QOpenGLShader::Fragment,
-                                      "#version 120\n"
+                                      QString("#version 120\n") + k_tone_map_shader +
                                       "varying vec2 vTexCoord;\n"
                                       "uniform sampler2D texY;\n"
                                       "uniform sampler2D texU;\n"
                                       "uniform sampler2D texV;\n"
+                                      "uniform float sampleScale;\n"
                                       "uniform mat4 colorMatrix;\n"
                                       "uniform float brightness;\n"
                                       "void main() {\n"
@@ -286,8 +334,8 @@ void video_widget::initializeGL()
                                       "    yuv.x = texture2D(texY, vTexCoord).r;\n"
                                       "    yuv.y = texture2D(texU, vTexCoord).r;\n"
                                       "    yuv.z = texture2D(texV, vTexCoord).r;\n"
-                                      "    vec4 color = clamp(colorMatrix * vec4(yuv, 1.0), 0.0, 1.0);\n"
-                                      "    gl_FragColor = vec4(color.rgb * brightness, 1.0);\n"
+                                      "    vec4 color = clamp(colorMatrix * vec4(yuv * sampleScale, 1.0), 0.0, 1.0);\n"
+                                      "    gl_FragColor = vec4(tone_map(color.rgb) * brightness, 1.0);\n"
                                       "}\n");
 
     if (!program_->link())
@@ -329,8 +377,12 @@ void video_widget::paintGL()
     const int chroma_width = (raw->width + 1) / 2;
     const int chroma_height = (raw->height + 1) / 2;
 
-    if (raw->width != tex_width_ || raw->height != tex_height_)
+    const bool high_depth = is_high_depth(raw);
+    const GLenum sample_type = high_depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+    const int sample_size = high_depth ? 2 : 1;
+    if (raw->width != tex_width_ || raw->height != tex_height_ || high_depth != tex_high_depth_)
     {
+        tex_high_depth_ = high_depth;
         tex_width_ = raw->width;
         tex_height_ = raw->height;
         LOG_INFO("video widget texture resize to {}x{}", tex_width_, tex_height_);
@@ -340,7 +392,7 @@ void video_widget::paintGL()
             glBindTexture(GL_TEXTURE_2D, textures_[i]);
             const int w = (i == 0) ? tex_width_ : chroma_width;
             const int h = (i == 0) ? tex_height_ : chroma_height;
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, high_depth ? GL_R16 : GL_RED, w, h, 0, GL_RED, sample_type, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -353,22 +405,27 @@ void video_widget::paintGL()
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textures_[0]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[0]);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_width_, tex_height_, GL_RED, GL_UNSIGNED_BYTE, raw->data[0]);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[0] / sample_size);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_width_, tex_height_, GL_RED, sample_type, raw->data[0]);
 
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, textures_[1]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[1]);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, GL_UNSIGNED_BYTE, raw->data[1]);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[1] / sample_size);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, sample_type, raw->data[1]);
 
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, textures_[2]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[2]);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, GL_UNSIGNED_BYTE, raw->data[2]);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[2] / sample_size);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, sample_type, raw->data[2]);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     program_->setUniformValue("texY", 0);
     program_->setUniformValue("texU", 1);
     program_->setUniformValue("texV", 2);
+
+    const hdr_parameters hdr = read_hdr_parameters(raw);
+    program_->setUniformValue("hdrTransfer", static_cast<GLint>(hdr.transfer));
+    program_->setUniformValue("hdrPeak", hdr.peak);
+    program_->setUniformValue("hdrGamut", hdr.gamut);
 
     if (matrix_uniform_loc_ >= 0)
     {
@@ -382,14 +439,29 @@ void video_widget::paintGL()
     const display_rect rect = sideways ? calculate_display_rect(widget_width, widget_height, tex_height_, tex_width_, av_inv_q(aspect))
                                        : calculate_display_rect(widget_width, widget_height, tex_width_, tex_height_, aspect);
 
-    const GLfloat x_scale = static_cast<GLfloat>(static_cast<double>(rect.width) / static_cast<double>(widget_width));
-    const GLfloat y_scale = static_cast<GLfloat>(static_cast<double>(rect.height) / static_cast<double>(widget_height));
+    auto x_scale = static_cast<GLfloat>(static_cast<double>(rect.width) / static_cast<double>(widget_width));
+    auto y_scale = static_cast<GLfloat>(static_cast<double>(rect.height) / static_cast<double>(widget_height));
+    if (fit_ == picture_fit::stretch)
+    {
+        x_scale = 1.0F;
+        y_scale = 1.0F;
+    }
+    else if (fit_ == picture_fit::crop)
+    {
+        // 放大到较窄的一边也占满，超出控件的部分不会显示。
+        const GLfloat zoom = 1.0F / std::min(x_scale, y_scale);
+        x_scale *= zoom;
+        y_scale *= zoom;
+    }
 
-    if (rect.width < widget_width || rect.height < widget_height)
+    if (x_scale < 1.0F || y_scale < 1.0F)
     {
         upload_ambient_light(raw);
+        program_->setUniformValue("sampleScale", 1.0F);
         draw_picture(ambient_textures_, 1.0F, 1.0F, k_ambient_brightness);
     }
+    // 10 位数据存放在 16 位纹理的低位，折算成与 8 位相同的刻度。
+    program_->setUniformValue("sampleScale", high_depth ? 65535.0F / 1020.0F : 1.0F);
     draw_picture(textures_, x_scale, y_scale, 1.0F);
     program_->release();
 }
@@ -400,7 +472,8 @@ void video_widget::upload_ambient_light(const AVFrame *frame)
     {
         const int width = (i == 0) ? frame->width : (frame->width + 1) / 2;
         const int height = (i == 0) ? frame->height : (frame->height + 1) / 2;
-        const ambient_plane plane = create_ambient_plane(frame->data[i], frame->linesize[i], width, height);
+        const ambient_plane plane = is_high_depth(frame) ? create_ambient_plane<uint16_t>(frame->data[i], frame->linesize[i], width, height)
+                                                         : create_ambient_plane<uint8_t>(frame->data[i], frame->linesize[i], width, height);
         glBindTexture(GL_TEXTURE_2D, ambient_textures_[i]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, k_ambient_size, k_ambient_size, 0, GL_RED, GL_UNSIGNED_BYTE, plane.data());
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

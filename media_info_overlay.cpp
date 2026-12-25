@@ -38,6 +38,10 @@ QStringList video_details(const playback_session &session)
     {
         details.append(format_decimal(av_q2d(frame_rate)) + " fps");
     }
+    if (par->color_trc == AVCOL_TRC_SMPTE2084 || par->color_trc == AVCOL_TRC_ARIB_STD_B67)
+    {
+        details.append(par->color_trc == AVCOL_TRC_SMPTE2084 ? "HDR10" : "HLG");
+    }
     details.append(session.using_hardware_decode() ? "硬解" : "软解");
     return details;
 }

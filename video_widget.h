@@ -20,6 +20,17 @@ extern "C"
 
 class QString;
 
+// 画面在窗口中的摆放方式，前几种保持指定的宽高比。
+enum class picture_fit
+{
+    original,
+    ratio_4_3,
+    ratio_16_9,
+    ratio_cinema,
+    crop,
+    stretch,
+};
+
 class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
 {
     Q_OBJECT
@@ -33,6 +44,7 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     [[nodiscard]] bool has_frame() const;
     // 设置当前媒体的顺时针旋转角度（90 的倍数）和容器像素宽高比，容器比例无效时采用帧自带的比例。
     void set_stream_display(int rotation, AVRational sample_aspect_ratio);
+    void set_picture_fit(picture_fit fit);
     // 按屏幕显示的颜色、比例和方向生成当前画面，没有画面时返回空图像。
     [[nodiscard]] QImage capture_frame() const;
 
@@ -55,12 +67,14 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
    private:
     int tex_width_ = 0;
     int tex_height_ = 0;
+    bool tex_high_depth_ = false;
     GLuint textures_[3] = {0, 0, 0};
     GLuint ambient_textures_[3] = {0, 0, 0};
     bool texture_inited_ = false;
     QOpenGLShaderProgram *program_ = nullptr;
     std::shared_ptr<media_frame> current_frame_ = nullptr;
     int rotation_ = 0;
+    picture_fit fit_ = picture_fit::original;
     AVRational stream_aspect_{0, 1};
     int matrix_uniform_loc_ = -1;
 };

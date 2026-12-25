@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QtEndian>
 #include <QtTest>
+#include "deinterlacer.h"
 #include "log.h"
 #include "main_window.h"
 #include "video_scaler.h"
@@ -86,6 +87,8 @@ class render_tests : public QObject
     void display_frame_shares_pixels_data();
     void display_frame_shares_pixels();
     void display_frame_flips_inverted_source();
+    void deinterlace_repairs_moving_parts();
+    void deinterlace_leaves_progressive_frame();
     void color_data();
     void color();
     void rotation_data();
@@ -99,6 +102,8 @@ class render_tests : public QObject
     void screen_geometry_data();
     void screen_geometry();
     void margins_follow_picture_color();
+    void picture_fit_changes_screen_data();
+    void picture_fit_changes_screen();
 
    private:
     void run_ffmpeg(const QStringList &arguments);
@@ -184,6 +189,75 @@ void render_tests::display_frame_flips_inverted_source()
     QCOMPARE(int(raw->data[1][0]), 40 + 23);
 }
 
+namespace
+{
+std::shared_ptr<media_frame> create_gray_frame(bool interlaced)
+{
+    auto frame = std::make_shared<media_frame>();
+    AVFrame *raw = frame->raw();
+    raw->format = AV_PIX_FMT_YUV420P;
+    raw->width = 64;
+    raw->height = 48;
+    if (av_frame_get_buffer(raw, 32) < 0)
+    {
+        return nullptr;
+    }
+    for (int plane = 0; plane < 3; ++plane)
+    {
+        std::memset(raw->data[plane], 128, static_cast<size_t>(raw->linesize[plane]) * (plane == 0 ? 48 : 24));
+    }
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
+    raw->flags |= interlaced ? AV_FRAME_FLAG_INTERLACED : 0;
+#else
+    raw->interlaced_frame = interlaced ? 1 : 0;
+#endif
+    return frame;
+}
+
+// 在奇数行的一段区域写入另一种亮度，形成梳齿纹。
+void draw_comb(const std::shared_ptr<media_frame> &frame, int left, int value)
+{
+    for (int y = 1; y < 48; y += 2)
+    {
+        std::memset(frame->raw()->data[0] + (y * frame->raw()->linesize[0]) + left, value, 16);
+    }
+}
+
+int luma_at(const std::shared_ptr<media_frame> &frame, int x, int y)
+{
+    return frame->raw()->data[0][(y * frame->raw()->linesize[0]) + x];
+}
+}    // namespace
+
+void render_tests::deinterlace_repairs_moving_parts()
+{
+    deinterlacer filter;
+    const auto first = create_gray_frame(true);
+    draw_comb(first, 0, 200);
+    QVERIFY(filter.process(first) != nullptr);
+
+    // 左侧的横纹两帧相同，是画面本身的细节；中间的横纹刚出现，是运动造成的。
+    const auto second = create_gray_frame(true);
+    draw_comb(second, 0, 200);
+    draw_comb(second, 32, 200);
+    second->raw()->pts = 9;
+    const auto shown = filter.process(second);
+    QCOMPARE(shown->raw()->pts, int64_t{9});
+    QCOMPARE(luma_at(shown, 4, 11), 200);
+    QCOMPARE(luma_at(shown, 36, 11), 128);
+    QCOMPARE(luma_at(shown, 36, 10), 128);
+    // 原画面可能仍是解码器的参考帧，不能改动。
+    QCOMPARE(luma_at(second, 36, 11), 200);
+}
+
+void render_tests::deinterlace_leaves_progressive_frame()
+{
+    deinterlacer filter;
+    const auto frame = create_gray_frame(false);
+    draw_comb(frame, 0, 200);
+    QVERIFY(filter.process(frame) == frame);
+}
+
 void render_tests::run_ffmpeg(const QStringList &arguments)
 {
     QProcess ffmpeg;
@@ -243,6 +317,18 @@ void render_tests::color_data()
                                    << QStringList{"-c:v", "ffv1", "-color_range", "pc", "-colorspace", "bt709"} << QColor(64, 64, 64);
     QTest::newRow("JPEG 全范围灰") << QString("color=0x404040:s=320x240:r=10:d=3") << QStringList{"-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "2"}
                                    << QColor(64, 64, 64);
+    // 期望值按 PQ 和 HLG 的标准公式另行算出：较暗部分按原亮度显示，影片最亮处为白色。
+    const QString hdr = "color=black:s=320x240:r=10:d=3,format=yuv420p10le,geq=lum=%1:cb=512:cr=512";
+    const auto hdr_options = [](const QString &transfer)
+    {
+        return QStringList{"-c:v", "ffv1", "-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", transfer};
+    };
+    QTest::newRow("HDR10 黑") << hdr.arg(64) << hdr_options("smpte2084") << QColor(0, 0, 0);
+    QTest::newRow("HDR10 20 尼特") << hdr.arg(377) << hdr_options("smpte2084") << QColor(89, 89, 89);
+    QTest::newRow("HDR10 61 尼特") << hdr.arg(466) << hdr_options("smpte2084") << QColor(148, 148, 148);
+    QTest::newRow("HDR10 1000 尼特") << hdr.arg(723) << hdr_options("smpte2084") << QColor(255, 255, 255);
+    QTest::newRow("HLG 75%") << hdr.arg(721) << hdr_options("arib-std-b67") << QColor(214, 214, 214);
+    QTest::newRow("HLG 100%") << hdr.arg(940) << hdr_options("arib-std-b67") << QColor(255, 255, 255);
     QTest::newRow("高清 RGB 源纯红") << QString("color=red:s=1280x720:r=10:d=3,format=bgr0") << QStringList{"-pix_fmt", "bgr0", "-c:v", "ffv1"}
                                      << QColor(255, 0, 0);
 }
@@ -549,6 +635,52 @@ void render_tests::margins_follow_picture_color()
     // 停止后没有画面，恢复黑色。
     surface->clear();
     QCOMPARE(surface->grabFramebuffer().pixelColor(2, middle), QColor(Qt::black));
+}
+
+void render_tests::picture_fit_changes_screen_data()
+{
+    QTest::addColumn<int>("fit");
+    QTest::addColumn<int>("clockwise");
+    QTest::addColumn<double>("ratio");
+    QTest::newRow("原始比例") << int(picture_fit::original) << 0 << 4.0 / 3.0;
+    QTest::newRow("16:9") << int(picture_fit::ratio_16_9) << 0 << 16.0 / 9.0;
+    QTest::newRow("旋转后 16:9") << int(picture_fit::ratio_16_9) << 90 << 16.0 / 9.0;
+    QTest::newRow("2.35:1") << int(picture_fit::ratio_cinema) << 0 << 2.35;
+    QTest::newRow("裁剪填满") << int(picture_fit::crop) << 0 << 0.0;
+    QTest::newRow("拉伸填满") << int(picture_fit::stretch) << 0 << 0.0;
+}
+
+void render_tests::picture_fit_changes_screen()
+{
+    if (QGuiApplication::platformName() == "offscreen")
+    {
+        QSKIP("此项需要 OpenGL 显示环境，使用 xvfb-run 和 xcb 执行");
+    }
+    QFETCH(int, fit);
+    QFETCH(int, clockwise);
+    QFETCH(double, ratio);
+    const QString path = directory_.filePath("fit.mp4");
+    make_quadrants(path, {"-c:v", "mpeg4", "-q:v", "2"});
+    QVERIFY(write_display_rotation(path, clockwise));
+    set_playlist(path);
+    main_window window;
+    window.show();
+    play(window);
+    auto *surface = window.findChild<video_widget *>("videoSurface");
+    surface->set_picture_fit(static_cast<picture_fit>(fit));
+    const QImage screen = surface->grabFramebuffer();
+    const QRect content = content_rect(screen);
+    if (ratio == 0.0)
+    {
+        QCOMPARE(content, screen.rect());
+        // 四个色块的交点仍在正中。
+        const QPoint center = screen.rect().center();
+        QVERIFY(near_color(screen.pixelColor(center - QPoint(10, 10)), Qt::red, 12));
+        QVERIFY(near_color(screen.pixelColor(center + QPoint(10, 10)), Qt::white, 12));
+        return;
+    }
+    const double actual = static_cast<double>(content.width()) / content.height();
+    QVERIFY2(std::abs(actual / ratio - 1.0) < 0.02, qPrintable(QString("画面宽高比 %1，期望 %2").arg(actual).arg(ratio)));
 }
 
 QTEST_MAIN(render_tests)

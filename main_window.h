@@ -103,6 +103,7 @@ class main_window : public QMainWindow
     QWidget *create_seek_row();
     QWidget *create_control_bar();
     void create_menus();
+    void create_picture_menu();
     void change_theme(const QString &id);
     void apply_theme();
     // 按主题排列窗口按钮和标题。
@@ -259,6 +260,8 @@ class main_window : public QMainWindow
     QMenu *playback_rate_menu_ = nullptr;
     QMenu *recent_history_menu_ = nullptr;
     QMenu *more_menu_ = nullptr;
+    QMenu *picture_menu_ = nullptr;
+    QAction *deinterlace_action_ = nullptr;
     QMenu *audio_menu_ = nullptr;
     QActionGroup *audio_group_ = nullptr;
     QMenu *subtitle_menu_ = nullptr;

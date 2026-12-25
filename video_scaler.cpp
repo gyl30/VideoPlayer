@@ -1,3 +1,4 @@
+#include "hdr_tone_map.h"
 #include "video_scaler.h"
 extern "C"
 {
@@ -46,10 +47,16 @@ AVColorRange resolve_color_range(SwsContext *context, const AVFrame *frame)
     return full_range != 0 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
 }
 
+AVPixelFormat display_format(const AVFrame *frame)
+{
+    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(frame->format));
+    return is_hdr_transfer(frame->color_trc) && desc != nullptr && desc->comp[0].depth > 8 ? AV_PIX_FMT_YUV420P10 : AV_PIX_FMT_YUV420P;
+}
+
 // 像素布局与显示格式相同，可以直接引用；倒置存储的画面仍需转换。
 bool is_displayable(const AVFrame *frame)
 {
-    return (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) && frame->linesize[0] > 0 && frame->linesize[1] > 0 &&
+    return (frame->format == AV_PIX_FMT_YUVJ420P || frame->format == display_format(frame)) && frame->linesize[0] > 0 && frame->linesize[1] > 0 &&
            frame->linesize[2] > 0;
 }
 }    // namespace
@@ -76,21 +83,19 @@ std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
         {
             dst->color_range = src->format == AV_PIX_FMT_YUVJ420P ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         }
-        dst->format = AV_PIX_FMT_YUV420P;
+        dst->format = display_format(src);
         dst->colorspace = resolve_color_space(src);
         return result;
     }
 
-    dst->format = AV_PIX_FMT_YUV420P;
+    dst->format = display_format(src);
     dst->width = src->width;
     dst->height = src->height;
-    if (av_frame_get_buffer(dst, 32) < 0 || !prepare_context(src))
+    if (av_frame_get_buffer(dst, 32) < 0 || av_frame_copy_props(dst, src) < 0 || !prepare_context(src))
     {
         return nullptr;
     }
     sws_scale(sws_ctx_, src->data, src->linesize, 0, src->height, dst->data, dst->linesize);
-    dst->pts = src->pts;
-    dst->sample_aspect_ratio = src->sample_aspect_ratio;
     dst->colorspace = color_space_;
     dst->color_range = dst_range_;
     return result;
@@ -99,8 +104,9 @@ std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
 bool video_scaler::prepare_context(const AVFrame *src)
 {
     const AVColorSpace color_space = resolve_color_space(src);
+    const AVPixelFormat format = display_format(src);
     if (sws_ctx_ != nullptr && color_space == color_space_ && src->color_range == src_range_ && src->width == src_w_ && src->height == src_h_ &&
-        src->format == src_fmt_)
+        src->format == src_fmt_ && format == dst_fmt_)
     {
         return true;
     }
@@ -111,7 +117,7 @@ bool video_scaler::prepare_context(const AVFrame *src)
                               static_cast<AVPixelFormat>(src->format),
                               src->width,
                               src->height,
-                              AV_PIX_FMT_YUV420P,
+                              format,
                               SWS_BILINEAR,
                               nullptr,
                               nullptr,
@@ -132,5 +138,6 @@ bool video_scaler::prepare_context(const AVFrame *src)
     src_w_ = src->width;
     src_h_ = src->height;
     src_fmt_ = src->format;
+    dst_fmt_ = format;
     return true;
 }

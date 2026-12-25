@@ -160,6 +160,7 @@ add_executable(VideoPlayer
     main.cpp
     demuxer.cpp
     decoder.cpp
+    deinterlacer.cpp
     av_clock.cpp
     video_widget.cpp
     video_scaler.cpp
@@ -173,6 +174,7 @@ add_executable(VideoPlayer
     audio_placeholder.cpp
     empty_state.cpp
     fullscreen_controls.cpp
+    hdr_tone_map.cpp
     dialog_title_bar.cpp
     media_files.cpp
     media_info_overlay.cpp
