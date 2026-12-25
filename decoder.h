@@ -60,6 +60,8 @@ class decoder
     const decoder *video_ = nullptr;
     std::atomic<int> reached_serial_{0};
     bool video_decoder_ = false;
+    // 显卡不支持这种编码或显存不足，须改用软件解码。
+    bool hw_rejected_ = false;
     bool using_hw_decode_ = false;
     std::atomic<bool> aborted_{false};
 };

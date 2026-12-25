@@ -60,8 +60,10 @@ AVPixelFormat decoder::get_hw_format(AVCodecContext *ctx, const AVPixelFormat *p
         }
     }
 
+    // 不能就地改用软件格式：硬件解码的上下文只有一个线程，高分辨率影片会跟不上。
     LOG_WARN("decoder hardware pixel format not offered by codec name {}", self->name_);
-    return pix_fmts[0];
+    self->hw_rejected_ = true;
+    return AV_PIX_FMT_NONE;
 }
 
 void decoder::close_codec_context()
@@ -72,6 +74,7 @@ void decoder::close_codec_context()
     }
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
+    hw_rejected_ = false;
     using_hw_decode_ = false;
 }
 
@@ -388,12 +391,9 @@ void decoder::run()
             continue;
         }
         int ret = codec_ctx_ != nullptr ? avcodec_send_packet(codec_ctx_, raw_pkt) : AVERROR_EOF;
-        if (ret < 0)
+        if ((ret < 0 || hw_rejected_) && raw_pkt != nullptr && using_hw_decode_ && reopen_software_decoder())
         {
-            if (raw_pkt != nullptr && using_hw_decode_ && reopen_software_decoder())
-            {
-                ret = avcodec_send_packet(codec_ctx_, raw_pkt);
-            }
+            ret = avcodec_send_packet(codec_ctx_, raw_pkt);
         }
         if (ret < 0)
         {
@@ -409,7 +409,8 @@ void decoder::run()
             auto frame = std::make_shared<media_frame>();
             ret = avcodec_receive_frame(codec_ctx_, frame->raw());
 
-            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+            const bool rejected = hw_rejected_ && raw_pkt != nullptr && !frame_emitted_for_packet;
+            if (!rejected && (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF))
             {
                 break;
             }
