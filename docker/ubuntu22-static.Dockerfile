@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     file \
     fonts-noto-cjk \
     libasound2-dev \
+    libass-dev \
     libdecor-0-dev \
     libdrm-dev \
     libgbm-dev \

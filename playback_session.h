@@ -57,7 +57,7 @@ class playback_session : public QObject
     [[nodiscard]] bool finished() const;
     // 可切换的音轨，没有声音输出时为空。
     [[nodiscard]] QList<audio_track> audio_tracks() const;
-    // 同名的字幕文件在前，内嵌的文本字幕在后。
+    // 同名的字幕文件在前，内嵌的字幕在后。
     [[nodiscard]] const std::vector<std::unique_ptr<subtitle_track>> &subtitles() const { return subtitles_; }
     // 载入一个字幕文件并返回它的序号，已载入过的重新读取，无法读取时返回 -1。
     int load_subtitle(const QString &path);
@@ -92,6 +92,8 @@ class playback_session : public QObject
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
     av_clock clock_;
     demuxer demuxer_;
+    // 编译时没有 libass 则为空，ASS 字幕退回纯文字。
+    std::shared_ptr<ass_engine> ass_engine_;
     // 仅所属线程使用，读取线程另有内嵌字幕的列表。
     std::vector<std::unique_ptr<subtitle_track>> subtitles_;
     decoder video_decoder_;

@@ -12,6 +12,68 @@
 #include "subtitle_track.h"
 #include "text_encoding.h"
 
+namespace
+{
+QByteArray big_endian(quint32 value, int bytes)
+{
+    QByteArray result;
+    for (int shift = (bytes - 1) * 8; shift >= 0; shift -= 8)
+    {
+        result.append(static_cast<char>((value >> shift) & 0xFF));
+    }
+    return result;
+}
+
+// 按蓝光字幕的格式生成一个白色方块，area 为空时表示清除画面。
+QByteArray pgs_event(double seconds, const QSize &canvas, const QRect &area)
+{
+    const auto segment = [seconds](int type, const QByteArray &data)
+    {
+        const auto time = static_cast<quint32>(seconds * 90000.0);
+        return "PG" + big_endian(time, 4) + big_endian(0, 4) + big_endian(static_cast<quint32>(type), 1) +
+               big_endian(static_cast<quint32>(data.size()), 2) + data;
+    };
+    const auto number = [](int value) { return big_endian(static_cast<quint32>(value), 2); };
+    const QByteArray size = number(area.width()) + number(area.height());
+    const QByteArray position = number(area.x()) + number(area.y());
+    QByteArray composition = number(canvas.width()) + number(canvas.height()) + QByteArray::fromHex("100000800000");
+    if (area.isEmpty())
+    {
+        return segment(0x16, composition + '\0') + segment(0x80, {});
+    }
+    composition += QByteArray::fromHex("0100000000") + position;
+    QByteArray pixels;
+    for (int y = 0; y < area.height(); ++y)
+    {
+        pixels += '\0' + number(0xC000 | area.width()) + '\1' + QByteArray(2, '\0');
+    }
+    return segment(0x16, composition) + segment(0x17, QByteArray::fromHex("0100") + position + size) +
+           segment(0x14, QByteArray::fromHex("000001eb8080ff")) +
+           segment(0x15, QByteArray::fromHex("000000c0") + big_endian(static_cast<quint32>(pixels.size() + 4), 3) + size + pixels) +
+           segment(0x80, {});
+}
+
+// 图像中不透明部分在控件中的范围，libass 的位图四周可能带有留白。
+QRect visible_area(const subtitle_image &content)
+{
+    QRect area;
+    for (int y = 0; y < content.image.height(); ++y)
+    {
+        for (int x = 0; x < content.image.width(); ++x)
+        {
+            if (content.image.pixelColor(x, y).alpha() > 128)
+            {
+                area |= QRect(x, y, 1, 1);
+            }
+        }
+    }
+    const double scale = static_cast<double>(content.geometry.width()) / content.image.width();
+    return QRectF(content.geometry.x() + area.x() * scale, content.geometry.y() + area.y() * scale, area.width() * scale, area.height() * scale).toRect();
+}
+
+const subtitle_layout k_plain_layout{{0, 0, 960, 540}, {0, 0, 960, 540}, {1920, 1080}, 1.0};
+}    // namespace
+
 class subtitle_tests : public QObject
 {
     Q_OBJECT
@@ -37,6 +99,17 @@ class subtitle_tests : public QObject
     void shifted_by_keys();
     void language_is_remembered();
     void fullscreen_controls_do_not_cover_subtitle();
+    void ass_dialogue_avoids_controls();
+    void ass_keeps_style();
+    void ass_ignores_repeated_events();
+    void ass_switches_between_tracks();
+    void picture_position_data();
+    void picture_position();
+    void picture_lasts_until_cleared();
+    void picture_formats_data();
+    void picture_formats();
+    void picture_subtitle_is_shown();
+    void picture_and_text_alternate();
 
    private:
     QString write_file(const QString &name, const QByteArray &content) const;
@@ -46,6 +119,7 @@ class subtitle_tests : public QObject
     [[nodiscard]] QWidget *overlay() const;
     [[nodiscard]] QString shown_text() const;
     [[nodiscard]] QMenu *subtitle_menu() const;
+    [[nodiscard]] QString write_ass(const QString &name, const QByteArray &events) const;
 
     QTemporaryDir directory_;
     std::unique_ptr<main_window> window_;
@@ -88,6 +162,19 @@ void subtitle_tests::initTestCase()
     run_ffmpeg(inputs + maps + QStringList{"-disposition:s:0", "0", "-disposition:s:1", "default", "-c:s", "srt", directory_.filePath("srt.mkv")});
     run_ffmpeg(inputs + maps + QStringList{"-c:s", "ass", directory_.filePath("ass.mkv")});
     run_ffmpeg(inputs + maps + QStringList{"-c:s", "mov_text", directory_.filePath("text.mp4")});
+
+    const QSize canvas(1920, 1080);
+    const QString pictures = write_file(
+        "pictures.sup", pgs_event(0.0, canvas, {760, 980, 400, 60}) + pgs_event(6.0, canvas, {}) + pgs_event(8.0, canvas, {0, 0, 100, 50}));
+    run_ffmpeg({"-i", directory_.filePath("plain.mkv"), "-i", pictures, "-f", "srt", "-i", second,
+                "-map", "0:v", "-map", "1", "-map", "2", "-c", "copy", directory_.filePath("pictures.mkv")});
+
+    const QSize small(720, 480);
+    const QString converted = write_file("converted.sup", pgs_event(0.0, small, {200, 400, 200, 40}) + pgs_event(2.0, small, {}) +
+                                                              pgs_event(4.0, small, {0, 0, 100, 50}) + pgs_event(5.0, small, {}));
+    const QStringList convert{"-i", directory_.filePath("plain.mkv"), "-fix_sub_duration", "-i", converted, "-map", "0:v", "-map", "1", "-c:v", "copy"};
+    run_ffmpeg(convert + QStringList{"-c:s", "dvdsub", "-s:s", "720x480", directory_.filePath("dvd.mkv")});
+    run_ffmpeg(convert + QStringList{"-c:s", "dvbsub", directory_.filePath("dvb.mkv")});
 }
 
 void subtitle_tests::cleanup()
@@ -439,6 +526,251 @@ void subtitle_tests::fullscreen_controls_do_not_cover_subtitle()
     QTRY_VERIFY_WITH_TIMEOUT(!panel->isVisible(), 5000);
     QTRY_VERIFY(bottom() > panel->geometry().top());
     QCOMPARE(overlay()->size(), size);
+}
+
+QString subtitle_tests::write_ass(const QString &name, const QByteArray &events) const
+{
+    return write_file(name,
+                      "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\n"
+                      "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, BorderStyle, Outline, Shadow, Alignment, "
+                      "MarginL, MarginR, MarginV\n"
+                      "Style: Default,sans-serif,80,&H0000FF00,&H00000000,&H00000000,1,0,0,2,20,20,40\n\n[Events]\n"
+                      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+                          events);
+}
+
+void subtitle_tests::ass_dialogue_avoids_controls()
+{
+    const auto engine = ass_engine::create();
+    if (engine == nullptr)
+    {
+        QSKIP("编译时没有 libass");
+    }
+    const auto dialogue = subtitle_track::from_file(write_ass("d.ass", "Dialogue: 0,0:00:00.00,0:00:09.00,Default,,0,0,0,,HH\n"), {}, engine);
+    const auto sign =
+        subtitle_track::from_file(write_ass("s.ass", "Dialogue: 0,0:00:00.00,0:00:09.00,Default,,0,0,0,,{\\pos(960,1060)}HH\n"), {}, engine);
+    const QRect sign_before = sign->image_at(1.0, k_plain_layout).geometry;
+    subtitle_layout layout = k_plain_layout;
+    layout.covered_height = 100;
+    QVERIFY(dialogue->image_at(1.0, layout).geometry.bottom() < 440);
+    QVERIFY(dialogue->image_at(1.0, layout).geometry.top() > 340);
+    QCOMPARE(sign->image_at(1.0, layout).geometry, sign_before);
+}
+
+void subtitle_tests::ass_keeps_style()
+{
+    const auto engine = ass_engine::create();
+    if (engine == nullptr)
+    {
+        QSKIP("编译时没有 libass");
+    }
+    const QString path = write_ass("style.ass",
+                                   "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,HHHH\n"
+                                   "Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\an7\\pos(0,0)\\c&HFF0000&\\p1}m 0 0 l 200 0 200 100 0 100\n");
+    const auto track = subtitle_track::from_file(path, {}, engine);
+    QVERIFY(track != nullptr);
+    QVERIFY(track->is_drawn());
+    QVERIFY(track->image_at(0.5, k_plain_layout).image.isNull());
+
+    // 默认样式为底部居中的绿字。
+    const subtitle_image text = track->image_at(1.5, k_plain_layout);
+    QVERIFY(!text.image.isNull());
+    QVERIFY(std::abs(visible_area(text).center().x() - 480) <= 3);
+    QVERIFY(text.geometry.top() > 460 && text.geometry.bottom() < 540);
+    int green = 0;
+    for (int x = 0; x < text.image.width(); ++x)
+    {
+        green += text.image.pixelColor(x, text.image.height() / 2) == QColor(0, 255, 0) ? 1 : 0;
+    }
+    QVERIFY(green > 10);
+    // 内容不变时沿用同一张图像。
+    QCOMPARE(track->image_at(1.6, k_plain_layout).image.cacheKey(), text.image.cacheKey());
+
+    // 图形画在指定位置，并随画面移动和缩放。
+    subtitle_layout layout = k_plain_layout;
+    QCOMPARE(visible_area(track->image_at(3.5, layout)), QRect(0, 0, 100, 50));
+    QCOMPARE(track->image_at(3.5, layout).image.pixelColor(50, 25), QColor(0, 0, 255));
+    layout.picture = QRect(100, 60, 480, 270);
+    QCOMPARE(visible_area(track->image_at(3.5, layout)), QRect(100, 60, 50, 25));
+    layout.pixel_ratio = 2.0;
+    QCOMPARE(visible_area(track->image_at(3.5, layout)), QRect(100, 60, 50, 25));
+    QVERIFY(track->image_at(3.5, layout).image.width() >= 100);
+}
+
+void subtitle_tests::ass_ignores_repeated_events()
+{
+    const auto engine = ass_engine::create();
+    if (engine == nullptr)
+    {
+        QSKIP("编译时没有 libass");
+    }
+    ass_script script(engine, "[Script Info]\nPlayResX: 1920\nPlayResY: 1080\n");
+    const char *event = "0,0,Default,,0,0,0,,{\\an7\\pos(0,0)\\1a&H80&\\bord0\\shad0\\p1}m 0 0 l 200 0 200 100 0 100";
+    script.add_event(event, 0.0, 5.0);
+    const QColor once = script.render(1.0, k_plain_layout).image.pixelColor(20, 20);
+    script.add_event(event, 0.0, 5.0);
+    // 重复叠加会让半透明的图形变深。
+    QCOMPARE(script.render(2.0, k_plain_layout).image.pixelColor(20, 20), once);
+    QVERIFY(std::abs(once.alpha() - 127) <= 2);
+}
+
+void subtitle_tests::ass_switches_between_tracks()
+{
+    const auto engine = ass_engine::create();
+    if (engine == nullptr)
+    {
+        QSKIP("编译时没有 libass");
+    }
+    const auto first = subtitle_track::from_file(write_ass("a.ass", "Dialogue: 0,0:00:00.00,0:00:09.00,Default,,0,0,0,,HH\n"), {}, engine);
+    const auto second = subtitle_track::from_file(write_ass("b.ass", "Dialogue: 0,0:00:00.00,0:00:09.00,Default,,0,0,0,,HHHHHH\n"), {}, engine);
+    const int narrow = first->image_at(1.0, k_plain_layout).geometry.width();
+    const int wide = second->image_at(1.0, k_plain_layout).geometry.width();
+    QVERIFY(wide > narrow * 2);
+    QCOMPARE(first->image_at(1.0, k_plain_layout).geometry.width(), narrow);
+    QCOMPARE(second->image_at(1.0, k_plain_layout).geometry.width(), wide);
+}
+
+void subtitle_tests::picture_position_data()
+{
+    QTest::addColumn<QSize>("canvas");
+    QTest::addColumn<QRect>("area");
+    QTest::addColumn<QSize>("video");
+    QTest::addColumn<QRect>("picture");
+    QTest::addColumn<QRect>("expected");
+    QTest::newRow("尺寸相同") << QSize(1920, 1080) << QRect(760, 980, 400, 60) << QSize(1920, 1080) << QRect(0, 0, 960, 540)
+                              << QRect(380, 490, 200, 30);
+    QTest::newRow("影片裁掉了黑边") << QSize(1920, 1080) << QRect(760, 900, 400, 60) << QSize(1920, 800) << QRect(0, 70, 960, 400)
+                                    << QRect(380, 450, 200, 30);
+    QTest::newRow("超出窗口时上移") << QSize(1920, 1080) << QRect(760, 1000, 400, 60) << QSize(1920, 800) << QRect(0, 0, 960, 400)
+                                    << QRect(380, 370, 200, 30);
+    QTest::newRow("标清画面拉伸") << QSize(720, 480) << QRect(180, 400, 360, 40) << QSize(720, 480) << QRect(0, 0, 960, 540)
+                                  << QRect(240, 450, 480, 45);
+    QTest::newRow("避开控制栏") << QSize(1920, 1080) << QRect(760, 980, 400, 60) << QSize(1920, 1080) << QRect(0, 0, 960, 541)
+                                << QRect(380, 411, 200, 30);
+    QTest::newRow("没有画布尺寸") << QSize() << QRect(320, 300, 320, 30) << QSize(640, 360) << QRect(0, 0, 960, 540)
+                                  << QRect(480, 450, 480, 45);
+}
+
+void subtitle_tests::picture_position()
+{
+    QFETCH(QSize, canvas);
+    QFETCH(QRect, area);
+    QFETCH(QSize, video);
+    QFETCH(QRect, picture);
+    QFETCH(QRect, expected);
+    std::vector<uint8_t> pixels(static_cast<size_t>(area.width() * area.height()), 1);
+    uint32_t palette[256] = {0, 0x80FF0000};
+    AVSubtitleRect rect{};
+    rect.type = SUBTITLE_BITMAP;
+    rect.x = area.x();
+    rect.y = area.y();
+    rect.w = area.width();
+    rect.h = area.height();
+    rect.nb_colors = 2;
+    rect.data[0] = pixels.data();
+    rect.data[1] = reinterpret_cast<uint8_t *>(palette);
+    rect.linesize[0] = area.width();
+    AVSubtitleRect *rects[] = {&rect};
+    AVSubtitle subtitle{};
+    subtitle.num_rects = 1;
+    subtitle.rects = rects;
+
+    picture_subtitle pictures;
+    pictures.add(subtitle, 1.0, 2.0, canvas);
+    // 高度为 541 的一组模拟底部有 100 像素高的控制栏。
+    const int covered = picture.height() == 541 ? 100 : 0;
+    const subtitle_layout layout{picture, picture | QRect(0, 0, 960, picture.top() > 0 ? 540 : picture.height()), video, 1.0, covered};
+    QVERIFY(pictures.render(0.9, layout).image.isNull());
+    QVERIFY(pictures.render(2.0, layout).image.isNull());
+    const subtitle_image shown = pictures.render(1.5, layout);
+    QCOMPARE(shown.image.size(), area.size());
+    QCOMPARE(shown.image.pixelColor(3, 3), QColor(255, 0, 0, 128));
+    QCOMPARE(shown.geometry, expected);
+}
+
+void subtitle_tests::picture_lasts_until_cleared()
+{
+    playback_session session;
+    QVERIFY(session.open(directory_.filePath("pictures.mkv").toStdString(), {}));
+    QCOMPARE(session.subtitles().size(), size_t(2));
+    subtitle_track &track = *session.subtitles()[0];
+    QVERIFY(track.is_drawn());
+    QTRY_VERIFY(!track.image_at(8.5, k_plain_layout).image.isNull());
+    QCOMPARE(track.image_at(5.9, k_plain_layout).geometry, QRect(380, 490, 200, 30));
+    QCOMPARE(track.image_at(5.9, k_plain_layout).image.pixelColor(10, 10), QColor(Qt::white));
+    QVERIFY(track.image_at(6.1, k_plain_layout).image.isNull());
+    QCOMPARE(track.image_at(29.0, k_plain_layout).geometry, QRect(0, 0, 50, 25));
+}
+
+void subtitle_tests::picture_formats_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::newRow("DVD") << "dvd.mkv";
+    QTest::newRow("DVB") << "dvb.mkv";
+}
+
+void subtitle_tests::picture_formats()
+{
+    QFETCH(QString, name);
+    playback_session session;
+    QVERIFY(session.open(directory_.filePath(name).toStdString(), {}));
+    QCOMPARE(session.subtitles().size(), size_t(1));
+    subtitle_track &track = *session.subtitles()[0];
+    QVERIFY(track.is_drawn());
+    const subtitle_layout layout{{0, 0, 720, 480}, {0, 0, 720, 480}, {720, 480}, 1.0};
+    QTRY_VERIFY(!track.image_at(4.5, layout).image.isNull());
+    QVERIFY(track.image_at(3.0, layout).image.isNull());
+    const subtitle_image shown = track.image_at(1.0, layout);
+    QVERIFY(!shown.image.isNull());
+    QCOMPARE(shown.geometry, QRect(200, 400, 200, 40));
+    QCOMPARE(shown.image.pixelColor(shown.image.rect().center()), QColor(Qt::white));
+}
+
+void subtitle_tests::picture_subtitle_is_shown()
+{
+    open_window(directory_.filePath("pictures.mkv"));
+    QTRY_VERIFY(overlay()->isVisible());
+    const QRect area = overlay()->parentWidget()->rect();
+    QVERIFY(area.contains(overlay()->geometry()));
+    QVERIFY(std::abs(overlay()->geometry().center().x() - area.center().x()) <= 2);
+    const QImage picture = overlay()->grab().toImage();
+    QCOMPARE(picture.pixelColor(picture.rect().center()), QColor(Qt::white));
+
+    QTest::keyClick(window_.get(), Qt::Key_T, Qt::ControlModifier);
+    QTRY_VERIFY(!overlay()->isVisible());
+    QTest::keyClick(window_.get(), Qt::Key_T, Qt::ControlModifier);
+    QTRY_VERIFY(overlay()->isVisible());
+    window_->seek_to(6.5);
+    QTRY_VERIFY(!overlay()->isVisible());
+    window_->seek_to(1.0);
+    QTRY_VERIFY(overlay()->isVisible());
+}
+
+void subtitle_tests::picture_and_text_alternate()
+{
+    open_window(directory_.filePath("pictures.mkv"));
+    QTRY_VERIFY(overlay()->isVisible());
+    const auto choose = [this](const QString &name)
+    {
+        for (QAction *action : subtitle_menu()->actions())
+        {
+            if (action->text() == name)
+            {
+                action->trigger();
+            }
+        }
+    };
+    choose("字幕 2");
+    QTRY_COMPARE(shown_text(), QString("second"));
+    choose("字幕 1");
+    QTRY_VERIFY(overlay()->isVisible() && shown_text().isEmpty());
+    // 此时没有图片，切换前的文字不能残留。
+    choose("字幕 2");
+    window_->seek_to(6.5);
+    QTRY_COMPARE(shown_text(), QString("second"));
+    QTest::qWait(200);
+    choose("字幕 1");
+    QTRY_VERIFY(!overlay()->isVisible());
 }
 
 QTEST_MAIN(subtitle_tests)

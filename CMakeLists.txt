@@ -155,7 +155,12 @@ if(VIDEOPLAYER_STATIC_MEDIA)
     endforeach()
 endif()
 
+# 没有 libass 时仍可编译，ASS 字幕只显示文字。
+find_path(ASS_INCLUDE_DIR ass/ass.h)
+find_library(ASS_LIBRARY ass)
+
 add_executable(VideoPlayer
+    ass_renderer.cpp
     log.cpp
     main.cpp
     demuxer.cpp
@@ -178,6 +183,7 @@ add_executable(VideoPlayer
     dialog_title_bar.cpp
     media_files.cpp
     media_info_overlay.cpp
+    picture_subtitle.cpp
     playback_history.cpp
     playback_session.cpp
     play_order.cpp
@@ -234,6 +240,14 @@ if(VIDEOPLAYER_STATIC_MEDIA)
     target_link_libraries(VideoPlayer PRIVATE SDL2::SDL2-static)
 else()
     target_link_libraries(VideoPlayer PRIVATE SDL2::SDL2)
+endif()
+
+if(ASS_INCLUDE_DIR AND ASS_LIBRARY)
+    target_compile_definitions(VideoPlayer PRIVATE VIDEOPLAYER_ASS)
+    target_include_directories(VideoPlayer SYSTEM PRIVATE ${ASS_INCLUDE_DIR})
+    target_link_libraries(VideoPlayer PRIVATE ${ASS_LIBRARY})
+else()
+    message(WARNING "没有找到 libass，ASS 字幕将只显示文字，不显示样式和特效")
 endif()
 
 if(WIN32)

@@ -1550,11 +1550,22 @@ void main_window::toggle_subtitles()
 void main_window::update_subtitle()
 {
     const bool visible = subtitle_index_ >= 0 && subtitles_visible_ && !audio_only_mode_;
-    const QString text =
-        visible ? session_->subtitles()[static_cast<size_t>(subtitle_index_)]->text_at(session_->position() - subtitle_delay_ms_ / 1000.0)
-                : QString();
+    subtitle_track *track = visible ? session_->subtitles()[static_cast<size_t>(subtitle_index_)].get() : nullptr;
+    const double subtitle_position = visible ? session_->position() - subtitle_delay_ms_ / 1000.0 : 0.0;
+    const QString text = track != nullptr ? track->text_at(subtitle_position) : QString();
     // 全屏时控制栏浮在画面上，字幕移到它的上方。
     const int covered_height = is_video_fullscreen() && control_panel_->isVisible() ? control_panel_->height() : 0;
+    if (track != nullptr && track->is_drawn())
+    {
+        const QPoint origin = video_widget_->mapTo(video_frame_, QPoint(0, 0));
+        const subtitle_layout layout{video_widget_->picture_rect().translated(origin),
+                                     video_frame_->rect(),
+                                     video_widget_->picture_size(),
+                                     video_widget_->devicePixelRatioF(),
+                                     covered_height};
+        subtitle_overlay_->show_image(track->image_at(subtitle_position, layout), text);
+        return;
+    }
     subtitle_overlay_->show_text(text, video_frame_->rect(), covered_height);
 }
 

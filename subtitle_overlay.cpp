@@ -44,7 +44,8 @@ subtitle_overlay::subtitle_overlay(QWidget *parent) : QWidget(parent)
 
 void subtitle_overlay::show_text(const QString &text, const QRect &video_rect, int covered_height)
 {
-    const bool resized = video_rect != video_rect_ || covered_height != covered_height_;
+    const bool resized = video_rect != video_rect_ || covered_height != covered_height_ || !image_.image.isNull();
+    image_ = {};
     if (text == text_ && !resized && (text.isEmpty() || picture_.devicePixelRatio() == devicePixelRatioF()))
     {
         return;
@@ -65,6 +66,29 @@ void subtitle_overlay::show_text(const QString &text, const QRect &video_rect, i
     // 放不下时保留最上面的几行。
     const int top = std::max(video_rect.top(), video_rect.bottom() + 1 - covered_height - margin - size.height());
     setGeometry(video_rect.left() + (video_rect.width() - size.width()) / 2, top, size.width(), size.height());
+    update();
+}
+
+void subtitle_overlay::show_image(const subtitle_image &content, const QString &description)
+{
+    const bool same_image = content.image.cacheKey() == image_.image.cacheKey();
+    if (text_.isEmpty() && same_image && content.geometry == image_.geometry)
+    {
+        return;
+    }
+    text_.clear();
+    image_ = content;
+    setAccessibleName(description);
+    setVisible(!content.image.isNull());
+    if (content.image.isNull())
+    {
+        return;
+    }
+    if (!same_image)
+    {
+        picture_ = QPixmap::fromImage(content.image);
+    }
+    setGeometry(content.geometry);
     update();
 }
 
@@ -112,5 +136,11 @@ QPixmap subtitle_overlay::render() const
 void subtitle_overlay::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.drawPixmap(0, 0, picture_);
+    if (image_.image.isNull())
+    {
+        painter.drawPixmap(0, 0, picture_);
+        return;
+    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawPixmap(rect(), picture_);
 }

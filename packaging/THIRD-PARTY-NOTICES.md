@@ -5,9 +5,10 @@ RPM 的 `NOASSERTION` 表示未作许可证断言，不是许可证授权。
 
 | 组件 | 当前使用方式 | 许可证与需保留的材料 |
 | --- | --- | --- |
-| Qt Core、Gui、Widgets、OpenGL、OpenGLWidgets、Svg | 动态链接；Windows 同时携带插件 | 核对所用构建的 LGPLv3/GPLv3 选项及组件内第三方许可证，保留替换动态库的能力、对应源码和通知 |
+| Qt Core、Gui、Widgets、OpenGL、OpenGLWidgets、Svg、Network、DBus（仅 Linux） | 动态链接；Windows 同时携带插件 | 核对所用构建的 LGPLv3/GPLv3 选项及组件内第三方许可证，保留替换动态库的能力、对应源码和通知 |
 | FFmpeg | Linux 默认动态链接发行版库；Ubuntu 22.04 内部验证包静态链接 7.1.2；Windows 携带 MSYS2 DLL | Ubuntu 验证构建报告 `LGPL version 2.1 or later`，未启用 GPL/nonfree 组件；MSYS2 的 9.0.2 构建启用 GPL 和 version3，为 GPL-3.0-or-later |
 | SDL2 | 默认动态链接；Ubuntu 22.04 内部验证包静态链接 2.32.10 | zlib 许可证；SDL 静态构建仍通过 `dlopen` 加载 `libasound.so.2` 和 `libpulse.so.0`，DEB 依赖 ALSA/Pulse 运行库 |
+| libass | 动态链接；Linux 使用系统库，macOS 和 Windows 随包携带 | ISC 许可证；另需核对随包携带的 FreeType、FriBidi、HarfBuzz、fontconfig 等依赖 |
 | GCC、MinGW 运行库 | Windows 携带非系统 DLL | 核对 GPLv3 与 GCC Runtime Library Exception，以及实际 MinGW 组件的许可证 |
 | spdlog、bundled fmt | 项目内置头文件参与编译 | MIT；本包附有原始通知 |
 | 其他传递依赖 | Windows 按实际 DLL 闭包收集，Linux 使用系统库 | Windows 应提供 runtime-packages.txt 与 licenses 清单，并逐项核对许可证和对应源码 |

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <utility>
 #include "log.h"
 #include "scoped_exit.h"
@@ -85,15 +86,17 @@ struct memory_reader
 
 subtitle_track::~subtitle_track() { avcodec_free_context(&codec_ctx_); }
 
-bool subtitle_track::open_decoder(const AVStream *stream)
+bool subtitle_track::open_decoder(const AVStream *stream, const std::shared_ptr<ass_engine> &engine)
 {
     const AVCodecID codec_id = stream->codecpar->codec_id;
     const AVCodecDescriptor *descriptor = avcodec_descriptor_get(codec_id);
-    // 图文电视字幕标记为文本，但默认解码成图片。
-    if (descriptor == nullptr || (descriptor->props & AV_CODEC_PROP_TEXT_SUB) == 0 || codec_id == AV_CODEC_ID_DVB_TELETEXT)
+    // 图文电视字幕须指定页码才有内容。
+    if (descriptor == nullptr || (descriptor->props & (AV_CODEC_PROP_TEXT_SUB | AV_CODEC_PROP_BITMAP_SUB)) == 0 ||
+        codec_id == AV_CODEC_ID_DVB_TELETEXT)
     {
         return false;
     }
+    is_picture_ = (descriptor->props & AV_CODEC_PROP_BITMAP_SUB) != 0;
     const AVCodec *codec = avcodec_find_decoder(codec_id);
     codec_ctx_ = codec != nullptr ? avcodec_alloc_context3(codec) : nullptr;
     if (codec_ctx_ == nullptr || avcodec_parameters_to_context(codec_ctx_, stream->codecpar) < 0)
@@ -105,13 +108,22 @@ bool subtitle_track::open_decoder(const AVStream *stream)
     // 旧版本默认在事件中附加时间字段，统一为不附加的格式。
     codec_ctx_->sub_text_format = FF_SUB_TEXT_FMT_ASS;
 #endif
-    return avcodec_open2(codec_ctx_, codec, nullptr) >= 0;
+    if (avcodec_open2(codec_ctx_, codec, nullptr) < 0)
+    {
+        return false;
+    }
+    if (engine != nullptr && (codec_id == AV_CODEC_ID_ASS || codec_id == AV_CODEC_ID_SSA))
+    {
+        script_ = std::make_unique<ass_script>(
+            engine, QByteArray(reinterpret_cast<const char *>(codec_ctx_->subtitle_header), static_cast<int>(codec_ctx_->subtitle_header_size)));
+    }
+    return true;
 }
 
-std::unique_ptr<subtitle_track> subtitle_track::from_stream(const AVStream *stream)
+std::unique_ptr<subtitle_track> subtitle_track::from_stream(const AVStream *stream, const std::shared_ptr<ass_engine> &engine)
 {
     std::unique_ptr<subtitle_track> track(new subtitle_track());
-    if (stream->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE || !track->open_decoder(stream))
+    if (stream->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE || !track->open_decoder(stream, engine))
     {
         return nullptr;
     }
@@ -121,7 +133,9 @@ std::unique_ptr<subtitle_track> subtitle_track::from_stream(const AVStream *stre
     return track;
 }
 
-std::unique_ptr<subtitle_track> subtitle_track::from_file(const QString &path, const track_label &label)
+std::unique_ptr<subtitle_track> subtitle_track::from_file(const QString &path,
+                                                          const track_label &label,
+                                                          const std::shared_ptr<ass_engine> &engine)
 {
     QFile file(path);
     if (file.size() > k_max_file_size || !file.open(QIODevice::ReadOnly))
@@ -151,7 +165,7 @@ std::unique_ptr<subtitle_track> subtitle_track::from_file(const QString &path, c
     const bool srt = QFileInfo(path).suffix().compare("srt", Qt::CaseInsensitive) == 0;
     std::unique_ptr<subtitle_track> track(new subtitle_track());
     if (avformat_open_input(&format, nullptr, av_find_input_format(srt ? "srt" : "ass"), nullptr) < 0 || format->nb_streams == 0 ||
-        !track->open_decoder(format->streams[0]))
+        !track->open_decoder(format->streams[0], engine))
     {
         LOG_WARN("subtitle file open failed {}", path.toStdString());
         return nullptr;
@@ -188,23 +202,37 @@ std::optional<subtitle_track::cue> subtitle_track::decode_cue(AVPacket *packet)
     }
     DEFER(avsubtitle_free(&subtitle););
 
-    QStringList lines;
-    for (unsigned index = 0; index < subtitle.num_rects; ++index)
-    {
-        if (const char *event = subtitle.rects[index]->ass; event != nullptr)
-        {
-            lines.append(event_text(event));
-        }
-    }
-    lines.removeAll(QString());
-    if (lines.isEmpty() || subtitle.pts == AV_NOPTS_VALUE)
+    if (subtitle.pts == AV_NOPTS_VALUE)
     {
         return std::nullopt;
     }
     const double base = static_cast<double>(subtitle.pts) / AV_TIME_BASE;
     const double start = base + subtitle.start_display_time / 1000.0;
     const bool has_end = subtitle.end_display_time > subtitle.start_display_time && subtitle.end_display_time != UINT32_MAX;
-    return cue{start, has_end ? base + subtitle.end_display_time / 1000.0 : start + k_default_duration_seconds, lines.join('\n')};
+    const double end = base + subtitle.end_display_time / 1000.0;
+    if (is_picture_)
+    {
+        // 没有结束时间的图片一直显示到下一条。
+        const std::lock_guard<std::mutex> lock(mutex_);
+        pictures_.add(subtitle, start, has_end ? end : std::numeric_limits<double>::infinity(), QSize(codec_ctx_->width, codec_ctx_->height));
+        return std::nullopt;
+    }
+
+    const double text_end = has_end ? end : start + k_default_duration_seconds;
+    QStringList lines;
+    for (unsigned index = 0; index < subtitle.num_rects; ++index)
+    {
+        if (const char *event = subtitle.rects[index]->ass; event != nullptr)
+        {
+            lines.append(event_text(event));
+            if (script_ != nullptr)
+            {
+                script_->add_event(event, start, text_end - start);
+            }
+        }
+    }
+    lines.removeAll(QString());
+    return lines.isEmpty() ? std::nullopt : std::optional<cue>({start, text_end, lines.join('\n')});
 }
 
 void subtitle_track::decode(AVPacket *packet)
@@ -246,4 +274,14 @@ QString subtitle_track::text_at(double position) const
         }
     }
     return lines.join('\n');
+}
+
+subtitle_image subtitle_track::image_at(double position, const subtitle_layout &layout)
+{
+    if (script_ != nullptr)
+    {
+        return script_->render(position, layout);
+    }
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return pictures_.render(position, layout);
 }

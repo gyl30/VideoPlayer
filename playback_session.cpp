@@ -109,16 +109,29 @@ bool playback_session::open_audio(const playback_options &options)
 
 void playback_session::open_subtitles(const std::string &path)
 {
+    ass_engine_ = ass_engine::create();
+    for (int index = 0; ass_engine_ != nullptr && index < demuxer_.stream_count(); ++index)
+    {
+        // 影片附带的字体，字幕中的特殊字形依赖它们。
+        const AVStream *stream = demuxer_.stream(index);
+        const AVCodecParameters *par = stream->codecpar;
+        if (par->codec_type == AVMEDIA_TYPE_ATTACHMENT && (par->codec_id == AV_CODEC_ID_TTF || par->codec_id == AV_CODEC_ID_OTF) &&
+            par->extradata_size > 0)
+        {
+            const AVDictionaryEntry *name = av_dict_get(stream->metadata, "filename", nullptr, 0);
+            ass_engine_->add_font(name != nullptr ? name->value : "font", reinterpret_cast<const char *>(par->extradata), par->extradata_size);
+        }
+    }
     for (const subtitle_file &file : find_subtitle_files(QString::fromStdString(path)))
     {
-        if (auto track = subtitle_track::from_file(file.path, {normalize_language(file.language), file.name}); track != nullptr)
+        if (auto track = subtitle_track::from_file(file.path, {normalize_language(file.language), file.name}, ass_engine_); track != nullptr)
         {
             subtitles_.push_back(std::move(track));
         }
     }
     for (int index = 0; index < demuxer_.stream_count(); ++index)
     {
-        if (auto track = subtitle_track::from_stream(demuxer_.stream(index)); track != nullptr)
+        if (auto track = subtitle_track::from_stream(demuxer_.stream(index), ass_engine_); track != nullptr)
         {
             subtitles_.push_back(std::move(track));
         }
@@ -129,8 +142,8 @@ void playback_session::open_subtitles(const std::string &path)
 int playback_session::load_subtitle(const QString &path)
 {
     const auto loaded = std::find_if(subtitles_.begin(), subtitles_.end(), [&path](const auto &track) { return track->path() == path; });
-    auto track =
-        subtitle_track::from_file(path, loaded != subtitles_.end() ? (*loaded)->label() : track_label{QString(), QFileInfo(path).fileName()});
+    auto track = subtitle_track::from_file(
+        path, loaded != subtitles_.end() ? (*loaded)->label() : track_label{QString(), QFileInfo(path).fileName()}, ass_engine_);
     if (track == nullptr)
     {
         return -1;

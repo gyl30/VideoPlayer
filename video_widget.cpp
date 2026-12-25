@@ -432,28 +432,9 @@ void video_widget::paintGL()
         program_->setUniformValue(matrix_uniform_loc_, get_color_matrix(raw->colorspace, raw->color_range));
     }
 
-    const int widget_width = std::max(width(), 1);
-    const int widget_height = std::max(height(), 1);
-    const AVRational aspect = display_aspect(raw);
-    const bool sideways = rotation_ % 180 != 0;
-    const display_rect rect = sideways ? calculate_display_rect(widget_width, widget_height, tex_height_, tex_width_, av_inv_q(aspect))
-                                       : calculate_display_rect(widget_width, widget_height, tex_width_, tex_height_, aspect);
-
-    auto x_scale = static_cast<GLfloat>(static_cast<double>(rect.width) / static_cast<double>(widget_width));
-    auto y_scale = static_cast<GLfloat>(static_cast<double>(rect.height) / static_cast<double>(widget_height));
-    if (fit_ == picture_fit::stretch)
-    {
-        x_scale = 1.0F;
-        y_scale = 1.0F;
-    }
-    else if (fit_ == picture_fit::crop)
-    {
-        // 放大到较窄的一边也占满，超出控件的部分不会显示。
-        const GLfloat zoom = 1.0F / std::min(x_scale, y_scale);
-        x_scale *= zoom;
-        y_scale *= zoom;
-    }
-
+    const QSizeF scale = picture_scale();
+    const auto x_scale = static_cast<GLfloat>(scale.width());
+    const auto y_scale = static_cast<GLfloat>(scale.height());
     if (x_scale < 1.0F || y_scale < 1.0F)
     {
         upload_ambient_light(raw);
@@ -464,6 +445,45 @@ void video_widget::paintGL()
     program_->setUniformValue("sampleScale", high_depth ? 65535.0F / 1020.0F : 1.0F);
     draw_picture(textures_, x_scale, y_scale, 1.0F);
     program_->release();
+}
+
+QSizeF video_widget::picture_scale() const
+{
+    const AVFrame *raw = current_frame_->raw();
+    if (fit_ == picture_fit::stretch)
+    {
+        return {1.0, 1.0};
+    }
+    const int widget_width = std::max(width(), 1);
+    const int widget_height = std::max(height(), 1);
+    const AVRational aspect = display_aspect(raw);
+    const bool sideways = rotation_ % 180 != 0;
+    const display_rect rect = sideways ? calculate_display_rect(widget_width, widget_height, raw->height, raw->width, av_inv_q(aspect))
+                                       : calculate_display_rect(widget_width, widget_height, raw->width, raw->height, aspect);
+    const QSizeF scale(static_cast<double>(rect.width) / widget_width, static_cast<double>(rect.height) / widget_height);
+    // 裁剪时放大到较窄的一边也占满，超出控件的部分不会显示。
+    return fit_ == picture_fit::crop ? scale / std::min(scale.width(), scale.height()) : scale;
+}
+
+QRect video_widget::picture_rect() const
+{
+    if (!has_frame())
+    {
+        return {};
+    }
+    const QSizeF scale = picture_scale();
+    const QSizeF size(width() * scale.width(), height() * scale.height());
+    return QRectF((width() - size.width()) / 2.0, (height() - size.height()) / 2.0, size.width(), size.height()).toRect();
+}
+
+QSize video_widget::picture_size() const
+{
+    if (!has_frame())
+    {
+        return {};
+    }
+    const QSize size(current_frame_->raw()->width, current_frame_->raw()->height);
+    return rotation_ % 180 != 0 ? size.transposed() : size;
 }
 
 void video_widget::upload_ambient_light(const AVFrame *frame)

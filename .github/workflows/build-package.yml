@@ -53,6 +53,7 @@ jobs:
             qt6-base-dev \
             qt6-base-dev-tools \
             libqt6svg6-dev \
+            libass-dev \
             libsdl2-dev \
             libavformat-dev \
             libavcodec-dev \
@@ -125,6 +126,7 @@ jobs:
                 linux-headers \
                 qt6-qtbase-dev \
                 qt6-qtsvg-dev \
+                libass-dev \
                 sdl2-dev \
                 ffmpeg-dev
               cmake -S . -B build-musl -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -179,7 +181,7 @@ jobs:
                 apt-get update
                 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                   cmake make g++ pkg-config file ffmpeg qt6-base-dev libqt6opengl6-dev \
-                  libqt6svg6-dev libsdl2-dev libavformat-dev libavcodec-dev \
+                  libqt6svg6-dev libass-dev libsdl2-dev libavformat-dev libavcodec-dev \
                   libavutil-dev libavfilter-dev libswscale-dev
               else
                 if [[ -f /etc/rocky-release ]]; then
@@ -187,7 +189,7 @@ jobs:
                   dnf config-manager --set-enabled crb
                 fi
                 dnf install -y cmake make gcc-c++ pkgconf-pkg-config rpm-build ffmpeg-free \
-                  qt6-qtbase-devel qt6-qtsvg-devel SDL2-devel \
+                  qt6-qtbase-devel qt6-qtsvg-devel SDL2-devel libass-devel \
                   libavformat-free-devel libavcodec-free-devel libavutil-free-devel \
                   libavfilter-free-devel libswscale-free-devel
               fi
@@ -225,7 +227,7 @@ jobs:
       - name: Install dependencies
         run: |
           brew update
-          brew install cmake ninja pkg-config qt ffmpeg sdl2 dylibbundler
+          brew install cmake ninja pkg-config qt ffmpeg sdl2 libass dylibbundler
 
       - name: Configure
         run: |
@@ -279,6 +281,7 @@ jobs:
             mingw-w64-x86_64-qt6-tools
             mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-ffmpeg
+            mingw-w64-x86_64-libass
             p7zip
 
       - name: Configure

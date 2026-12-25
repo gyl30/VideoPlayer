@@ -45,6 +45,10 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     // 设置当前媒体的顺时针旋转角度（90 的倍数）和容器像素宽高比，容器比例无效时采用帧自带的比例。
     void set_stream_display(int rotation, AVRational sample_aspect_ratio);
     void set_picture_fit(picture_fit fit);
+    // 画面在控件中的位置，裁剪填满时会超出控件；没有画面时为空。
+    [[nodiscard]] QRect picture_rect() const;
+    // 旋转后的影片尺寸。
+    [[nodiscard]] QSize picture_size() const;
     // 按屏幕显示的颜色、比例和方向生成当前画面，没有画面时返回空图像。
     [[nodiscard]] QImage capture_frame() const;
 
@@ -58,6 +62,8 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
 
    private:
     void cleanup_gl_resources();
+    // 画面占控件宽高的比例。
+    [[nodiscard]] QSizeF picture_scale() const;
     [[nodiscard]] AVRational display_aspect(const AVFrame *frame) const;
     void upload_ambient_light(const AVFrame *frame);
     // 用指定的三个分量纹理绘制居中矩形，比例相对于整个控件。
