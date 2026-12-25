@@ -66,13 +66,28 @@ QList<subtitle_file> find_subtitle_files(const QString &media_path)
         const QString name = file.fileName().mid(prefix.size());
         if (file.fileName().startsWith(prefix) && pattern.match(name).hasMatch())
         {
-            files.append({file.absoluteFilePath(), name});
+            files.append({file.absoluteFilePath(), name, name.contains('.') ? name.section('.', 0, 0) : QString()});
         }
     }
     std::stable_sort(files.begin(),
                      files.end(),
-                     [](const subtitle_file &lhs, const subtitle_file &rhs) { return !lhs.name.contains('.') && rhs.name.contains('.'); });
+                     [](const subtitle_file &lhs, const subtitle_file &rhs) { return lhs.language.isEmpty() && !rhs.language.isEmpty(); });
     return files;
+}
+
+bool is_subtitle_file(const QString &path)
+{
+    static const QSet<QString> extensions = {"srt", "ass", "ssa"};
+    return extensions.contains(QFileInfo(path).suffix().toLower());
+}
+
+QString subtitle_file_dialog_filter() { return QStringLiteral("字幕文件 (*.srt *.ass *.ssa)"); }
+
+QString subtitle_file_from_urls(const QList<QUrl> &urls)
+{
+    const auto found =
+        std::find_if(urls.cbegin(), urls.cend(), [](const QUrl &url) { return url.isLocalFile() && is_subtitle_file(url.toLocalFile()); });
+    return found != urls.cend() ? found->toLocalFile() : QString();
 }
 
 QStringList collect_media_files_from_directory(const QString &directory_path)

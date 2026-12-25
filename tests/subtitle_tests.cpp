@@ -31,13 +31,18 @@ class subtitle_tests : public QObject
     void embedded_after_seek();
     void subtitle_file_is_shown();
     void menu_switches_tracks();
-    void no_subtitle_disables_menu();
+    void no_subtitle_only_offers_loading();
+    void dropped_file_is_loaded();
+    void unreadable_drop_reports_error();
+    void shifted_by_keys();
+    void language_is_remembered();
     void fullscreen_controls_do_not_cover_subtitle();
 
    private:
     QString write_file(const QString &name, const QByteArray &content) const;
     void run_ffmpeg(const QStringList &arguments) const;
     void open_window(const QString &media_path);
+    [[nodiscard]] bool drop(const QString &path) const;
     [[nodiscard]] QWidget *overlay() const;
     [[nodiscard]] QString shown_text() const;
     [[nodiscard]] QMenu *subtitle_menu() const;
@@ -96,9 +101,9 @@ void subtitle_tests::srt_text()
     const QString path = write_file("sample.srt",
                                     "1\n00:00:01,000 --> 00:00:02,500\n<i>one</i>\ntwo\n\n"
                                     "2\n00:00:02,000 --> 00:00:03,000\nthree\n\n");
-    const auto track = subtitle_track::from_file(path, "srt");
+    const auto track = subtitle_track::from_file(path, {"eng", "srt"});
     QVERIFY(track != nullptr);
-    QCOMPARE(track->name(), QString("srt"));
+    QCOMPARE(track->label().name, QString("srt"));
     QCOMPARE(track->stream_index(), -1);
     QCOMPARE(track->text_at(0.9), QString());
     QCOMPARE(track->text_at(1.0), QString("one\ntwo"));
@@ -117,7 +122,7 @@ void subtitle_tests::ass_text()
                                     "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8\\pos(1,2)}Hello, world\\Nnext\\hline\n"
                                     "Dialogue: 1,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\blur3}Hello, world\\Nnext\\hline\n"
                                     "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}\n");
-    const auto track = subtitle_track::from_file(path, "ass");
+    const auto track = subtitle_track::from_file(path, {});
     QVERIFY(track != nullptr);
     QCOMPARE(track->text_at(1.5), QString("Hello, world\nnext line"));
     QCOMPARE(track->text_at(5.5), QString("later"));
@@ -148,7 +153,7 @@ void subtitle_tests::file_encoding()
         const bool bom = text.startsWith("\xef\xbb\xbf");
         content = (bom ? text.left(3) : QByteArray()) + timing + (bom ? text.mid(3) : text) + "\n";
     }
-    const auto track = subtitle_track::from_file(write_file("encoded.srt", content), "srt");
+    const auto track = subtitle_track::from_file(write_file("encoded.srt", content), {});
     QVERIFY(track != nullptr);
     QCOMPARE(track->text_at(0.5), QString::fromUtf8("中文字幕"));
 }
@@ -167,8 +172,8 @@ void subtitle_tests::unusable_files()
 {
     QFETCH(QString, name);
     QFETCH(QByteArray, content);
-    QVERIFY(subtitle_track::from_file(write_file(name, content), "bad") == nullptr);
-    QVERIFY(subtitle_track::from_file(directory_.filePath("missing.srt"), "missing") == nullptr);
+    QVERIFY(subtitle_track::from_file(write_file(name, content), {}) == nullptr);
+    QVERIFY(subtitle_track::from_file(directory_.filePath("missing.srt"), {}) == nullptr);
 }
 
 void subtitle_tests::same_name_files()
@@ -202,8 +207,8 @@ void subtitle_tests::embedded_tracks()
     playback_session session;
     QVERIFY(session.open(directory_.filePath(file).toStdString(), {}));
     QCOMPARE(session.subtitles().size(), size_t(2));
-    QCOMPARE(session.subtitles()[0]->name(), QString("英语"));
-    QCOMPARE(session.subtitles()[1]->name(), QString("中文"));
+    QCOMPARE(session.subtitles()[0]->label().name, QString("英语"));
+    QCOMPARE(session.subtitles()[1]->label().name, QString("中文"));
     QTRY_COMPARE(session.subtitles()[0]->text_at(1.0), QString("first early"));
     QCOMPARE(session.subtitles()[1]->text_at(1.0), QString("second"));
 }
@@ -236,6 +241,19 @@ void subtitle_tests::open_window(const QString &media_path)
     QVERIFY(QTest::qWaitForWindowActive(window_.get()));
     QVERIFY(QMetaObject::invokeMethod(window_.get(), "on_toggle_pause", Qt::DirectConnection));
     QVERIFY(window_->findChild<QSlider *>("seekSlider")->isEnabled());
+}
+
+bool subtitle_tests::drop(const QString &path) const
+{
+    QMimeData data;
+    data.setUrls({QUrl::fromLocalFile(path)});
+    QDragEnterEvent enter(QPoint(50, 50), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    enter.ignore();
+    QApplication::sendEvent(window_.get(), &enter);
+    QDropEvent event(QPointF(50, 50), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    event.ignore();
+    QApplication::sendEvent(window_.get(), &event);
+    return enter.isAccepted() && event.isAccepted();
 }
 
 QWidget *subtitle_tests::overlay() const
@@ -298,7 +316,7 @@ void subtitle_tests::menu_switches_tracks()
             names.append(action->text().section('\t', 0, 0));
         }
     }
-    QCOMPARE(names, QStringList({"不显示", "英语", "中文"}));
+    QCOMPARE(names, QStringList({"不显示", "英语", "中文", "载入字幕文件…", "字幕提前 0.2 秒", "字幕推后 0.2 秒", "恢复字幕时间"}));
     // 影片把中文标记为默认。
     QTRY_COMPARE(shown_text(), QString("second"));
     QVERIFY(subtitle_menu()->actions().at(3)->isChecked());
@@ -320,13 +338,89 @@ void subtitle_tests::menu_switches_tracks()
     QVERIFY(subtitle_menu()->actions().at(0)->isChecked());
 }
 
-void subtitle_tests::no_subtitle_disables_menu()
+void subtitle_tests::no_subtitle_only_offers_loading()
 {
     open_window(directory_.filePath("plain.mkv"));
-    QVERIFY(!subtitle_menu()->isEnabled());
+    QCOMPARE(subtitle_menu()->actions().size(), 1);
+    QCOMPARE(subtitle_menu()->actions().front()->text(), QString("载入字幕文件…"));
     QTest::keyClick(window_.get(), Qt::Key_T, Qt::ControlModifier);
+    QTest::keyClick(window_.get(), Qt::Key_BracketLeft);
     QTest::qWait(100);
     QCOMPARE(shown_text(), QString());
+}
+
+void subtitle_tests::dropped_file_is_loaded()
+{
+    const QString path = write_file("other name.srt", "1\n00:00:00,000 --> 00:00:29,000\ndropped\n");
+    open_window(directory_.filePath("srt.mkv"));
+    QTRY_COMPARE(shown_text(), QString("second"));
+    QTest::keyClick(window_.get(), Qt::Key_T, Qt::ControlModifier);
+    QVERIFY(drop(path));
+    QTRY_COMPARE(shown_text(), QString("dropped"));
+    const qsizetype count = subtitle_menu()->actions().size();
+
+    // 修改后再次拖入会重新读取，不会多出一条。
+    write_file("other name.srt", "1\n00:00:00,000 --> 00:00:29,000\nedited\n");
+    QVERIFY(drop(path));
+    QTRY_COMPARE(shown_text(), QString("edited"));
+    QCOMPARE(subtitle_menu()->actions().size(), count);
+    // 不影响内嵌字幕继续读取。
+    subtitle_menu()->actions().at(2)->trigger();
+    QCOMPARE(shown_text(), QString("first early"));
+}
+
+void subtitle_tests::unreadable_drop_reports_error()
+{
+    const QString path = write_file("broken.srt", "nothing");
+    open_window(directory_.filePath("srt.mkv"));
+    bool reported = false;
+    QTimer::singleShot(300,
+                       this,
+                       [&reported]()
+                       {
+                           if (auto *dialog = QApplication::activeModalWidget(); dialog != nullptr)
+                           {
+                               reported = true;
+                               dialog->close();
+                           }
+                       });
+    QVERIFY(drop(path));
+    QTRY_VERIFY(reported);
+    QTRY_COMPARE(shown_text(), QString("second"));
+}
+
+void subtitle_tests::shifted_by_keys()
+{
+    const QString path = write_file("late.srt", "1\n00:00:12,000 --> 00:00:29,000\nlate\n");
+    open_window(directory_.filePath("plain.mkv"));
+    QVERIFY(drop(path));
+    QTRY_VERIFY(subtitle_menu()->actions().size() > 4);
+    QCOMPARE(shown_text(), QString());
+    const QAction *reset = subtitle_menu()->actions().back();
+    QVERIFY(!reset->isEnabled());
+    for (int i = 0; i < 60; ++i)
+    {
+        QTest::keyClick(window_.get(), Qt::Key_BracketLeft);
+    }
+    QCOMPARE(shown_text(), QString("late"));
+    QVERIFY(reset->isEnabled());
+    for (int i = 0; i < 30; ++i)
+    {
+        QTest::keyClick(window_.get(), Qt::Key_BracketRight);
+    }
+    QCOMPARE(shown_text(), QString());
+    subtitle_menu()->actions().back()->trigger();
+    QVERIFY(!reset->isEnabled());
+}
+
+void subtitle_tests::language_is_remembered()
+{
+    open_window(directory_.filePath("srt.mkv"));
+    QTRY_COMPARE(shown_text(), QString("second"));
+    subtitle_menu()->actions().at(2)->trigger();
+    open_window(directory_.filePath("ass.mkv"));
+    QVERIFY(subtitle_menu()->actions().at(2)->isChecked());
+    QTRY_COMPARE(shown_text(), QString("first early"));
 }
 
 void subtitle_tests::fullscreen_controls_do_not_cover_subtitle()

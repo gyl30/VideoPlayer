@@ -29,6 +29,8 @@ class demuxer
 
     // 音频无法播放时调用，须在 run 之前；此后音频流视同不存在，避免无人消费的队列堵住读取。
     void disable_audio();
+    // 指定开始播放时的音频流，须在 run 之前调用。
+    void set_initial_audio(int stream_index);
     // 换用另一条音频流，在下一次跳转时生效。
     void select_audio(int stream_index);
 

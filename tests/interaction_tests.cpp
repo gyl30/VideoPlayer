@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QLabel>
 #include <QMenu>
 #include <QPushButton>
 #include <QSettings>
@@ -31,6 +32,7 @@ class interaction_tests : public QObject
     void more_menu_toggles_match_shortcuts();
     void starts_without_focused_button();
     void seek_focus_is_visible();
+    void seek_shows_hovered_time();
     void focus_is_visible_data();
     void focus_is_visible();
     void mouse_click_keeps_focus();
@@ -389,6 +391,38 @@ void interaction_tests::seek_focus_is_visible()
     // 只有滑块变化，轨道上方仍是背景色。
     QCOMPARE(focused.pixel(slider->width() / 2, 0), normal.pixel(slider->width() / 2, 0));
     QVERIFY(QColor(normal.pixel(slider->width() / 2, 0)) != QColor("#07c160"));
+}
+
+void interaction_tests::seek_shows_hovered_time()
+{
+    auto *slider = window_->findChild<QSlider *>("seekSlider");
+    const auto hover = [slider](double ratio)
+    {
+        const QPointF position(slider->width() * ratio, 8);
+        QMouseEvent move(QEvent::MouseMove, position, slider->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(slider, &move);
+        return slider->window()->findChild<QLabel *>("seekTimeTip");
+    };
+    play();
+    const QPointer<QLabel> tip = hover(0.5);
+    QVERIFY(tip != nullptr && tip->isVisible());
+    QCOMPARE(tip->text(), QString("00:00:30"));
+    QVERIFY(tip->geometry().bottom() < slider->mapTo(window_.get(), QPoint()).y());
+    // 只显示时间，不改变播放位置。
+    QVERIFY(slider->value() < 5);
+    hover(1.0);
+    QVERIFY(window_->rect().contains(tip->geometry()));
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(slider, &leave);
+    QVERIFY(!tip->isVisible());
+
+    QTest::keyClick(window_.get(), Qt::Key_F);
+    QVERIFY(slider->window() != window_.get());
+    QLabel *fullscreen_tip = hover(0.25);
+    QVERIFY(fullscreen_tip != nullptr && fullscreen_tip->isVisible());
+    QCOMPARE(fullscreen_tip->text(), QString("00:00:15"));
+    QVERIFY(QMetaObject::invokeMethod(window_.get(), "on_stop_pressed", Qt::DirectConnection));
+    QVERIFY(!fullscreen_tip->isVisible());
 }
 
 void interaction_tests::focus_is_visible_data()

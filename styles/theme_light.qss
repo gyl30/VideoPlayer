@@ -23,7 +23,8 @@ QDialog QLabel#dialogTitleLabel {
     color: #1a1a1a;
 }
 
-QToolTip {
+QToolTip,
+QLabel#seekTimeTip {
     background: #ffffff;
     color: #1a1a1a;
     border: 1px solid #b0b4b8;

@@ -17,10 +17,16 @@ struct subtitle_file
     QString path;
     // 去掉与媒体文件相同的部分，如 srt、zh.ass。
     QString name;
+    // 名称中的语言标记，没有时为空。
+    QString language;
 };
 
 // 与媒体文件同目录同名的字幕，名称中可带语言标记，完全同名的排在前面。
 QList<subtitle_file> find_subtitle_files(const QString &media_path);
+bool is_subtitle_file(const QString &path);
+QString subtitle_file_dialog_filter();
+// 拖入的内容中首个字幕文件，没有时为空。
+QString subtitle_file_from_urls(const QList<QUrl> &urls);
 QStringList collect_media_files_from_directory(const QString &directory_path);
 // 展开目录并去掉重复项和不支持的文件。
 QStringList local_media_files_from_urls(const QList<QUrl> &urls);

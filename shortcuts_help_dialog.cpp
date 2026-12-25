@@ -14,6 +14,7 @@ void show_shortcuts_help_dialog(QWidget *parent)
                                                            {"Ctrl+L", "顺播开关"},
                                                            {"Ctrl+I", "媒体信息浮层"},
                                                            {"Ctrl+T", "显示 / 隐藏字幕"},
+                                                           {"[ / ]", "字幕提前 / 推后 0.2 秒"},
                                                            {"?", "显示快捷键说明"},
                                                            {"Space", "播放/暂停"},
                                                            {"Left / Right", "快退 / 快进 15 秒"},

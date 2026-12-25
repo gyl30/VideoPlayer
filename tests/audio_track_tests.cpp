@@ -36,6 +36,7 @@ class audio_track_tests : public QObject
     void switched_track_plays_to_end();
     void menu_switches_track();
     void single_track_disables_menu();
+    void language_is_remembered();
 
    private:
     void make_media(const QStringList &arguments) const;
@@ -148,7 +149,7 @@ void audio_track_tests::lists_tracks()
     QStringList names;
     for (const audio_track &track : session.audio_tracks())
     {
-        names.append(track.name);
+        names.append(track.description);
     }
     QCOMPARE(names, QStringList({"中文（AAC · 2 声道）", "英语 Q & A（AC3 · 1 声道）", "音轨 3（AAC · 1 声道）"}));
 }
@@ -294,6 +295,22 @@ void audio_track_tests::single_track_disables_menu()
 {
     open_window(path("single.mkv"));
     QVERIFY(!audio_menu()->isEnabled());
+}
+
+void audio_track_tests::language_is_remembered()
+{
+    open_window(path("tracks.mkv"));
+    audio_menu()->actions().at(1)->trigger();
+    window_.reset();
+    open_window(path("tracks.mp4"));
+    QVERIFY(audio_menu()->actions().at(1)->isChecked());
+    QTRY_VERIFY(heard_frequency() > 300.0 && heard_frequency() < 1200.0);
+
+    // 选用没有标记的音轨后恢复自动选择。
+    audio_menu()->actions().at(2)->trigger();
+    window_.reset();
+    open_window(path("tracks.mkv"));
+    QVERIFY(audio_menu()->actions().at(0)->isChecked());
 }
 
 QTEST_MAIN(audio_track_tests)

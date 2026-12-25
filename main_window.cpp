@@ -64,6 +64,10 @@ constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
 constexpr int k_volume_save_delay_ms = 500;
 constexpr int k_subtitle_interval_ms = 40;
+constexpr int k_subtitle_delay_step_ms = 200;
+constexpr int k_max_subtitle_delay_ms = 600000;
+constexpr const char *k_audio_track_key = "playback/audio_track";
+constexpr const char *k_subtitle_track_key = "playback/subtitle_track";
 constexpr int k_sequential_failure_limit = 20;
 constexpr double k_seek_step_seconds = 15.0;
 constexpr int k_volume_step = 5;
@@ -102,6 +106,15 @@ QAction *add_choice(QMenu *menu, QActionGroup *group, const QString &text, bool 
 
 // 菜单把 & 当作快捷键标记，来自文件的名称须转义。
 QString menu_text(QString name) { return name.replace('&', "&&"); }
+
+track_label load_track_choice(const char *key)
+{
+    const QStringList saved = open_settings().value(key).toStringList();
+    return {saved.value(0), saved.value(1)};
+}
+
+// 没有语言和标题的音轨在其他影片中认不出来，选用后恢复自动选择。
+void save_track_choice(const char *key, const track_label &label) { open_settings().setValue(key, QStringList{label.language, label.name}); }
 
 #ifdef Q_OS_WIN
 void apply_windows_fallback_background(QWidget *widget, const QColor &color)
@@ -1066,6 +1079,8 @@ void main_window::install_playback_shortcuts(QWidget *target)
                      });
     install_shortcut(Qt::CTRL | Qt::Key_I, [this]() { media_info_action_->toggle(); });
     install_shortcut(Qt::CTRL | Qt::Key_T, &main_window::toggle_subtitles);
+    install_shortcut(Qt::Key_BracketLeft, [this]() { shift_subtitle(-k_subtitle_delay_step_ms); });
+    install_shortcut(Qt::Key_BracketRight, [this]() { shift_subtitle(k_subtitle_delay_step_ms); });
     install_shortcut(QKeySequence(QStringLiteral("?")), &main_window::show_shortcuts_help);
 }
 
@@ -1262,16 +1277,17 @@ void main_window::update_audio_menu()
     const QList<audio_track> tracks = session_ != nullptr ? session_->audio_tracks() : QList<audio_track>();
     for (const audio_track &track : tracks)
     {
-        QAction *action = add_choice(audio_menu_, audio_group_, menu_text(track.name), track.stream_index == session_->media().audio_index());
+        QAction *action = add_choice(audio_menu_, audio_group_, menu_text(track.description), track.stream_index == session_->media().audio_index());
         // 再次点选当前音轨不会触发 toggled，避免多余的跳转。
         connect(action,
                 &QAction::toggled,
                 this,
-                [this, index = track.stream_index](bool checked)
+                [this, track](bool checked)
                 {
                     if (checked)
                     {
-                        select_audio_track(index);
+                        save_track_choice(k_audio_track_key, track.label);
+                        select_audio_track(track.stream_index);
                     }
                 });
     }
@@ -1286,37 +1302,146 @@ void main_window::select_audio_track(int stream_index)
     request_seek(pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position(), false);
 }
 
+void main_window::choose_subtitle()
+{
+    subtitle_index_ = -1;
+    subtitle_delay_ms_ = 0;
+    if (session_ == nullptr || session_->subtitles().empty())
+    {
+        return;
+    }
+
+    const auto &tracks = session_->subtitles();
+    const auto index_of = [&tracks](auto condition)
+    {
+        const auto found = std::find_if(tracks.cbegin(), tracks.cend(), condition);
+        return found != tracks.cend() ? static_cast<int>(found - tracks.cbegin()) : -1;
+    };
+    QList<track_label> labels;
+    for (const auto &track : tracks)
+    {
+        labels.append(track->label());
+    }
+    // 依次为：与影片完全同名的文件、上次选用的语言、其他字幕文件、影片标记为默认的一条。
+    for (const int index : {index_of([](const auto &track) { return track->stream_index() < 0 && track->label().language.isEmpty(); }),
+                            find_track(labels, load_track_choice(k_subtitle_track_key)),
+                            index_of([](const auto &track) { return track->stream_index() < 0; }),
+                            index_of([](const auto &track) { return track->is_default(); }),
+                            0})
+    {
+        if (index >= 0)
+        {
+            subtitle_index_ = index;
+            return;
+        }
+    }
+}
+
 void main_window::update_subtitle_menu()
 {
     subtitle_menu_->clear();
-    subtitle_index_ = -1;
-    const auto add_action = [this](const QString &text, bool checked, auto handler)
-    { connect(add_choice(subtitle_menu_, subtitle_group_, text, checked), &QAction::triggered, this, handler); };
-
-    if (session_ != nullptr && !session_->subtitles().empty())
+    subtitle_menu_->setEnabled(has_video());
+    if (!has_video())
     {
-        const auto &tracks = session_->subtitles();
-        // 优先使用字幕文件，其次是影片标记为默认的一条。
-        const auto preferred =
-            std::find_if(tracks.cbegin(), tracks.cend(), [](const auto &track) { return track->stream_index() < 0 || track->is_default(); });
-        subtitle_index_ = preferred != tracks.cend() ? static_cast<int>(preferred - tracks.cbegin()) : 0;
+        return;
+    }
 
-        add_action("不显示\tCtrl+T", !subtitles_visible_, [this]() { set_subtitles_visible(false); });
+    const auto &tracks = session_->subtitles();
+    if (!tracks.empty())
+    {
+        connect(add_choice(subtitle_menu_, subtitle_group_, "不显示\tCtrl+T", !subtitles_visible_),
+                &QAction::triggered,
+                this,
+                [this]() { set_subtitles_visible(false); });
         subtitle_menu_->addSeparator();
-        for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
-        {
-            const subtitle_track &track = *tracks[static_cast<size_t>(index)];
-            add_action(menu_text(track.stream_index() < 0 ? QString("字幕文件 %1").arg(track.name()) : track.name()),
-                       subtitles_visible_ && index == subtitle_index_,
-                       [this, index]()
-                       {
-                           subtitle_index_ = index;
-                           set_subtitles_visible(true);
-                       });
-        }
         subtitle_timer_->start();
     }
-    subtitle_menu_->setEnabled(subtitle_index_ >= 0);
+    int number = 0;
+    for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
+    {
+        const subtitle_track &track = *tracks[static_cast<size_t>(index)];
+        QString name = "字幕文件 " + track.label().name;
+        if (track.stream_index() >= 0)
+        {
+            ++number;
+            name = track.label().name.isEmpty() ? QString("字幕 %1").arg(number) : track.label().name;
+        }
+        connect(add_choice(subtitle_menu_, subtitle_group_, menu_text(name), subtitles_visible_ && index == subtitle_index_),
+                &QAction::triggered,
+                this,
+                [this, index]()
+                {
+                    subtitle_index_ = index;
+                    save_track_choice(k_subtitle_track_key, session_->subtitles()[static_cast<size_t>(index)]->label());
+                    set_subtitles_visible(true);
+                });
+    }
+
+    if (!tracks.empty())
+    {
+        subtitle_menu_->addSeparator();
+    }
+    // 载入后会重建菜单，须等本次点击处理完。
+    connect(subtitle_menu_->addAction("载入字幕文件…"), &QAction::triggered, this, &main_window::on_load_subtitle, Qt::QueuedConnection);
+    if (!tracks.empty())
+    {
+        connect(subtitle_menu_->addAction("字幕提前 0.2 秒\t["), &QAction::triggered, this, [this]() { shift_subtitle(-k_subtitle_delay_step_ms); });
+        connect(subtitle_menu_->addAction("字幕推后 0.2 秒\t]"), &QAction::triggered, this, [this]() { shift_subtitle(k_subtitle_delay_step_ms); });
+        QAction *reset = subtitle_menu_->addAction("恢复字幕时间");
+        reset->setEnabled(subtitle_delay_ms_ != 0);
+        connect(reset, &QAction::triggered, this, [this]() { shift_subtitle(-subtitle_delay_ms_); });
+        connect(this, &main_window::subtitle_delay_changed, reset, [reset](int delay_ms) { reset->setEnabled(delay_ms != 0); });
+    }
+}
+
+void main_window::on_load_subtitle()
+{
+    if (!has_video())
+    {
+        return;
+    }
+    const QString path =
+        QFileDialog::getOpenFileName(current_window(), "载入字幕文件", QFileInfo(current_media_path_).path(), subtitle_file_dialog_filter());
+    if (!path.isEmpty())
+    {
+        load_subtitle_file(path);
+    }
+}
+
+void main_window::load_subtitle_file(const QString &path)
+{
+    // 选择文件期间播放可能已经结束。
+    if (!has_video())
+    {
+        return;
+    }
+    const int index = session_->load_subtitle(path);
+    if (index < 0)
+    {
+        show_error_message(current_window(), "无法读取字幕文件");
+        return;
+    }
+    LOG_INFO("subtitle file loaded {}", path.toStdString());
+    subtitle_index_ = index;
+    set_subtitles_visible(true);
+    update_subtitle_menu();
+}
+
+void main_window::shift_subtitle(int milliseconds)
+{
+    if (subtitle_index_ < 0)
+    {
+        QToolTip::showText(QCursor::pos(), "当前没有字幕", current_window());
+        return;
+    }
+    subtitle_delay_ms_ = std::clamp(subtitle_delay_ms_ + milliseconds, -k_max_subtitle_delay_ms, k_max_subtitle_delay_ms);
+    emit subtitle_delay_changed(subtitle_delay_ms_);
+    const QString seconds = QString::number(std::abs(subtitle_delay_ms_) / 1000.0, 'f', 1);
+    QToolTip::showText(
+        QCursor::pos(),
+        subtitle_delay_ms_ == 0 ? "字幕时间已恢复" : QString(subtitle_delay_ms_ < 0 ? "字幕提前 %1 秒" : "字幕推后 %1 秒").arg(seconds),
+        current_window());
+    update_subtitle();
 }
 
 void main_window::set_subtitles_visible(bool visible)
@@ -1340,7 +1465,9 @@ void main_window::toggle_subtitles()
 void main_window::update_subtitle()
 {
     const bool visible = subtitle_index_ >= 0 && subtitles_visible_ && !audio_only_mode_;
-    const QString text = visible ? session_->subtitles()[static_cast<size_t>(subtitle_index_)]->text_at(session_->position()) : QString();
+    const QString text =
+        visible ? session_->subtitles()[static_cast<size_t>(subtitle_index_)]->text_at(session_->position() - subtitle_delay_ms_ / 1000.0)
+                : QString();
     // 全屏时控制栏浮在画面上，字幕移到它的上方。
     const int covered_height = is_video_fullscreen() && control_panel_->isVisible() ? control_panel_->height() : 0;
     subtitle_overlay_->show_text(text, video_frame_->rect(), covered_height);
@@ -1621,9 +1748,17 @@ bool main_window::handle_file_drop(QObject *watched, QEvent *event)
     }
 
     const QList<QUrl> urls = drop_event->mimeData()->urls();
+    const QString subtitle = has_video() ? subtitle_file_from_urls(urls) : QString();
     if (event->type() == QEvent::Drop)
     {
         const QStringList files = local_media_files_from_urls(urls);
+        if (files.isEmpty() && !subtitle.isEmpty())
+        {
+            // 读取失败会弹出提示，等拖放结束后再处理。
+            QMetaObject::invokeMethod(this, [this, subtitle]() { load_subtitle_file(subtitle); }, Qt::QueuedConnection);
+            drop_event->acceptProposedAction();
+            return true;
+        }
         if (files.isEmpty())
         {
             return false;
@@ -1631,7 +1766,7 @@ bool main_window::handle_file_drop(QObject *watched, QEvent *event)
         LOG_INFO("media files dropped count {}", files.size());
         open_files_into_playlist(active_playlist_id(), files);
     }
-    else if (!may_contain_media(urls))
+    else if (!may_contain_media(urls) && subtitle.isEmpty())
     {
         return false;
     }
@@ -2381,6 +2516,7 @@ void main_window::stop_play()
     subtitle_timer_->stop();
     session_.reset();
     update_audio_menu();
+    choose_subtitle();
     update_subtitle_menu();
     update_subtitle();
 
@@ -2405,7 +2541,8 @@ void main_window::stop_play()
 bool main_window::start_play(const QString &path)
 {
     auto session = std::make_unique<playback_session>();
-    if (!session->open(path.toStdString(), {hardware_decode_action_->isChecked(), playback_rate_, volume_meter_->value()}))
+    if (!session->open(path.toStdString(),
+                       {hardware_decode_action_->isChecked(), playback_rate_, volume_meter_->value(), load_track_choice(k_audio_track_key)}))
     {
         LOG_ERROR("failed to start play for {}", path.toStdString());
         duration_ = 0.0;
@@ -2423,6 +2560,7 @@ bool main_window::start_play(const QString &path)
         video_widget_->set_stream_display(media.rotation(media.video_index()), media.sample_aspect_ratio(media.video_index()));
     }
     update_audio_menu();
+    choose_subtitle();
     update_subtitle_menu();
     duration_ = media.duration();
     slider_seek_->setRange(0, static_cast<int>(duration_));

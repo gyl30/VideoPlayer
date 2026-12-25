@@ -62,6 +62,13 @@ void demuxer::disable_audio()
     audio_queue_ = nullptr;
 }
 
+void demuxer::set_initial_audio(int stream_index)
+{
+    audio_index_ = stream_index;
+    requested_audio_index_.store(stream_index);
+    audio_time_base_ = time_base(stream_index);
+}
+
 void demuxer::select_audio(int stream_index) { requested_audio_index_.store(stream_index); }
 
 void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std::move(cb); }
@@ -234,10 +241,7 @@ bool demuxer::open(const std::string &url, safe_queue<std::shared_ptr<media_pack
 
     start_time_ = fmt_ctx_->start_time != AV_NOPTS_VALUE ? fmt_ctx_->start_time : 0;
     video_index_ = av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-    audio_index_ = av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-
-    requested_audio_index_.store(audio_index_);
-    audio_time_base_ = time_base(audio_index_);
+    set_initial_audio(av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0));
 
     LOG_INFO("demuxer open success video index {} audio index {}", video_index_, audio_index_.load());
     return true;

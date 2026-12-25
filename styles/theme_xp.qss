@@ -31,7 +31,8 @@ QDialog QLabel#dialogTitleLabel {
     font-weight: 700;
 }
 
-QToolTip {
+QToolTip,
+QLabel#seekTimeTip {
     background: #ffffe1;
     color: #000000;
     border: 1px solid #000000;
@@ -436,4 +437,9 @@ QMenu::separator {
 
 QMenu::indicator:checked {
     background: #21a121;
+}
+
+/* 与选中行的蓝色背景区分开。 */
+QMenu::indicator:checked:selected {
+    background: #ffffff;
 }

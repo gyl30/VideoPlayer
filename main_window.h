@@ -49,6 +49,9 @@ class main_window : public QMainWindow
     // 激活窗口，把文件或目录加入当前播放列表并播放第一个。
     void open_media(const QList<QUrl> &urls);
 
+   signals:
+    void subtitle_delay_changed(int delay_ms);
+
    protected:
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -135,7 +138,11 @@ class main_window : public QMainWindow
     // 音轨与字幕
     void update_audio_menu();
     void select_audio_track(int stream_index);
+    void choose_subtitle();
     void update_subtitle_menu();
+    void on_load_subtitle();
+    void load_subtitle_file(const QString &path);
+    void shift_subtitle(int milliseconds);
     void set_subtitles_visible(bool visible);
     void toggle_subtitles();
     void update_subtitle();
@@ -276,6 +283,8 @@ class main_window : public QMainWindow
     bool subtitles_visible_ = true;
     // 当前媒体选用的字幕，没有字幕时为 -1。
     int subtitle_index_ = -1;
+    // 正数为推后显示，只对当前媒体有效。
+    int subtitle_delay_ms_ = 0;
 
     // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;

@@ -9,7 +9,6 @@
 #include <utility>
 #include "log.h"
 #include "scoped_exit.h"
-#include "stream_name.h"
 #include "subtitle_track.h"
 #include "text_encoding.h"
 
@@ -109,20 +108,20 @@ bool subtitle_track::open_decoder(const AVStream *stream)
     return avcodec_open2(codec_ctx_, codec, nullptr) >= 0;
 }
 
-std::unique_ptr<subtitle_track> subtitle_track::from_stream(const AVStream *stream, const QString &fallback_name)
+std::unique_ptr<subtitle_track> subtitle_track::from_stream(const AVStream *stream)
 {
     std::unique_ptr<subtitle_track> track(new subtitle_track());
     if (stream->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE || !track->open_decoder(stream))
     {
         return nullptr;
     }
-    track->name_ = stream_name(stream, fallback_name);
+    track->label_ = stream_label(stream);
     track->stream_index_ = stream->index;
     track->is_default_ = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
     return track;
 }
 
-std::unique_ptr<subtitle_track> subtitle_track::from_file(const QString &path, const QString &name)
+std::unique_ptr<subtitle_track> subtitle_track::from_file(const QString &path, const track_label &label)
 {
     QFile file(path);
     if (file.size() > k_max_file_size || !file.open(QIODevice::ReadOnly))
@@ -174,7 +173,8 @@ std::unique_ptr<subtitle_track> subtitle_track::from_file(const QString &path, c
         LOG_WARN("subtitle file has no text {}", path.toStdString());
         return nullptr;
     }
-    track->name_ = name;
+    track->label_ = label;
+    track->path_ = path;
     return track;
 }
 

@@ -1,8 +1,8 @@
+#include <QFileInfo>
 #include <algorithm>
 #include "log.h"
 #include "media_files.h"
 #include "playback_session.h"
-#include "stream_name.h"
 
 playback_session::~playback_session()
 {
@@ -39,6 +39,16 @@ bool playback_session::open(const std::string &path, const playback_options &opt
     {
         LOG_ERROR("failed to open demuxer");
         return false;
+    }
+    const QList<audio_track> audio = playable_audio_tracks();
+    QList<track_label> audio_labels;
+    for (const audio_track &track : audio)
+    {
+        audio_labels.append(track.label);
+    }
+    if (const int preferred = find_track(audio_labels, options.audio); preferred >= 0)
+    {
+        demuxer_.set_initial_audio(audio[preferred].stream_index);
     }
     if (!has_video() && demuxer_.audio_index() < 0)
     {
@@ -101,20 +111,14 @@ void playback_session::open_subtitles(const std::string &path)
 {
     for (const subtitle_file &file : find_subtitle_files(QString::fromStdString(path)))
     {
-        if (auto track = subtitle_track::from_file(file.path, file.name); track != nullptr)
+        if (auto track = subtitle_track::from_file(file.path, {normalize_language(file.language), file.name}); track != nullptr)
         {
             subtitles_.push_back(std::move(track));
         }
     }
-    int number = 0;
     for (int index = 0; index < demuxer_.stream_count(); ++index)
     {
-        const AVStream *stream = demuxer_.stream(index);
-        if (stream->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE)
-        {
-            continue;
-        }
-        if (auto track = subtitle_track::from_stream(stream, QString("字幕 %1").arg(++number)); track != nullptr)
+        if (auto track = subtitle_track::from_stream(demuxer_.stream(index)); track != nullptr)
         {
             subtitles_.push_back(std::move(track));
         }
@@ -122,14 +126,43 @@ void playback_session::open_subtitles(const std::string &path)
     LOG_INFO("playback session found {} subtitles", subtitles_.size());
 }
 
+int playback_session::load_subtitle(const QString &path)
+{
+    const auto loaded = std::find_if(subtitles_.begin(), subtitles_.end(), [&path](const auto &track) { return track->path() == path; });
+    auto track =
+        subtitle_track::from_file(path, loaded != subtitles_.end() ? (*loaded)->label() : track_label{QString(), QFileInfo(path).fileName()});
+    if (track == nullptr)
+    {
+        return -1;
+    }
+    const auto position = loaded - subtitles_.begin();
+    if (loaded != subtitles_.end())
+    {
+        *loaded = std::move(track);
+    }
+    else
+    {
+        subtitles_.push_back(std::move(track));
+    }
+    return static_cast<int>(position);
+}
+
 void playback_session::start_threads()
 {
+    std::vector<subtitle_track *> embedded;
+    for (const auto &track : subtitles_)
+    {
+        if (track->stream_index() >= 0)
+        {
+            embedded.push_back(track.get());
+        }
+    }
     demuxer_.set_subtitle_cb(
-        [this](AVPacket *packet)
+        [embedded = std::move(embedded)](AVPacket *packet)
         {
             const auto track = std::find_if(
-                subtitles_.cbegin(), subtitles_.cend(), [packet](const auto &item) { return item->stream_index() == packet->stream_index; });
-            if (track != subtitles_.cend())
+                embedded.cbegin(), embedded.cend(), [packet](const subtitle_track *item) { return item->stream_index() == packet->stream_index; });
+            if (track != embedded.cend())
             {
                 (*track)->decode(packet);
             }
@@ -162,13 +195,11 @@ void playback_session::start_threads()
     demux_thread_ = std::thread([this]() { demuxer_.run(); });
 }
 
-QList<audio_track> playback_session::audio_tracks() const
+QList<audio_track> playback_session::audio_tracks() const { return audio_backend_ != nullptr ? playable_audio_tracks() : QList<audio_track>(); }
+
+QList<audio_track> playback_session::playable_audio_tracks() const
 {
     QList<audio_track> tracks;
-    if (audio_backend_ == nullptr)
-    {
-        return tracks;
-    }
     int number = 0;
     for (int index = 0; index < demuxer_.stream_count(); ++index)
     {
@@ -183,9 +214,10 @@ QList<audio_track> playback_session::audio_tracks() const
         {
             continue;
         }
+        const track_label label = stream_label(demuxer_.stream(index));
         const QString codec = QString::fromUtf8(avcodec_get_name(par->codec_id)).toUpper();
-        tracks.append(
-            {index, QString("%1（%2 · %3 声道）").arg(stream_name(demuxer_.stream(index), QString("音轨 %1").arg(number)), codec).arg(channels)});
+        const QString name = label.name.isEmpty() ? QString("音轨 %1").arg(number) : label.name;
+        tracks.append({index, label, QString("%1（%2 · %3 声道）").arg(name, codec).arg(channels)});
     }
     return tracks;
 }
