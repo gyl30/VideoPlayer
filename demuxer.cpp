@@ -285,6 +285,19 @@ void demuxer::remove_start_offset(AVPacket *packet) const
     }
 }
 
+void demuxer::shift_audio(AVPacket *packet) const
+{
+    const int64_t shift = av_rescale_q(static_cast<int64_t>(audio_shift_ * AV_TIME_BASE), AV_TIME_BASE_Q, audio_time_base_);
+    if (packet->pts != AV_NOPTS_VALUE)
+    {
+        packet->pts += shift;
+    }
+    if (packet->dts != AV_NOPTS_VALUE)
+    {
+        packet->dts += shift;
+    }
+}
+
 int demuxer::seek_file(int64_t position)
 {
     return avformat_seek_file(fmt_ctx_, -1, INT64_MIN, position, INT64_MAX, AVSEEK_FLAG_BACKWARD);
@@ -392,7 +405,9 @@ void demuxer::run()
             if (target >= 0.0)
             {
                 LOG_INFO("demuxer performing seek to {}", target);
-                const auto seek_target = start_time_ + static_cast<int64_t>(target * AV_TIME_BASE);
+                audio_shift_ = audio_delay_.load();
+                // 声音推后时，目标处要听到的是更早的声音，须从那里读起。
+                const auto seek_target = start_time_ + static_cast<int64_t>((target - std::max(audio_shift_, 0.0)) * AV_TIME_BASE);
                 const int ret = seek_to_keyframe(seek_target);
                 if (abort_.load())
                 {
@@ -504,6 +519,7 @@ void demuxer::run()
         {
             pkt->set_serial(audio_serial);
             av_packet_rescale_ts(pkt->raw(), time_base(audio_index_), audio_time_base_);
+            shift_audio(pkt->raw());
             if (!push_audio(pkt))
             {
                 if (seek_req_.load() >= 0.0)

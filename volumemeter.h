@@ -11,6 +11,9 @@ class volume_meter : public QProgressBar
     Q_OBJECT
 
    public:
+    // 滑块的满格，再往上是放大，只能用滚轮或按键调到，避免误点后突然很响。
+    static constexpr int k_full_volume = 100;
+
     explicit volume_meter(QWidget *parent = nullptr);
 
     void change_value(int value);

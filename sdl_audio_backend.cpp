@@ -40,6 +40,26 @@ double normalize_playback_rate(double rate)
     return rate;
 }
 
+void mix_samples(const uint8_t *source, int bytes, float gain, uint8_t *target)
+{
+    constexpr float full_scale = 32767.0F;
+    // 放大后超过此值的部分平滑压到满幅以内，直接截断会有爆音。
+    constexpr float knee = 0.8F;
+    const auto *input = reinterpret_cast<const int16_t *>(source);
+    std::transform(input,
+                   input + (bytes / static_cast<int>(sizeof(int16_t))),
+                   reinterpret_cast<int16_t *>(target),
+                   [gain](int16_t sample)
+                   {
+                       float level = std::max(static_cast<float>(sample) / full_scale, -1.0F) * gain;
+                       if (const float loudness = std::abs(level); gain > 1.0F && loudness > knee)
+                       {
+                           level = std::copysign(knee + ((1.0F - knee) * std::tanh((loudness - knee) / (1.0F - knee))), level);
+                       }
+                       return static_cast<int16_t>(std::lround(level * full_scale));
+                   });
+}
+
 struct audio_source_format
 {
     std::string buffer_args;
@@ -192,24 +212,9 @@ void sdl_audio_backend::set_playback_rate(double rate)
 
 void sdl_audio_backend::set_volume(int percent)
 {
-    if (percent <= 0)
-    {
-        volume_.store(0);
-        return;
-    }
-    if (percent > 100)
-    {
-        percent = 100;
-    }
-
+    constexpr float minimum_gain = 1.0F / 128.0F;
     const float factor = static_cast<float>(percent) / 100.0F;
-    int vol = static_cast<int>(SDL_MIX_MAXVOLUME * factor * factor * factor);
-
-    if (vol == 0 && percent > 0)
-    {
-        vol = 1;
-    }
-    volume_.store(vol);
+    gain_.store(percent <= 0 ? 0.0F : std::max(factor * factor * factor, minimum_gain));
 }
 
 void sdl_audio_backend::flush()
@@ -306,7 +311,7 @@ void sdl_audio_backend::audio_callback(Uint8 *stream, int len)
 
         rate = chunk.playback_rate;
         const int bytes_to_write = std::min(static_cast<int>(chunk.data.size() - chunk.offset), len);
-        SDL_MixAudioFormat(stream, chunk.data.data() + chunk.offset, AUDIO_S16SYS, static_cast<Uint32>(bytes_to_write), volume_.load());
+        mix_samples(chunk.data.data() + chunk.offset, bytes_to_write, gain_.load(), stream);
 
         position_ = chunk_position + (static_cast<double>(bytes_to_write / k_output_bytes_per_frame) / k_output_sample_rate * rate);
         chunk.offset += static_cast<size_t>(bytes_to_write);

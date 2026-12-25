@@ -156,6 +156,8 @@ class main_window : public QMainWindow
 
     // 音轨与字幕
     void update_audio_menu();
+    void shift_audio(int milliseconds);
+    void show_delay_hint(const QString &name, int milliseconds);
     void select_audio_track(int stream_index);
     void choose_subtitle();
     void update_subtitle_menu();
@@ -202,6 +204,8 @@ class main_window : public QMainWindow
     // 按播放顺序接着播放，没有后续文件时返回 false。
     bool continue_playback();
     [[nodiscard]] bool has_video() const;
+    // 不含音乐文件的封面。
+    [[nodiscard]] bool has_moving_picture() const;
     // 正在播放的位置，停止时为当前列表记住的位置。
     std::pair<QString, int> current_playlist_position() const;
     void on_video_frame_ready(std::shared_ptr<media_frame> frame);
@@ -279,6 +283,8 @@ class main_window : public QMainWindow
     QMenu *chapter_menu_ = nullptr;
     QActionGroup *chapter_group_ = nullptr;
     QAction *loop_action_ = nullptr;
+    // 随音轨菜单重建，不可调整时为空。
+    QPointer<QAction> audio_delay_reset_;
     QAction *deinterlace_action_ = nullptr;
     QMenu *audio_menu_ = nullptr;
     QActionGroup *audio_group_ = nullptr;
@@ -324,6 +330,7 @@ class main_window : public QMainWindow
     int subtitle_index_ = -1;
     // 正数为推后显示，只对当前媒体有效。
     int subtitle_delay_ms_ = 0;
+    int audio_delay_ms_ = 0;
 
     // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;

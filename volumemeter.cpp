@@ -49,11 +49,18 @@ void volume_meter::paintEvent(QPaintEvent * /*event*/)
     painter.setBrush(colors.slider_groove);
     painter.drawRoundedRect(groove, k_groove_height / 2, k_groove_height / 2);
 
-    const double level = static_cast<double>(value()) / qMax(1, maximum());
+    const double level = qMin(1.0, static_cast<double>(value()) / k_full_volume);
     QRectF filled = groove;
     filled.setWidth(groove.width() * level);
     painter.setBrush(colors.slider_fill);
     painter.drawRoundedRect(filled, k_groove_height / 2, k_groove_height / 2);
+    if (value() > k_full_volume)
+    {
+        QRectF boosted = groove;
+        boosted.setWidth(groove.width() * (value() - k_full_volume) / (maximum() - k_full_volume));
+        painter.setBrush(colors.warning);
+        painter.drawRoundedRect(boosted, k_groove_height / 2, k_groove_height / 2);
+    }
 
     painter.setBrush(colors.slider_handle);
     painter.drawEllipse(QPointF(filled.right(), groove.center().y()), k_handle_radius, k_handle_radius);
@@ -90,5 +97,5 @@ void volume_meter::change_value(int value)
 void volume_meter::setValueFromPosition(const QPoint &pos)
 {
     const QRectF groove = groove_rect();
-    change_value(qRound((pos.x() - groove.left()) / groove.width() * maximum()));
+    change_value(qMin(k_full_volume, qRound((pos.x() - groove.left()) / groove.width() * k_full_volume)));
 }

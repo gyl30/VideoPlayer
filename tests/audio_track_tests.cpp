@@ -36,6 +36,9 @@ class audio_track_tests : public QObject
     void switched_track_plays_to_end();
     void menu_switches_track();
     void single_track_disables_menu();
+    void delay_moves_sound_data();
+    void delay_moves_sound();
+    void delay_from_menu();
     void language_is_remembered();
 
    private:
@@ -129,7 +132,9 @@ void audio_track_tests::initTestCase()
         make_media(inputs + tracks + QStringList{path(name)});
     }
     make_media({"-i", path("tracks.mkv"), "-map", "0:a", "-c", "copy", path("audio.mka")});
-    make_media({"-i", path("tracks.mkv"), "-map", "0:v", "-map", "0:a:0", "-c", "copy", path("single.mkv")});
+    make_media({"-i", path("tracks.mkv"), "-map", "0:a:0", "-c", "copy", path("single.mka")});
+    make_media({"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=60:duration=20", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=20",
+                "-c:v", "mpeg4", "-g", "120", "-c:a", "aac", path("rising.mkv")});
 }
 
 void audio_track_tests::init()
@@ -270,7 +275,9 @@ void audio_track_tests::menu_switches_track()
     open_window(path("tracks.mkv"));
     QVERIFY(audio_menu()->isEnabled());
     const QList<QAction *> actions = audio_menu()->actions();
-    QCOMPARE(actions.size(), 3);
+    // 三条音轨之后是调整声音时间的三项。
+    QCOMPARE(actions.size(), 7);
+    QVERIFY(actions[3]->isSeparator());
     QCOMPARE(actions[1]->text(), QString("英语 Q && A（AC3 · 1 声道）"));
     QVERIFY(actions[0]->isChecked());
     QTRY_VERIFY(std::abs(heard_frequency() - k_steady_frequency) < 30.0);
@@ -293,8 +300,81 @@ void audio_track_tests::menu_switches_track()
 
 void audio_track_tests::single_track_disables_menu()
 {
-    open_window(path("single.mkv"));
+    open_window(path("single.mka"));
     QVERIFY(!audio_menu()->isEnabled());
+}
+
+void audio_track_tests::delay_moves_sound_data()
+{
+    QTest::addColumn<double>("delay");
+    for (const double delay : {-2.0, -0.5, 0.5, 2.0})
+    {
+        QTest::newRow(qPrintable(QString::number(delay))) << delay;
+    }
+}
+
+void audio_track_tests::delay_moves_sound()
+{
+    QFETCH(double, delay);
+    playback_session session;
+    QVERIFY(session.open(path("rising.mkv").toStdString(), {false, 1.0, 100}));
+    int frames = 0;
+    connect(&session, &playback_session::frame_ready, [&frames]() { ++frames; });
+    QTRY_VERIFY(session.position() > 0.3);
+    session.set_audio_delay(delay);
+    session.seek(5.0);
+    QTRY_VERIFY(session.position() > 5.6 && session.position() < 6.5);
+
+    // 声音移动后画面仍按原速播放。
+    const double start = session.position();
+    frames = 0;
+    QElapsedTimer timer;
+    timer.start();
+    QTest::qWait(2000);
+    const double elapsed = static_cast<double>(timer.elapsed()) / 1000.0;
+    QVERIFY2(std::abs(session.position() - start - elapsed) < 0.15, qPrintable(QString::number(session.position() - start)));
+    QVERIFY2(frames > 60 * elapsed * 0.9, qPrintable(QString::number(frames)));
+    const double expected = rising_frequency(session.position() - 0.1 - delay);
+    QVERIFY2(std::abs(heard_frequency() - expected) < 40.0, qPrintable(QString("%1 %2").arg(heard_frequency()).arg(expected)));
+
+    // 恢复后声音回到原位，片头和片尾也能正常播放。
+    session.set_audio_delay(0.0);
+    session.seek(10.0);
+    QTRY_VERIFY(session.position() > 10.6 && session.position() < 11.5);
+    QTRY_VERIFY(std::abs(heard_frequency() - rising_frequency(session.position() - 0.1)) < 40.0);
+    session.set_audio_delay(delay);
+    session.seek(0.0);
+    QTRY_VERIFY(session.position() > 0.2 && session.position() < 3.0);
+    session.seek(19.0);
+    QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 6000);
+}
+
+void audio_track_tests::delay_from_menu()
+{
+    open_window(path("rising.mkv"));
+    QVERIFY(audio_menu()->isEnabled());
+    const auto action = [this](const QString &text)
+    {
+        for (QAction *item : audio_menu()->actions())
+        {
+            if (item->text().startsWith(text))
+            {
+                return item;
+            }
+        }
+        return static_cast<QAction *>(nullptr);
+    };
+    QVERIFY(!action("恢复声音时间")->isEnabled());
+    for (int count = 0; count < 5; ++count)
+    {
+        action("声音推后")->trigger();
+    }
+    QVERIFY(action("恢复声音时间")->isEnabled());
+    const auto offset = [this]() { return (heard_frequency() - rising_frequency(window_->position() - 0.1)) / 200.0; };
+    QTRY_VERIFY2(std::abs(offset() + 0.5) < 0.2, qPrintable(QString::number(offset())));
+    action("恢复声音时间")->trigger();
+    QVERIFY(!action("恢复声音时间")->isEnabled());
+    QTRY_VERIFY(std::abs(offset()) < 0.2);
 }
 
 void audio_track_tests::language_is_remembered()

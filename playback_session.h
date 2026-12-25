@@ -73,6 +73,8 @@ class playback_session : public QObject
     void seek(double target);
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
     void select_audio(int stream_index) { demuxer_.select_audio(stream_index); }
+    // 声音相对画面推后的秒数，负数为提前，同样在跳转后生效。
+    void set_audio_delay(double seconds) { demuxer_.set_audio_delay(seconds); }
 
    signals:
     void frame_ready(std::shared_ptr<media_frame> frame);

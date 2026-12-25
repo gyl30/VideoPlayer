@@ -271,6 +271,31 @@ void playlist_ui_tests::volume_shortcut_changes_output()
 
     QTest::keyClick(window_.get(), Qt::Key_Up);
     QTRY_VERIFY_WITH_TIMEOUT(!output_is_silent(), 3000);
+
+    const auto loudest = [&output_path]()
+    {
+        QFile file(output_path);
+        if (!file.open(QIODevice::ReadOnly) || !file.seek((file.size() - 16384) / 4 * 4))
+        {
+            return 0;
+        }
+        const QByteArray tail = file.readAll();
+        const auto *samples = reinterpret_cast<const qint16 *>(tail.constData());
+        return static_cast<int>(*std::max_element(samples, samples + tail.size() / 2));
+    };
+    window_->set_volume(100);
+    QTest::qWait(500);
+    const int normal = loudest();
+    QVERIFY(normal > 1000);
+    for (int i = 0; i < 20; ++i)
+    {
+        QTest::keyClick(window_.get(), Qt::Key_Up);
+    }
+    QCOMPARE(window_->status().volume, 150);
+    QTest::qWait(500);
+    // 放大到 1.5 的三次方倍，但不会超出满幅。
+    const double expected = std::min(normal * 3.375, 32767.0);
+    QVERIFY2(loudest() > expected * 0.8 && loudest() <= 32767, qPrintable(QString("%1 %2").arg(normal).arg(loudest())));
 }
 
 void playlist_ui_tests::next_moves_past_broken_file()

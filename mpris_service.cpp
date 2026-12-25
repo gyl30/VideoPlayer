@@ -206,7 +206,7 @@ void mpris_player_adaptor::set_volume(double volume)
 {
     if (!std::isnan(volume))
     {
-        window_.set_volume(static_cast<int>(std::lround(std::clamp(volume, 0.0, 1.0) * 100.0)));
+        window_.set_volume(static_cast<int>(std::lround(std::clamp(volume, 0.0, 2.0) * 100.0)));
     }
 }
 

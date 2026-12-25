@@ -41,6 +41,8 @@ class demuxer
     void set_initial_audio(int stream_index);
     // 换用另一条音频流，在下一次跳转时生效。
     void select_audio(int stream_index);
+    // 声音相对画面推后的秒数，负数为提前，在下一次跳转时生效。
+    void set_audio_delay(double seconds) { audio_delay_.store(seconds); }
 
     void set_seek_cb(std::function<void(bool, double)> cb);
     // 在读取线程中收到全部字幕流的包，须在 run 之前设置。
@@ -68,6 +70,7 @@ class demuxer
    private:
     static int interrupt_cb(void *ctx);
     void remove_start_offset(AVPacket *packet) const;
+    void shift_audio(AVPacket *packet) const;
     bool push_audio(const std::shared_ptr<media_packet> &pkt);
     int seek_file(int64_t position);
     int seek_to_keyframe(int64_t target);
@@ -81,6 +84,9 @@ class demuxer
     // 各音频流的包都换算到最初那条流的时间单位，换流后解码和输出无需改动。
     AVRational audio_time_base_{0, 1};
     bool audio_switched_ = false;
+    std::atomic<double> audio_delay_{0.0};
+    // 已生效的推后时间，仅读取线程使用。
+    double audio_shift_ = 0.0;
     AVFormatContext *fmt_ctx_ = nullptr;
     int64_t start_time_ = 0;
     std::deque<std::shared_ptr<media_packet>> probed_packets_;

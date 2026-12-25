@@ -36,6 +36,7 @@ class sdl_audio_backend
               av_clock *clk);
     void pause(bool p) const;
     void set_playback_rate(double rate);
+    // 超过 100 时放大，过响的部分平滑压低。
     void set_volume(int percent);
     void flush();
     void close();
@@ -89,7 +90,7 @@ class sdl_audio_backend
     std::atomic<int> finished_serial_{-1};
     std::atomic<double> finished_pts_{0.0};
     std::atomic<double> playback_rate_{1.0};
-    std::atomic<int> volume_{SDL_MIX_MAXVOLUME};
+    std::atomic<float> gain_{1.0F};
     std::mutex pcm_mutex_;
     std::condition_variable pcm_cond_;
     std::deque<pcm_chunk> pcm_queue_;

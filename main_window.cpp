@@ -71,6 +71,10 @@ constexpr double k_minimum_loop_seconds = 0.5;
 constexpr double k_chapter_restart_seconds = 3.0;
 constexpr int k_subtitle_delay_step_ms = 200;
 constexpr int k_max_subtitle_delay_ms = 600000;
+constexpr int k_audio_delay_step_ms = 100;
+// 再大时声音和画面在文件中相距过远，缓冲容纳不下。
+constexpr int k_max_audio_delay_ms = 2000;
+constexpr int k_max_volume = 150;
 constexpr const char *k_audio_track_key = "playback/audio_track";
 constexpr const char *k_subtitle_track_key = "playback/subtitle_track";
 constexpr const char *k_play_order_key = "playback/order";
@@ -483,12 +487,12 @@ QWidget *main_window::create_control_bar()
     btn_mute_ = create_icon_button(this, "volumeIcon", QIcon(), k_control_icon_size, "静音");
     volume_meter_ = new volume_meter(this);
     volume_meter_->setObjectName("volumeMeter");
-    volume_meter_->setRange(0, 100);
+    volume_meter_->setRange(0, k_max_volume);
     volume_meter_->setValue(k_default_volume);
     volume_meter_->setFixedSize(72, 20);
     volume_meter_->setCursor(Qt::PointingHandCursor);
     volume_meter_->setOrientation(Qt::Horizontal);
-    volume_meter_->setToolTip("音量");
+    volume_meter_->setToolTip(QString("音量，用滚轮或上下键可放大到 %1%").arg(k_max_volume));
 
     btn_backward_ = create_icon_button(this, "controlButton", load_icon("previous.svg"), k_control_icon_size, "播放上一个");
     auto *btn_seek_back = create_icon_button(this, "controlButton", load_icon("seek-backward-15.svg"), 24, "快退 15 秒");
@@ -1159,6 +1163,8 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(Qt::Key_Comma, [this]() { step_frame(false); });
     install_shortcut(Qt::Key_Period, [this]() { step_frame(true); });
     install_shortcut(Qt::Key_L, &main_window::advance_loop_mark);
+    install_shortcut(Qt::CTRL | Qt::Key_BracketLeft, [this]() { shift_audio(-k_audio_delay_step_ms); });
+    install_shortcut(Qt::CTRL | Qt::Key_BracketRight, [this]() { shift_audio(k_audio_delay_step_ms); });
     install_shortcut(Qt::Key_PageUp, [this]() { go_to_adjacent_chapter(false); });
     install_shortcut(Qt::Key_PageDown, [this]() { go_to_adjacent_chapter(true); });
     install_shortcut(Qt::CTRL | Qt::Key_I, [this]() { media_info_action_->toggle(); });
@@ -1356,8 +1362,11 @@ void main_window::update_media_info_overlay()
     media_info_overlay_->place(video_frame_->rect());
 }
 
+bool main_window::has_moving_picture() const { return has_video() && !session_->media().is_attached_picture(session_->media().video_index()); }
+
 void main_window::update_audio_menu()
 {
+    audio_delay_ms_ = 0;
     audio_menu_->clear();
     const QList<audio_track> tracks = session_ != nullptr ? session_->audio_tracks() : QList<audio_track>();
     for (const audio_track &track : tracks)
@@ -1376,7 +1385,43 @@ void main_window::update_audio_menu()
                     }
                 });
     }
-    audio_menu_->setEnabled(tracks.size() > 1);
+    const bool can_shift = !tracks.isEmpty() && has_moving_picture();
+    if (can_shift)
+    {
+        audio_menu_->addSeparator();
+        connect(audio_menu_->addAction("声音提前 0.1 秒\tCtrl+["), &QAction::triggered, this, [this]() { shift_audio(-k_audio_delay_step_ms); });
+        connect(audio_menu_->addAction("声音推后 0.1 秒\tCtrl+]"), &QAction::triggered, this, [this]() { shift_audio(k_audio_delay_step_ms); });
+        audio_delay_reset_ = audio_menu_->addAction("恢复声音时间");
+        audio_delay_reset_->setEnabled(false);
+        connect(audio_delay_reset_, &QAction::triggered, this, [this]() { shift_audio(-audio_delay_ms_); });
+    }
+    audio_menu_->setEnabled(can_shift || tracks.size() > 1);
+}
+
+void main_window::shift_audio(int milliseconds)
+{
+    if (!has_moving_picture() || session_->audio_tracks().isEmpty())
+    {
+        show_hint("当前没有可与画面对齐的声音");
+        return;
+    }
+    const int delay = std::clamp(audio_delay_ms_ + milliseconds, -k_max_audio_delay_ms, k_max_audio_delay_ms);
+    show_delay_hint("声音", delay);
+    if (delay == audio_delay_ms_)
+    {
+        return;
+    }
+    audio_delay_ms_ = delay;
+    audio_delay_reset_->setEnabled(delay != 0);
+    session_->set_audio_delay(delay / 1000.0);
+    // 连续按键合并为一次跳转，跳转后按新的时间重新读取声音。
+    request_seek(position(), true);
+}
+
+void main_window::show_delay_hint(const QString &name, int milliseconds)
+{
+    const QString seconds = QString::number(std::abs(milliseconds) / 1000.0, 'f', 1);
+    show_hint(milliseconds == 0 ? name + "时间已恢复" : QString("%1%2 %3 秒").arg(name, milliseconds < 0 ? "提前" : "推后", seconds));
 }
 
 void main_window::select_audio_track(int stream_index)
@@ -1521,11 +1566,7 @@ void main_window::shift_subtitle(int milliseconds)
     }
     subtitle_delay_ms_ = std::clamp(subtitle_delay_ms_ + milliseconds, -k_max_subtitle_delay_ms, k_max_subtitle_delay_ms);
     emit subtitle_delay_changed(subtitle_delay_ms_);
-    const QString seconds = QString::number(std::abs(subtitle_delay_ms_) / 1000.0, 'f', 1);
-    QToolTip::showText(
-        QCursor::pos(),
-        subtitle_delay_ms_ == 0 ? "字幕时间已恢复" : QString(subtitle_delay_ms_ < 0 ? "字幕提前 %1 秒" : "字幕推后 %1 秒").arg(seconds),
-        current_window());
+    show_delay_hint("字幕", subtitle_delay_ms_);
     update_subtitle();
 }
 
@@ -1650,8 +1691,7 @@ player_status main_window::status()
     if (session_ != nullptr)
     {
         result.state = paused_ ? playback_state::paused : playback_state::playing;
-        const demuxer &media = session_->media();
-        result.video_visible = has_video() && !audio_only_mode_ && !media.is_attached_picture(media.video_index());
+        result.video_visible = has_moving_picture() && !audio_only_mode_;
         result.path = current_media_path_;
         result.duration = duration_;
     }
@@ -1999,7 +2039,7 @@ void main_window::restore_persistent_state()
     }
     update_title_maximize_button();
 
-    volume_meter_->setValue(std::clamp(settings.value("audio/volume", k_default_volume).toInt(), 0, 100));
+    volume_meter_->setValue(std::clamp(settings.value("audio/volume", k_default_volume).toInt(), 0, volume_meter::k_full_volume));
     {
         const QSignalBlocker blocker(hardware_decode_action_);
         hardware_decode_action_->setChecked(settings.value("playback/hardware_decode_enabled", false).toBool());
@@ -2489,6 +2529,10 @@ void main_window::on_video_frame_ready(std::shared_ptr<media_frame> frame)
 void main_window::on_volume_changed(int value)
 {
     update_volume_icon(value);
+    if (value > volume_meter::k_full_volume)
+    {
+        show_hint(QString("音量放大到 %1%").arg(value));
+    }
     volume_save_timer_->start();
     status_timer_->start();
     if (session_ != nullptr)
@@ -2514,7 +2558,7 @@ void main_window::show_hint(const QString &text)
 
 void main_window::step_frame(bool forward)
 {
-    if (!has_video() || audio_only_mode_ || session_->media().is_attached_picture(session_->media().video_index()))
+    if (!has_moving_picture() || audio_only_mode_)
     {
         show_hint("当前没有可逐帧查看的视频画面");
         return;

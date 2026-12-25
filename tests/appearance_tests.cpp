@@ -129,6 +129,13 @@ void appearance_tests::click_sets_volume()
     const int middle = volume()->height() / 2;
     QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() - 1, middle));
     QCOMPARE(volume()->value(), 100);
+    // 放大只能用滚轮或按键，点击最右端仍是满格。
+    const QImage full = volume()->grab().toImage();
+    volume()->change_value(130);
+    QCOMPARE(volume()->value(), 130);
+    QVERIFY(volume()->grab().toImage() != full);
+    QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() - 1, middle));
+    QCOMPARE(volume()->value(), 100);
     QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() / 2, middle));
     QVERIFY2(std::abs(volume()->value() - 50) <= 1, qPrintable(QString::number(volume()->value())));
     QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(0, middle));
