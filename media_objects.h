@@ -33,6 +33,7 @@ class media_packet
         {
             av_packet_free(&pkt_);
         }
+        avcodec_parameters_free(&codec_par_);
     }
 
     static std::shared_ptr<media_packet> create_flush(std::optional<double> seek_target = std::nullopt)
@@ -51,6 +52,15 @@ class media_packet
 
     [[nodiscard]] AVPacket *raw() const { return pkt_; }
 
+    // 换流后随清空包送达解码器，流序号记录在包中。
+    bool set_stream(const AVStream *stream)
+    {
+        pkt_->stream_index = stream->index;
+        codec_par_ = avcodec_parameters_alloc();
+        return codec_par_ != nullptr && avcodec_parameters_copy(codec_par_, stream->codecpar) >= 0;
+    }
+    [[nodiscard]] const AVCodecParameters *codec_par() const { return codec_par_; }
+
     void set_serial(int s) { serial_ = s; }
     [[nodiscard]] int serial() const { return serial_; }
 
@@ -59,6 +69,7 @@ class media_packet
     std::optional<double> seek_target_;
     int serial_ = 0;
     AVPacket *pkt_ = nullptr;
+    AVCodecParameters *codec_par_ = nullptr;
 };
 
 class media_frame

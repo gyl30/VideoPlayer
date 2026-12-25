@@ -182,6 +182,17 @@ bool decoder::open_codec_context(bool try_hardware)
     return true;
 }
 
+void decoder::switch_stream(const media_packet &packet)
+{
+    stream_index_ = packet.raw()->stream_index;
+    LOG_INFO("decoder switching stream name {} index {}", name_, stream_index_);
+    if (avcodec_parameters_copy(codec_par_, packet.codec_par()) < 0 || !open_codec_context(false))
+    {
+        close_codec_context();
+        LOG_ERROR("decoder switch stream failed name {} index {}", name_, stream_index_);
+    }
+}
+
 bool decoder::reopen_software_decoder()
 {
     if (!using_hw_decode_)
@@ -344,7 +355,14 @@ void decoder::run()
         if (pkt != nullptr && pkt->flush())
         {
             LOG_INFO("decoder received flush packet flushing buffers name {}", name_);
-            avcodec_flush_buffers(codec_ctx_);
+            if (pkt->codec_par() != nullptr && pkt->raw()->stream_index != stream_index_)
+            {
+                switch_stream(*pkt);
+            }
+            else if (codec_ctx_ != nullptr)
+            {
+                avcodec_flush_buffers(codec_ctx_);
+            }
             held_frame.reset();
             discard_until = discard_target(pkt->seek_target());
             if (discard_until == AV_NOPTS_VALUE)
@@ -364,7 +382,12 @@ void decoder::run()
         AVPacket *raw_pkt = (pkt != nullptr) ? pkt->raw() : nullptr;
         bool frame_emitted_for_packet = false;
 
-        int ret = avcodec_send_packet(codec_ctx_, raw_pkt);
+        if (codec_ctx_ == nullptr && raw_pkt != nullptr)
+        {
+            // 换到的流无法解码，按无声继续播放。
+            continue;
+        }
+        int ret = codec_ctx_ != nullptr ? avcodec_send_packet(codec_ctx_, raw_pkt) : AVERROR_EOF;
         if (ret < 0)
         {
             if (raw_pkt != nullptr && using_hw_decode_ && reopen_software_decoder())

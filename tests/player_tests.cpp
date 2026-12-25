@@ -122,6 +122,7 @@ class player_tests : public QObject
 #ifdef TEST_FFMPEG_FAILURES
     void init_failure_data();
     void init_failure();
+    void unsupported_audio_track();
     void stale_seek_data();
     void stale_seek();
     void seek_failure();
@@ -572,6 +573,24 @@ void player_tests::stale_seek()
     QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     QCOMPARE(slider->value(), 0);
     QCOMPARE(window.findChild<QLabel *>("timeLabel")->text().left(8), QString("00:00:00"));
+}
+
+void player_tests::unsupported_audio_track()
+{
+    const QString path = directory_.filePath("two-tracks.mkv");
+    run_ffmpeg({"-i", video_path_, "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy", path});
+    playback_session session;
+    QVERIFY(session.open(path.toStdString(), {}));
+    fail_codec_type.store(AVMEDIA_TYPE_AUDIO);
+    session.select_audio(session.audio_tracks()[1].stream_index);
+    session.seek(0.0);
+    // 换到的音轨无法解码时无声播完，不能卡住。
+    QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 5000);
+
+    fail_codec_type.store(-1);
+    session.select_audio(session.audio_tracks()[0].stream_index);
+    session.seek(0.0);
+    QTRY_VERIFY(!session.finished() && session.position() > 0.3);
 }
 
 void player_tests::init_failure_data()

@@ -39,6 +39,7 @@ class decoder
     static AVPixelFormat get_hw_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts);
     bool open_codec_context(bool try_hardware);
     bool reopen_software_decoder();
+    void switch_stream(const media_packet &packet);
     void close_codec_context();
     [[nodiscard]] int64_t discard_target(std::optional<double> seconds) const;
     [[nodiscard]] bool precedes_target(media_frame &frame, int64_t target) const;
@@ -54,6 +55,8 @@ class decoder
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     AVHWDeviceType hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
     AVRational time_base_{0, 1};
+    // 换流后所用的流，未换过时为 -1。
+    int stream_index_ = -1;
     const decoder *video_ = nullptr;
     std::atomic<int> reached_serial_{0};
     bool video_decoder_ = false;

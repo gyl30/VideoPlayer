@@ -1,7 +1,9 @@
 #ifndef PLAYBACK_SESSION_H
 #define PLAYBACK_SESSION_H
 
+#include <QList>
 #include <QObject>
+#include <QString>
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -23,6 +25,12 @@ struct playback_options
     int volume = 0;
 };
 
+struct audio_track
+{
+    int stream_index = -1;
+    QString name;
+};
+
 // 一次播放所需的队列、解码器、时钟和线程，析构时全部停止。
 // 信号总在所属线程发出，对象销毁后不会再有残留的画面或跳转通知。
 class playback_session : public QObject
@@ -40,6 +48,8 @@ class playback_session : public QObject
     [[nodiscard]] bool using_hardware_decode() const { return video_decoder_.using_hardware_decode(); }
     [[nodiscard]] double position() const { return std::min(clock_.get(), k_max_media_seconds); }
     [[nodiscard]] bool finished() const;
+    // 可切换的音轨，没有声音输出时为空。
+    [[nodiscard]] QList<audio_track> audio_tracks() const;
     // 同名的字幕文件在前，内嵌的文本字幕在后。
     [[nodiscard]] const std::vector<std::unique_ptr<subtitle_track>> &subtitles() const { return subtitles_; }
 
@@ -47,6 +57,8 @@ class playback_session : public QObject
     void set_rate(double rate);
     void set_volume(int percent);
     void seek(double target);
+    // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
+    void select_audio(int stream_index) { demuxer_.select_audio(stream_index); }
 
    signals:
     void frame_ready(std::shared_ptr<media_frame> frame);

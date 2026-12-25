@@ -4,21 +4,13 @@
 #include <algorithm>
 #include "media_info_overlay.h"
 #include "playback_session.h"
+#include "stream_name.h"
 #include "text_format.h"
 #include "theme.h"
 
 namespace
 {
 QString codec_name(const AVCodecParameters *par) { return QString::fromUtf8(avcodec_get_name(par->codec_id)).toUpper(); }
-
-int channel_count(const AVCodecParameters *par)
-{
-#if LIBAVCODEC_VERSION_MAJOR >= 59
-    return par->ch_layout.nb_channels;
-#else
-    return par->channels;
-#endif
-}
 
 QStringList container_details(const demuxer &media, const QString &suffix)
 {

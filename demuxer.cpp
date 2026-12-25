@@ -62,6 +62,8 @@ void demuxer::disable_audio()
     audio_queue_ = nullptr;
 }
 
+void demuxer::select_audio(int stream_index) { requested_audio_index_.store(stream_index); }
+
 void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std::move(cb); }
 
 void demuxer::set_subtitle_cb(std::function<void(AVPacket *)> cb) { subtitle_cb_ = std::move(cb); }
@@ -234,7 +236,10 @@ bool demuxer::open(const std::string &url, safe_queue<std::shared_ptr<media_pack
     video_index_ = av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     audio_index_ = av_find_best_stream(fmt_ctx_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
 
-    LOG_INFO("demuxer open success video index {} audio index {}", video_index_, audio_index_);
+    requested_audio_index_.store(audio_index_);
+    audio_time_base_ = time_base(audio_index_);
+
+    LOG_INFO("demuxer open success video index {} audio index {}", video_index_, audio_index_.load());
     return true;
 }
 
@@ -369,6 +374,13 @@ void demuxer::run()
                     LOG_ERROR("demuxer seek failed code {}", ret);
                 }
 
+                if (const int requested = requested_audio_index_.load(); audio_queue_ != nullptr && requested != audio_index_)
+                {
+                    LOG_INFO("demuxer switching audio stream {} to {}", audio_index_.load(), requested);
+                    audio_index_ = requested;
+                    audio_switched_ = true;
+                }
+
                 for (auto *queue : {video_queue_, audio_queue_})
                 {
                     if (queue == nullptr)
@@ -379,6 +391,11 @@ void demuxer::run()
                     queue->reset();
                     auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt);
                     pkt->set_serial(queue->serial());
+                    // 连续跳转会清掉尚未处理的清空包，所以换过流之后每次都附带解码参数。
+                    if (queue == audio_queue_ && audio_switched_ && !pkt->set_stream(stream(audio_index_)))
+                    {
+                        LOG_ERROR("demuxer copy audio parameters failed");
+                    }
                     queue->push(pkt);
                 }
 
@@ -457,6 +474,7 @@ void demuxer::run()
         else if (pkt->raw()->stream_index == audio_index_ && audio_queue_ != nullptr)
         {
             pkt->set_serial(audio_serial);
+            av_packet_rescale_ts(pkt->raw(), time_base(audio_index_), audio_time_base_);
             if (!push_audio(pkt))
             {
                 if (seek_req_.load() >= 0.0)

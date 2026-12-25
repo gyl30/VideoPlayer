@@ -179,6 +179,7 @@ add_executable(VideoPlayer
     main_window.cpp
     launch_request.cpp
     single_instance.cpp
+    stream_name.cpp
     subtitle_overlay.cpp
     subtitle_track.cpp
     text_encoding.cpp

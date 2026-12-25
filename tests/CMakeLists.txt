@@ -35,6 +35,7 @@ endfunction()
 
 add_player_test(player_tests)
 add_player_test(audio_clock_tests)
+add_player_test(audio_track_tests)
 add_player_test(seek_tests)
 add_player_test(render_tests)
 add_player_test(playlist_ui_tests)

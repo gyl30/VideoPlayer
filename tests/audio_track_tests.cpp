@@ -1,0 +1,300 @@
+#include <QtTest>
+#include <QMenu>
+#include <QPushButton>
+#include <QSettings>
+#include <QSlider>
+#include <QTemporaryDir>
+#include <cmath>
+#include "log.h"
+#include "main_window.h"
+#include "playback_session.h"
+#include "playlist_store.h"
+
+namespace
+{
+constexpr int k_sample_rate = 44100;
+constexpr double k_steady_frequency = 3000.0;
+constexpr double k_low_frequency = 150.0;
+
+// 第二条音轨的瞬时频率随媒体时间上升，由音高即可读出播放位置。
+double rising_frequency(double position) { return 300.0 + 200.0 * position; }
+}    // namespace
+
+class audio_track_tests : public QObject
+{
+    Q_OBJECT
+
+   private slots:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void lists_tracks();
+    void switches_sound_data();
+    void switches_sound();
+    void switches_while_paused();
+    void rapid_switches_use_last();
+    void switched_track_plays_to_end();
+    void menu_switches_track();
+    void single_track_disables_menu();
+
+   private:
+    void make_media(const QStringList &arguments) const;
+    [[nodiscard]] QString path(const QString &name) const { return directory_.filePath(name); }
+    // 最近一段输出的频率，SDL 的 disk 驱动按实时节奏把输出写入文件。
+    [[nodiscard]] double heard_frequency() const;
+    void open_window(const QString &media_path);
+    [[nodiscard]] QMenu *audio_menu() const;
+
+    QTemporaryDir directory_;
+    std::unique_ptr<main_window> window_;
+};
+
+void audio_track_tests::make_media(const QStringList &arguments) const
+{
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
+    QVERIFY(ffmpeg.waitForFinished());
+    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
+}
+
+double audio_track_tests::heard_frequency() const
+{
+    QFile file(path("output.pcm"));
+    constexpr qint64 frames = k_sample_rate / 5;
+    if (!file.open(QIODevice::ReadOnly) || file.size() < frames * 4 || !file.seek((file.size() / 4 - frames) * 4))
+    {
+        return 0.0;
+    }
+    const QByteArray data = file.read(frames * 4);
+    const auto *samples = reinterpret_cast<const int16_t *>(data.constData());
+    int crossings = 0;
+    for (qsizetype i = 2; i < data.size() / 2; i += 2)
+    {
+        crossings += samples[i - 2] < 0 && samples[i] >= 0 ? 1 : 0;
+    }
+    return crossings * 5.0;
+}
+
+void audio_track_tests::initTestCase()
+{
+    QVERIFY(directory_.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
+    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    set_level("err");
+
+    // 三条音轨的编码、采样率和声道数都不同。
+    const QStringList inputs{"-f",
+                             "lavfi",
+                             "-i",
+                             "testsrc2=size=64x48:rate=25:duration=12",
+                             "-f",
+                             "lavfi",
+                             "-i",
+                             "aevalsrc='0.3*sin(2*PI*3000*t)|0.3*sin(2*PI*3000*t)':s=44100:d=12",
+                             "-f",
+                             "lavfi",
+                             "-i",
+                             "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=12",
+                             "-f",
+                             "lavfi",
+                             "-i",
+                             "aevalsrc='0.5*sin(2*PI*150*t)':s=32000:d=12"};
+    const QStringList tracks{"-map",
+                             "0",
+                             "-map",
+                             "1",
+                             "-map",
+                             "2",
+                             "-map",
+                             "3",
+                             "-c:v",
+                             "mpeg4",
+                             "-c:a:0",
+                             "aac",
+                             "-c:a:1",
+                             "ac3",
+                             "-c:a:2",
+                             "aac",
+                             "-metadata:s:a:0",
+                             "language=chi",
+                             "-metadata:s:a:1",
+                             "language=eng",
+                             "-metadata:s:a:1",
+                             "title=Q & A"};
+    for (const char *name : {"tracks.mkv", "tracks.mp4", "tracks.ts"})
+    {
+        make_media(inputs + tracks + QStringList{path(name)});
+    }
+    make_media({"-i", path("tracks.mkv"), "-map", "0:a", "-c", "copy", path("audio.mka")});
+    make_media({"-i", path("tracks.mkv"), "-map", "0:v", "-map", "0:a:0", "-c", "copy", path("single.mkv")});
+}
+
+void audio_track_tests::init()
+{
+    QSettings("gyl30", "VideoPlayer").clear();
+    QFile::remove(path("output.pcm"));
+    qputenv("SDL_AUDIODRIVER", "disk");
+    qputenv("SDL_DISKAUDIOFILE", path("output.pcm").toUtf8());
+}
+
+void audio_track_tests::cleanup() { window_.reset(); }
+
+void audio_track_tests::lists_tracks()
+{
+    playback_session session;
+    QVERIFY(session.open(path("tracks.mkv").toStdString(), {false, 1.0, 100}));
+    QStringList names;
+    for (const audio_track &track : session.audio_tracks())
+    {
+        names.append(track.name);
+    }
+    QCOMPARE(names, QStringList({"中文（AAC · 2 声道）", "英语 Q & A（AC3 · 1 声道）", "音轨 3（AAC · 1 声道）"}));
+}
+
+void audio_track_tests::switches_sound_data()
+{
+    QTest::addColumn<QString>("file");
+    for (const char *name : {"tracks.mkv", "tracks.mp4", "tracks.ts", "audio.mka"})
+    {
+        QTest::newRow(name) << name;
+    }
+}
+
+void audio_track_tests::switches_sound()
+{
+    QFETCH(QString, file);
+    playback_session session;
+    QVERIFY(session.open(path(file).toStdString(), {false, 1.0, 100}));
+    const QList<audio_track> tracks = session.audio_tracks();
+    QCOMPARE(tracks.size(), 3);
+    // ts 不记录默认音轨，自动选中的不一定是第一条。
+    if (session.media().audio_index() != tracks[0].stream_index)
+    {
+        session.select_audio(tracks[0].stream_index);
+        session.seek(0.0);
+    }
+    QTRY_VERIFY(std::abs(heard_frequency() - k_steady_frequency) < 30.0);
+
+    const double before = session.position();
+    session.select_audio(tracks[1].stream_index);
+    session.seek(before);
+    QTRY_COMPARE(session.media().audio_index(), tracks[1].stream_index);
+    QTRY_VERIFY(session.position() > before + 1.0);
+    // 采样取自最近 0.2 秒，设备另有少量缓冲。
+    const double expected = rising_frequency(session.position() - 0.1);
+    QVERIFY2(std::abs(heard_frequency() - expected) < 40.0, qPrintable(QString("%1 %2").arg(heard_frequency()).arg(expected)));
+
+    session.select_audio(tracks[2].stream_index);
+    session.seek(session.position());
+    QTRY_VERIFY(std::abs(heard_frequency() - k_low_frequency) < 15.0);
+    session.select_audio(tracks[0].stream_index);
+    session.seek(session.position());
+    QTRY_VERIFY(std::abs(heard_frequency() - k_steady_frequency) < 30.0);
+}
+
+void audio_track_tests::switches_while_paused()
+{
+    playback_session session;
+    QVERIFY(session.open(path("tracks.mkv").toStdString(), {false, 1.0, 100}));
+    QTRY_VERIFY(session.position() > 0.5);
+    session.set_paused(true);
+    const double position = session.position();
+    session.select_audio(session.audio_tracks()[2].stream_index);
+    session.seek(position);
+    QTest::qWait(400);
+    QVERIFY(std::abs(session.position() - position) < 0.1);
+    session.set_paused(false);
+    QTRY_VERIFY(std::abs(heard_frequency() - k_low_frequency) < 15.0);
+}
+
+void audio_track_tests::rapid_switches_use_last()
+{
+    playback_session session;
+    QVERIFY(session.open(path("tracks.mkv").toStdString(), {false, 1.0, 100}));
+    const QList<audio_track> tracks = session.audio_tracks();
+    for (int i = 0; i < 40; ++i)
+    {
+        session.select_audio(tracks[i % 3].stream_index);
+        session.seek(1.0 + (i % 5));
+        QTest::qWait(i % 4 * 7);
+    }
+    session.select_audio(tracks[2].stream_index);
+    session.seek(2.0);
+    session.seek(3.0);
+    QTRY_VERIFY(session.position() > 3.5);
+    QTRY_VERIFY(std::abs(heard_frequency() - k_low_frequency) < 15.0);
+}
+
+void audio_track_tests::switched_track_plays_to_end()
+{
+    playback_session session;
+    QVERIFY(session.open(path("tracks.mkv").toStdString(), {false, 1.0, 100}));
+    session.select_audio(session.audio_tracks()[1].stream_index);
+    session.seek(11.0);
+    QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 5000);
+}
+
+void audio_track_tests::open_window(const QString &media_path)
+{
+    QSettings settings("gyl30", "VideoPlayer");
+    playlist_store store;
+    store.ensure_default_playlist();
+    store.add_path(store.active_playlist_id(), media_path);
+    store.save(settings);
+    settings.sync();
+
+    window_ = std::make_unique<main_window>();
+    window_->show();
+    QVERIFY(!audio_menu()->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(window_.get(), "on_toggle_pause", Qt::DirectConnection));
+    QVERIFY(window_->findChild<QSlider *>("seekSlider")->isEnabled());
+}
+
+QMenu *audio_track_tests::audio_menu() const
+{
+    for (auto *menu : window_->findChildren<QMenu *>())
+    {
+        if (menu->title() == "音轨")
+        {
+            return menu;
+        }
+    }
+    return nullptr;
+}
+
+void audio_track_tests::menu_switches_track()
+{
+    open_window(path("tracks.mkv"));
+    QVERIFY(audio_menu()->isEnabled());
+    const QList<QAction *> actions = audio_menu()->actions();
+    QCOMPARE(actions.size(), 3);
+    QCOMPARE(actions[1]->text(), QString("英语 Q && A（AC3 · 1 声道）"));
+    QVERIFY(actions[0]->isChecked());
+    QTRY_VERIFY(std::abs(heard_frequency() - k_steady_frequency) < 30.0);
+
+    actions[2]->trigger();
+    QVERIFY(actions[2]->isChecked());
+    QVERIFY(!actions[0]->isChecked());
+    QTRY_VERIFY(std::abs(heard_frequency() - k_low_frequency) < 15.0);
+
+    for (auto *button : window_->findChildren<QPushButton *>())
+    {
+        if (button->toolTip() == "停止")
+        {
+            button->click();
+        }
+    }
+    QVERIFY(!audio_menu()->isEnabled());
+    QVERIFY(audio_menu()->actions().isEmpty());
+}
+
+void audio_track_tests::single_track_disables_menu()
+{
+    open_window(path("single.mkv"));
+    QVERIFY(!audio_menu()->isEnabled());
+}
+
+QTEST_MAIN(audio_track_tests)
+#include "audio_track_tests.moc"

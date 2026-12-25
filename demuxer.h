@@ -29,6 +29,8 @@ class demuxer
 
     // 音频无法播放时调用，须在 run 之前；此后音频流视同不存在，避免无人消费的队列堵住读取。
     void disable_audio();
+    // 换用另一条音频流，在下一次跳转时生效。
+    void select_audio(int stream_index);
 
     void set_seek_cb(std::function<void(bool, double)> cb);
     // 在读取线程中收到全部字幕流的包，须在 run 之前设置。
@@ -62,7 +64,11 @@ class demuxer
    private:
     std::string url_;
     int video_index_ = -1;
-    int audio_index_ = -1;
+    std::atomic<int> audio_index_{-1};
+    std::atomic<int> requested_audio_index_{-1};
+    // 各音频流的包都换算到最初那条流的时间单位，换流后解码和输出无需改动。
+    AVRational audio_time_base_{0, 1};
+    bool audio_switched_ = false;
     AVFormatContext *fmt_ctx_ = nullptr;
     int64_t start_time_ = 0;
     std::deque<std::shared_ptr<media_packet>> probed_packets_;

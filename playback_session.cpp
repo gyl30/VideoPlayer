@@ -2,6 +2,7 @@
 #include "log.h"
 #include "media_files.h"
 #include "playback_session.h"
+#include "stream_name.h"
 
 playback_session::~playback_session()
 {
@@ -159,6 +160,34 @@ void playback_session::start_threads()
         audio_decoder_thread_ = std::thread([this]() { audio_decoder_.run(); });
     }
     demux_thread_ = std::thread([this]() { demuxer_.run(); });
+}
+
+QList<audio_track> playback_session::audio_tracks() const
+{
+    QList<audio_track> tracks;
+    if (audio_backend_ == nullptr)
+    {
+        return tracks;
+    }
+    int number = 0;
+    for (int index = 0; index < demuxer_.stream_count(); ++index)
+    {
+        const AVCodecParameters *par = demuxer_.codec_par(index);
+        if (par->codec_type != AVMEDIA_TYPE_AUDIO)
+        {
+            continue;
+        }
+        ++number;
+        const int channels = channel_count(par);
+        if (channels <= 0 || par->sample_rate <= 0 || avcodec_find_decoder(par->codec_id) == nullptr)
+        {
+            continue;
+        }
+        const QString codec = QString::fromUtf8(avcodec_get_name(par->codec_id)).toUpper();
+        tracks.append(
+            {index, QString("%1（%2 · %3 声道）").arg(stream_name(demuxer_.stream(index), QString("音轨 %1").arg(number)), codec).arg(channels)});
+    }
+    return tracks;
 }
 
 bool playback_session::finished() const

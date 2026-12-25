@@ -132,7 +132,9 @@ class main_window : public QMainWindow
     void update_media_title_text();
     void update_media_info_overlay();
 
-    // 字幕
+    // 音轨与字幕
+    void update_audio_menu();
+    void select_audio_track(int stream_index);
     void update_subtitle_menu();
     void set_subtitles_visible(bool visible);
     void toggle_subtitles();
@@ -235,6 +237,8 @@ class main_window : public QMainWindow
     QMenu *playback_rate_menu_ = nullptr;
     QMenu *recent_history_menu_ = nullptr;
     QMenu *more_menu_ = nullptr;
+    QMenu *audio_menu_ = nullptr;
+    QActionGroup *audio_group_ = nullptr;
     QMenu *subtitle_menu_ = nullptr;
     QActionGroup *subtitle_group_ = nullptr;
     QAction *screenshot_action_ = nullptr;

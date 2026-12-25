@@ -91,6 +91,18 @@ void popup_above(QMenu *menu, const QWidget *button)
     menu->popup(window->mapToGlobal(QPoint(std::min(position.x(), window->width() - size.width() - gap), position.y())));
 }
 
+QAction *add_choice(QMenu *menu, QActionGroup *group, const QString &text, bool checked)
+{
+    QAction *action = menu->addAction(text);
+    action->setCheckable(true);
+    action->setChecked(checked);
+    group->addAction(action);
+    return action;
+}
+
+// 菜单把 & 当作快捷键标记，来自文件的名称须转义。
+QString menu_text(QString name) { return name.replace('&', "&&"); }
+
 #ifdef Q_OS_WIN
 void apply_windows_fallback_background(QWidget *widget, const QColor &color)
 {
@@ -550,6 +562,9 @@ void main_window::create_menus()
     hardware_decode_action_->setCheckable(true);
     hardware_decode_action_->setToolTip("开启后新打开的文件优先使用硬件解码，失败时回退软解");
     more_menu_->setToolTipsVisible(true);
+    audio_menu_ = more_menu_->addMenu("音轨");
+    audio_group_ = new QActionGroup(this);
+    update_audio_menu();
     subtitle_menu_ = more_menu_->addMenu("字幕");
     subtitle_group_ = new QActionGroup(this);
     update_subtitle_menu();
@@ -557,10 +572,7 @@ void main_window::create_menus()
     auto *theme_group = new QActionGroup(theme_menu);
     for (const theme &item : available_themes())
     {
-        QAction *action = theme_menu->addAction(item.name);
-        action->setCheckable(true);
-        action->setChecked(item.id == current_theme().id);
-        theme_group->addAction(action);
+        QAction *action = add_choice(theme_menu, theme_group, item.name, item.id == current_theme().id);
         connect(action, &QAction::triggered, this, [this, id = item.id]() { change_theme(id); });
     }
     more_menu_->addSeparator();
@@ -1244,18 +1256,42 @@ void main_window::update_media_info_overlay()
     media_info_overlay_->place(video_frame_->rect());
 }
 
+void main_window::update_audio_menu()
+{
+    audio_menu_->clear();
+    const QList<audio_track> tracks = session_ != nullptr ? session_->audio_tracks() : QList<audio_track>();
+    for (const audio_track &track : tracks)
+    {
+        QAction *action = add_choice(audio_menu_, audio_group_, menu_text(track.name), track.stream_index == session_->media().audio_index());
+        // 再次点选当前音轨不会触发 toggled，避免多余的跳转。
+        connect(action,
+                &QAction::toggled,
+                this,
+                [this, index = track.stream_index](bool checked)
+                {
+                    if (checked)
+                    {
+                        select_audio_track(index);
+                    }
+                });
+    }
+    audio_menu_->setEnabled(tracks.size() > 1);
+}
+
+void main_window::select_audio_track(int stream_index)
+{
+    LOG_INFO("audio track selected {}", stream_index);
+    session_->select_audio(stream_index);
+    // 跳转到当前位置，丢弃已缓冲的旧音轨。
+    request_seek(pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position(), false);
+}
+
 void main_window::update_subtitle_menu()
 {
     subtitle_menu_->clear();
     subtitle_index_ = -1;
     const auto add_action = [this](const QString &text, bool checked, auto handler)
-    {
-        QAction *action = subtitle_menu_->addAction(text);
-        action->setCheckable(true);
-        action->setChecked(checked);
-        subtitle_group_->addAction(action);
-        connect(action, &QAction::triggered, this, handler);
-    };
+    { connect(add_choice(subtitle_menu_, subtitle_group_, text, checked), &QAction::triggered, this, handler); };
 
     if (session_ != nullptr && !session_->subtitles().empty())
     {
@@ -1270,10 +1306,7 @@ void main_window::update_subtitle_menu()
         for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
         {
             const subtitle_track &track = *tracks[static_cast<size_t>(index)];
-            QString name = track.stream_index() < 0 ? QString("字幕文件 %1").arg(track.name()) : track.name();
-            // 菜单把 & 当作快捷键标记。
-            name.replace('&', "&&");
-            add_action(name,
+            add_action(menu_text(track.stream_index() < 0 ? QString("字幕文件 %1").arg(track.name()) : track.name()),
                        subtitles_visible_ && index == subtitle_index_,
                        [this, index]()
                        {
@@ -2166,6 +2199,8 @@ void main_window::on_seek_finished(bool success, double position)
         return;
     }
     pending_seek_target_ = -1.0;
+    // 换音轨在跳转时生效。
+    update_media_info_overlay();
     if (success && !slider_seek_->isSliderDown())
     {
         update_seek_display(position);
@@ -2345,6 +2380,7 @@ void main_window::stop_play()
     seek_commit_timer_->stop();
     subtitle_timer_->stop();
     session_.reset();
+    update_audio_menu();
     update_subtitle_menu();
     update_subtitle();
 
@@ -2386,6 +2422,7 @@ bool main_window::start_play(const QString &path)
     {
         video_widget_->set_stream_display(media.rotation(media.video_index()), media.sample_aspect_ratio(media.video_index()));
     }
+    update_audio_menu();
     update_subtitle_menu();
     duration_ = media.duration();
     slider_seek_->setRange(0, static_cast<int>(duration_));
