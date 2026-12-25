@@ -111,6 +111,9 @@ set(CMAKE_AUTOUIC ON)
 find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL Svg Network)
 find_package(SDL2 REQUIRED)
 find_package(PkgConfig REQUIRED)
+if(NOT WIN32)
+    find_package(Iconv REQUIRED)
+endif()
 
 if(VIDEOPLAYER_STATIC_MEDIA)
     if(CMAKE_VERSION VERSION_LESS 3.22)
@@ -176,6 +179,9 @@ add_executable(VideoPlayer
     main_window.cpp
     launch_request.cpp
     single_instance.cpp
+    subtitle_overlay.cpp
+    subtitle_track.cpp
+    text_encoding.cpp
     volumemeter.cpp
     sdl_audio_backend.cpp
     video_sync_thread.cpp
@@ -223,6 +229,8 @@ endif()
 
 if(WIN32)
     set_target_properties(VideoPlayer PROPERTIES WIN32_EXECUTABLE TRUE)
+else()
+    target_link_libraries(VideoPlayer PRIVATE Iconv::Iconv)
 endif()
 if(APPLE)
     set_target_properties(VideoPlayer PROPERTIES MACOSX_BUNDLE TRUE)

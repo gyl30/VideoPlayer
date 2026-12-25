@@ -17,6 +17,7 @@
 
 class QAbstractButton;
 class QAction;
+class QActionGroup;
 class QFrame;
 class QLabel;
 class QMenu;
@@ -32,6 +33,7 @@ class fullscreen_controls;
 class media_frame;
 class media_info_overlay;
 class playback_session;
+class subtitle_overlay;
 class video_widget;
 class volume_meter;
 struct playback_history_item;
@@ -130,6 +132,12 @@ class main_window : public QMainWindow
     void update_media_title_text();
     void update_media_info_overlay();
 
+    // 字幕
+    void update_subtitle_menu();
+    void set_subtitles_visible(bool visible);
+    void toggle_subtitles();
+    void update_subtitle();
+
     // 播放列表
     QString active_playlist_id() const;
     QString selected_media_target_playlist_id() const;
@@ -196,6 +204,7 @@ class main_window : public QMainWindow
     QSplitter *content_splitter_ = nullptr;
     QFrame *video_frame_ = nullptr;
     video_widget *video_widget_ = nullptr;
+    subtitle_overlay *subtitle_overlay_ = nullptr;
     media_info_overlay *media_info_overlay_ = nullptr;
     empty_state *empty_state_ = nullptr;
     audio_placeholder *audio_placeholder_ = nullptr;
@@ -226,12 +235,15 @@ class main_window : public QMainWindow
     QMenu *playback_rate_menu_ = nullptr;
     QMenu *recent_history_menu_ = nullptr;
     QMenu *more_menu_ = nullptr;
+    QMenu *subtitle_menu_ = nullptr;
+    QActionGroup *subtitle_group_ = nullptr;
     QAction *screenshot_action_ = nullptr;
     QAction *sequential_action_ = nullptr;
     QAction *media_info_action_ = nullptr;
     QAction *hardware_decode_action_ = nullptr;
 
     QTimer *ui_timer_ = nullptr;
+    QTimer *subtitle_timer_ = nullptr;
     QTimer *seek_commit_timer_ = nullptr;
     QTimer *volume_save_timer_ = nullptr;
     QTimer *title_scroll_timer_ = nullptr;
@@ -257,6 +269,9 @@ class main_window : public QMainWindow
     int volume_before_mute_ = 0;
     double playback_rate_ = 1.0;
     bool audio_only_mode_ = false;
+    bool subtitles_visible_ = true;
+    // 当前媒体选用的字幕，没有字幕时为 -1。
+    int subtitle_index_ = -1;
 
     // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;

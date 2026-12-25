@@ -6,12 +6,14 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 #include "av_clock.h"
 #include "decoder.h"
 #include "demuxer.h"
 #include "media_objects.h"
 #include "safe_queue.h"
 #include "sdl_audio_backend.h"
+#include "subtitle_track.h"
 #include "video_sync_thread.h"
 
 struct playback_options
@@ -38,6 +40,8 @@ class playback_session : public QObject
     [[nodiscard]] bool using_hardware_decode() const { return video_decoder_.using_hardware_decode(); }
     [[nodiscard]] double position() const { return std::min(clock_.get(), k_max_media_seconds); }
     [[nodiscard]] bool finished() const;
+    // 同名的字幕文件在前，内嵌的文本字幕在后。
+    [[nodiscard]] const std::vector<std::unique_ptr<subtitle_track>> &subtitles() const { return subtitles_; }
 
     void set_paused(bool paused);
     void set_rate(double rate);
@@ -51,6 +55,7 @@ class playback_session : public QObject
    private:
     bool open_video(bool hardware_decode);
     bool open_audio(const playback_options &options);
+    void open_subtitles(const std::string &path);
     void start_threads();
 
    private:
@@ -60,6 +65,8 @@ class playback_session : public QObject
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
     av_clock clock_;
     demuxer demuxer_;
+    // 开始播放后列表不再变化。
+    std::vector<std::unique_ptr<subtitle_track>> subtitles_;
     decoder video_decoder_;
     decoder audio_decoder_;
     // 没有对应的流或设备不可用时为空。

@@ -36,6 +36,7 @@ class appearance_tests : public QObject
     void xp_frame_hides_when_maximized();
     void message_dialog_has_title_bar_data();
     void message_dialog_has_title_bar();
+    void dialog_follows_title_bar();
     void volume_handle_is_visible_data();
     void volume_handle_is_visible();
     void macos_buttons_on_left();
@@ -342,6 +343,31 @@ void appearance_tests::message_dialog_has_title_bar()
     QVERIFY(!confirm_action(window_.get(), "图片.png 已存在，是否覆盖？", "覆盖"));
     QCOMPARE(title, QString("覆盖"));
     QVERIFY(!covered);
+}
+
+void appearance_tests::dialog_follows_title_bar()
+{
+    QPoint moved;
+    QTimer::singleShot(100,
+                       this,
+                       [&moved]()
+                       {
+                           QWidget *dialog = QApplication::activeModalWidget();
+                           auto *bar = dialog->findChild<QWidget *>("dialogTitleBar");
+                           const QPoint before = dialog->pos();
+                           const QPoint start = bar->rect().center();
+                           const QPoint target = bar->mapToGlobal(start) + QPoint(40, 30);
+                           QTest::mousePress(bar, Qt::LeftButton, Qt::NoModifier, start);
+                           // QTest 的移动事件不带按键状态。
+                           QMouseEvent move(QEvent::MouseMove, bar->mapFromGlobal(target), target, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                           QApplication::sendEvent(bar, &move);
+                           QTest::mouseRelease(bar, Qt::LeftButton, Qt::NoModifier, bar->mapFromGlobal(target));
+                           moved = dialog->pos() - before;
+                           dialog->close();
+                       });
+    choose_theme("Windows XP");
+    confirm_action(window_.get(), "图片.png 已存在，是否覆盖？", "覆盖");
+    QCOMPARE(moved, QPoint(40, 30));
 }
 
 void appearance_tests::macos_buttons_on_left()

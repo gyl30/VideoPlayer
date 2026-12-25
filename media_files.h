@@ -12,6 +12,15 @@ QString media_file_dialog_filter();
 bool is_audio_file(const QString &path);
 // 拖放悬停时的快速判断，不查看目录内容。
 bool may_contain_media(const QList<QUrl> &urls);
+struct subtitle_file
+{
+    QString path;
+    // 去掉与媒体文件相同的部分，如 srt、zh.ass。
+    QString name;
+};
+
+// 与媒体文件同目录同名的字幕，名称中可带语言标记，完全同名的排在前面。
+QList<subtitle_file> find_subtitle_files(const QString &media_path);
 QStringList collect_media_files_from_directory(const QString &directory_path);
 // 展开目录并去掉重复项和不支持的文件。
 QStringList local_media_files_from_urls(const QList<QUrl> &urls);

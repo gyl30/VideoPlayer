@@ -48,6 +48,7 @@
 #include "seek_slider.h"
 #include "shortcuts_help_dialog.h"
 #include "style_loader.h"
+#include "subtitle_overlay.h"
 #include "text_format.h"
 #include "theme.h"
 #include "video_widget.h"
@@ -62,6 +63,7 @@ constexpr int k_progress_save_interval_second = 5;
 constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
 constexpr int k_volume_save_delay_ms = 500;
+constexpr int k_subtitle_interval_ms = 40;
 constexpr int k_sequential_failure_limit = 20;
 constexpr double k_seek_step_seconds = 15.0;
 constexpr int k_volume_step = 5;
@@ -327,6 +329,7 @@ void main_window::create_video_area()
     frame_layout->addWidget(video_widget_, 1);
 
     audio_placeholder_ = new audio_placeholder(video_frame_);
+    subtitle_overlay_ = new subtitle_overlay(video_frame_);
     media_info_overlay_ = new media_info_overlay(video_frame_);
 
     empty_state_ = new empty_state(video_frame_);
@@ -547,6 +550,9 @@ void main_window::create_menus()
     hardware_decode_action_->setCheckable(true);
     hardware_decode_action_->setToolTip("开启后新打开的文件优先使用硬件解码，失败时回退软解");
     more_menu_->setToolTipsVisible(true);
+    subtitle_menu_ = more_menu_->addMenu("字幕");
+    subtitle_group_ = new QActionGroup(this);
+    update_subtitle_menu();
     auto *theme_menu = more_menu_->addMenu("界面风格");
     auto *theme_group = new QActionGroup(theme_menu);
     for (const theme &item : available_themes())
@@ -635,6 +641,7 @@ void main_window::create_timers()
         return timer;
     };
     ui_timer_ = create_timer(200, false, &main_window::on_update_ui);
+    subtitle_timer_ = create_timer(k_subtitle_interval_ms, false, &main_window::update_subtitle);
     title_scroll_timer_ = create_timer(320, false, &main_window::on_title_scroll_tick);
     seek_commit_timer_ = create_timer(k_seek_commit_delay_ms,
                                       true,
@@ -861,6 +868,7 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
         empty_state_->setGeometry(video_frame_->rect());
         audio_placeholder_->setGeometry(video_frame_->rect());
         media_info_overlay_->place(video_frame_->rect());
+        update_subtitle();
     }
     else if (event->type() == QEvent::Resize && watched == content_splitter_)
     {
@@ -1045,6 +1053,7 @@ void main_window::install_playback_shortcuts(QWidget *target)
                          QToolTip::showText(QCursor::pos(), sequential_action_->isChecked() ? "已开启顺播" : "已关闭顺播", current_window());
                      });
     install_shortcut(Qt::CTRL | Qt::Key_I, [this]() { media_info_action_->toggle(); });
+    install_shortcut(Qt::CTRL | Qt::Key_T, &main_window::toggle_subtitles);
     install_shortcut(QKeySequence(QStringLiteral("?")), &main_window::show_shortcuts_help);
 }
 
@@ -1233,6 +1242,75 @@ void main_window::update_media_info_overlay()
     }
     media_info_overlay_->setVisible(visible);
     media_info_overlay_->place(video_frame_->rect());
+}
+
+void main_window::update_subtitle_menu()
+{
+    subtitle_menu_->clear();
+    subtitle_index_ = -1;
+    const auto add_action = [this](const QString &text, bool checked, auto handler)
+    {
+        QAction *action = subtitle_menu_->addAction(text);
+        action->setCheckable(true);
+        action->setChecked(checked);
+        subtitle_group_->addAction(action);
+        connect(action, &QAction::triggered, this, handler);
+    };
+
+    if (session_ != nullptr && !session_->subtitles().empty())
+    {
+        const auto &tracks = session_->subtitles();
+        // 优先使用字幕文件，其次是影片标记为默认的一条。
+        const auto preferred =
+            std::find_if(tracks.cbegin(), tracks.cend(), [](const auto &track) { return track->stream_index() < 0 || track->is_default(); });
+        subtitle_index_ = preferred != tracks.cend() ? static_cast<int>(preferred - tracks.cbegin()) : 0;
+
+        add_action("不显示\tCtrl+T", !subtitles_visible_, [this]() { set_subtitles_visible(false); });
+        subtitle_menu_->addSeparator();
+        for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
+        {
+            const subtitle_track &track = *tracks[static_cast<size_t>(index)];
+            QString name = track.stream_index() < 0 ? QString("字幕文件 %1").arg(track.name()) : track.name();
+            // 菜单把 & 当作快捷键标记。
+            name.replace('&', "&&");
+            add_action(name,
+                       subtitles_visible_ && index == subtitle_index_,
+                       [this, index]()
+                       {
+                           subtitle_index_ = index;
+                           set_subtitles_visible(true);
+                       });
+        }
+        subtitle_timer_->start();
+    }
+    subtitle_menu_->setEnabled(subtitle_index_ >= 0);
+}
+
+void main_window::set_subtitles_visible(bool visible)
+{
+    subtitles_visible_ = visible;
+    open_settings().setValue("playback/subtitles_visible", visible);
+    update_subtitle();
+}
+
+void main_window::toggle_subtitles()
+{
+    if (subtitle_index_ < 0)
+    {
+        QToolTip::showText(QCursor::pos(), "当前没有字幕", current_window());
+        return;
+    }
+    // 菜单中首项为不显示，各条字幕依次排在其后。
+    subtitle_group_->actions().at(subtitles_visible_ ? 0 : subtitle_index_ + 1)->trigger();
+}
+
+void main_window::update_subtitle()
+{
+    const bool visible = subtitle_index_ >= 0 && subtitles_visible_ && !audio_only_mode_;
+    const QString text = visible ? session_->subtitles()[static_cast<size_t>(subtitle_index_)]->text_at(session_->position()) : QString();
+    // 全屏时控制栏浮在画面上，字幕移到它的上方。
+    const int covered_height = is_video_fullscreen() && control_panel_->isVisible() ? control_panel_->height() : 0;
+    subtitle_overlay_->show_text(text, video_frame_->rect(), covered_height);
 }
 
 void main_window::show_shortcuts_help() { show_shortcuts_help_dialog(current_window()); }
@@ -1576,6 +1654,7 @@ void main_window::restore_persistent_state()
         const QSignalBlocker blocker(hardware_decode_action_);
         hardware_decode_action_->setChecked(settings.value("playback/hardware_decode_enabled", false).toBool());
     }
+    subtitles_visible_ = settings.value("playback/subtitles_visible", true).toBool();
     playlist_width_ =
         std::clamp(settings.value("window/playlist_width", k_default_playlist_width).toInt(), k_minimum_playlist_width, k_maximum_playlist_width);
     playlist_store_.load(settings);
@@ -2264,7 +2343,10 @@ void main_window::stop_play()
     save_current_playback_progress(true);
     ui_timer_->stop();
     seek_commit_timer_->stop();
+    subtitle_timer_->stop();
     session_.reset();
+    update_subtitle_menu();
+    update_subtitle();
 
     paused_ = false;
     pending_seek_target_ = -1.0;
@@ -2304,6 +2386,7 @@ bool main_window::start_play(const QString &path)
     {
         video_widget_->set_stream_display(media.rotation(media.video_index()), media.sample_aspect_ratio(media.video_index()));
     }
+    update_subtitle_menu();
     duration_ = media.duration();
     slider_seek_->setRange(0, static_cast<int>(duration_));
     slider_seek_->setEnabled(true);

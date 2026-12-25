@@ -336,7 +336,7 @@ void interaction_tests::more_menu_lists_actions()
             names.append(action->text().section('\t', 0, 0));
         }
     }
-    QCOMPARE(names, QStringList({"截图", "顺播", "媒体信息", "仅音频", "硬件解码", "界面风格", "最近播放", "快捷键说明"}));
+    QCOMPARE(names, QStringList({"截图", "顺播", "媒体信息", "仅音频", "硬件解码", "字幕", "界面风格", "最近播放", "快捷键说明"}));
     QVERIFY(!menu->actions().front()->isEnabled());
     menu->close();
 }

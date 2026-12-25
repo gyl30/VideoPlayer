@@ -31,10 +31,14 @@ class demuxer
     void disable_audio();
 
     void set_seek_cb(std::function<void(bool, double)> cb);
+    // 在读取线程中收到全部字幕流的包，须在 run 之前设置。
+    void set_subtitle_cb(std::function<void(AVPacket *)> cb);
 
    public:
     [[nodiscard]] int video_index() const;
     [[nodiscard]] int audio_index() const;
+    [[nodiscard]] int stream_count() const;
+    [[nodiscard]] const AVStream *stream(int stream_index) const;
     [[nodiscard]] bool is_attached_picture(int stream_index) const;
     [[nodiscard]] double duration() const;
     [[nodiscard]] QString format_name() const;
@@ -71,6 +75,7 @@ class demuxer
     safe_queue<std::shared_ptr<media_packet>> *audio_queue_ = nullptr;
 
     std::function<void(bool, double)> seek_cb_ = nullptr;
+    std::function<void(AVPacket *)> subtitle_cb_ = nullptr;
 };
 
 #endif

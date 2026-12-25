@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include "media_files.h"
@@ -51,6 +52,27 @@ bool may_contain_media(const QList<QUrl> &urls)
                            const QFileInfo file_info(url.toLocalFile());
                            return supported_media_extensions().contains(file_info.suffix().toLower()) || file_info.isDir();
                        });
+}
+
+QList<subtitle_file> find_subtitle_files(const QString &media_path)
+{
+    const QFileInfo media(media_path);
+    const QString prefix = media.completeBaseName() + '.';
+    // 语言标记不含数字，否则“影片.mp4”会用上“影片.2.srt”这类其他分集的字幕。
+    static const QRegularExpression pattern(R"(^(?:[^\d.]{1,20}\.)?(?:srt|ass|ssa)$)", QRegularExpression::CaseInsensitiveOption);
+    QList<subtitle_file> files;
+    for (const QFileInfo &file : media.dir().entryInfoList(QDir::Files, QDir::Name))
+    {
+        const QString name = file.fileName().mid(prefix.size());
+        if (file.fileName().startsWith(prefix) && pattern.match(name).hasMatch())
+        {
+            files.append({file.absoluteFilePath(), name});
+        }
+    }
+    std::stable_sort(files.begin(),
+                     files.end(),
+                     [](const subtitle_file &lhs, const subtitle_file &rhs) { return !lhs.name.contains('.') && rhs.name.contains('.'); });
+    return files;
 }
 
 QStringList collect_media_files_from_directory(const QString &directory_path)

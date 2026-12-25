@@ -64,6 +64,8 @@ void demuxer::disable_audio()
 
 void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std::move(cb); }
 
+void demuxer::set_subtitle_cb(std::function<void(AVPacket *)> cb) { subtitle_cb_ = std::move(cb); }
+
 [[nodiscard]] AVCodecParameters *demuxer::codec_par(int stream_index) const
 {
     if (stream_index < 0 || stream_index >= static_cast<int>(fmt_ctx_->nb_streams))
@@ -85,6 +87,10 @@ void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std
 [[nodiscard]] int demuxer::video_index() const { return video_index_; }
 
 [[nodiscard]] int demuxer::audio_index() const { return audio_index_; }
+
+int demuxer::stream_count() const { return static_cast<int>(fmt_ctx_->nb_streams); }
+
+const AVStream *demuxer::stream(int stream_index) const { return fmt_ctx_->streams[stream_index]; }
 
 bool demuxer::is_attached_picture(int stream_index) const
 {
@@ -460,6 +466,10 @@ void demuxer::run()
                 LOG_INFO("demuxer audio queue push failed");
                 break;
             }
+        }
+        else if (subtitle_cb_ && codec_par(pkt->raw()->stream_index)->codec_type == AVMEDIA_TYPE_SUBTITLE)
+        {
+            subtitle_cb_(pkt->raw());
         }
     }
 

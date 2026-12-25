@@ -1,4 +1,6 @@
+#include <algorithm>
 #include "log.h"
+#include "media_files.h"
 #include "playback_session.h"
 
 playback_session::~playback_session()
@@ -46,6 +48,10 @@ bool playback_session::open(const std::string &path, const playback_options &opt
     {
         return false;
     }
+    if (has_video())
+    {
+        open_subtitles(path);
+    }
     start_threads();
     return true;
 }
@@ -90,8 +96,43 @@ bool playback_session::open_audio(const playback_options &options)
     return true;
 }
 
+void playback_session::open_subtitles(const std::string &path)
+{
+    for (const subtitle_file &file : find_subtitle_files(QString::fromStdString(path)))
+    {
+        if (auto track = subtitle_track::from_file(file.path, file.name); track != nullptr)
+        {
+            subtitles_.push_back(std::move(track));
+        }
+    }
+    int number = 0;
+    for (int index = 0; index < demuxer_.stream_count(); ++index)
+    {
+        const AVStream *stream = demuxer_.stream(index);
+        if (stream->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE)
+        {
+            continue;
+        }
+        if (auto track = subtitle_track::from_stream(stream, QString("字幕 %1").arg(++number)); track != nullptr)
+        {
+            subtitles_.push_back(std::move(track));
+        }
+    }
+    LOG_INFO("playback session found {} subtitles", subtitles_.size());
+}
+
 void playback_session::start_threads()
 {
+    demuxer_.set_subtitle_cb(
+        [this](AVPacket *packet)
+        {
+            const auto track = std::find_if(
+                subtitles_.cbegin(), subtitles_.cend(), [packet](const auto &item) { return item->stream_index() == packet->stream_index; });
+            if (track != subtitles_.cend())
+            {
+                (*track)->decode(packet);
+            }
+        });
     demuxer_.set_seek_cb(
         [this](bool success, double position)
         {
