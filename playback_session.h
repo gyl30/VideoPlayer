@@ -6,6 +6,7 @@
 #include <QString>
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -65,6 +66,10 @@ class playback_session : public QObject
     void set_rate(double rate);
     void set_volume(int percent);
     void set_deinterlace(bool enabled);
+    // 暂停时逐帧前进；后退须跳转到当前画面开始之前。
+    void step_forward();
+    // 紧挨当前画面之前的时刻，跳转尚未完成时为空。
+    [[nodiscard]] std::optional<double> previous_frame_position() const;
     void seek(double target);
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
     void select_audio(int stream_index) { demuxer_.select_audio(stream_index); }

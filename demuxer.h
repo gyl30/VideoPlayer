@@ -7,9 +7,17 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <QList>
 #include <QString>
 #include "safe_queue.h"
 #include "media_objects.h"
+
+struct media_chapter
+{
+    double start = 0.0;
+    // 没有标题时用序号代替。
+    QString title;
+};
 
 class demuxer
 {
@@ -45,6 +53,8 @@ class demuxer
     [[nodiscard]] const AVStream *stream(int stream_index) const;
     [[nodiscard]] bool is_attached_picture(int stream_index) const;
     [[nodiscard]] double duration() const;
+    // 按时间排列的章节。
+    [[nodiscard]] QList<media_chapter> chapters() const;
     [[nodiscard]] QString format_name() const;
     [[nodiscard]] AVRational time_base(int stream_index) const;
     [[nodiscard]] AVRational frame_rate(int stream_index) const;

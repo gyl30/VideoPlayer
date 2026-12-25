@@ -2,6 +2,8 @@
 #define VIDEO_SYNC_THREAD_H
 
 #include <QThread>
+#include <atomic>
+#include <optional>
 #include "av_clock.h"
 #include "deinterlacer.h"
 #include "safe_queue.h"
@@ -24,6 +26,10 @@ class video_sync_thread : public QThread
     void paused(bool p);
     // 去除隔行画面的梳齿纹，从下一帧起生效。
     void set_deinterlace(bool enabled) { deinterlace_.store(enabled); }
+    // 暂停时再显示一帧。
+    void step() { ++pending_steps_; }
+    // 当前画面的开始时间，跳转后的画面尚未显示时为空。
+    [[nodiscard]] std::optional<double> shown_frame_start() const;
     [[nodiscard]] bool finished() const;
 
    protected:
@@ -37,6 +43,10 @@ class video_sync_thread : public QThread
 
    private:
     std::atomic<int> finished_serial_{-1};
+    // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
+    std::atomic<int> shown_serial_{-1};
+    std::atomic<double> shown_start_{0.0};
+    std::atomic<int> pending_steps_{0};
     video_scaler scaler_;
     deinterlacer deinterlacer_;
     std::atomic<bool> deinterlace_{true};

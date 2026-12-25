@@ -329,7 +329,7 @@ void decoder::run()
         {
             return;
         }
-        frame->set_timestamp(discard_until);
+        frame->retime(discard_until);
         frame->set_serial(current_serial);
         frame_queue_->push(frame);
     };

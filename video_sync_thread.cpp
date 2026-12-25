@@ -33,7 +33,13 @@ void video_sync_thread::stop()
 void video_sync_thread::paused(bool p)
 {
     LOG_INFO("video sync thread paused state {}", p);
+    pending_steps_.store(0);
     paused_.store(p);
+}
+
+std::optional<double> video_sync_thread::shown_frame_start() const
+{
+    return shown_serial_.load() == packet_queue_->serial() ? std::optional<double>(shown_start_.load()) : std::nullopt;
 }
 
 bool video_sync_thread::finished() const
@@ -72,12 +78,10 @@ void video_sync_thread::run()
 {
     LOG_INFO("video sync thread run loop started");
     std::shared_ptr<media_frame> frame;
-    // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
-    int shown_serial = -1;
 
     while (!isInterruptionRequested())
     {
-        if (paused_.load() && shown_serial == packet_queue_->serial())
+        if (paused_.load() && pending_steps_.load() == 0 && shown_serial_.load() == packet_queue_->serial())
         {
             msleep(10);
             continue;
@@ -103,6 +107,7 @@ void video_sync_thread::run()
         {
             LOG_INFO("video sync thread received flush");
             finished_serial_.store(-1);
+            pending_steps_.store(0);
             timeline_valid_ = false;
             continue;
         }
@@ -110,7 +115,8 @@ void video_sync_thread::run()
         if (frame->eof())
         {
             finished_serial_.store(frame->serial());
-            shown_serial = frame->serial();
+            shown_serial_.store(frame->serial());
+            pending_steps_.store(0);
             continue;
         }
 
@@ -129,8 +135,15 @@ void video_sync_thread::run()
 
             if (paused_.load())
             {
-                if (shown_serial != frame->serial())
+                if (shown_serial_.load() != frame->serial())
                 {
+                    preview_frame = true;
+                    break;
+                }
+                if (pending_steps_.load() > 0)
+                {
+                    --pending_steps_;
+                    clock_->set(pts, frame->serial());
                     preview_frame = true;
                     break;
                 }
@@ -184,7 +197,8 @@ void video_sync_thread::run()
             }
         }
 
-        shown_serial = frame->serial();
+        shown_start_.store(pts - (static_cast<double>(frame->start_offset()) * av_q2d(time_base_)));
+        shown_serial_.store(frame->serial());
 
         auto display_frame = scaler_.to_display_frame(decoded_frame);
         if (display_frame == nullptr)

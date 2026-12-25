@@ -269,6 +269,26 @@ void playback_session::set_deinterlace(bool enabled)
     }
 }
 
+void playback_session::step_forward()
+{
+    if (sync_thread_ != nullptr)
+    {
+        sync_thread_->step();
+    }
+}
+
+std::optional<double> playback_session::previous_frame_position() const
+{
+    const std::optional<double> start = sync_thread_ != nullptr ? sync_thread_->shown_frame_start() : std::nullopt;
+    if (!start.has_value())
+    {
+        return std::nullopt;
+    }
+    // 至少退后一个时间单位，否则取整后仍会落在当前画面。
+    const double margin = std::max(0.002, av_q2d(demuxer_.time_base(demuxer_.video_index())));
+    return std::max(0.0, *start - margin);
+}
+
 void playback_session::seek(double target)
 {
     if (audio_backend_ != nullptr)

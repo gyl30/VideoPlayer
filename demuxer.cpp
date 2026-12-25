@@ -110,6 +110,31 @@ bool demuxer::is_attached_picture(int stream_index) const
     return (fmt_ctx_->streams[stream_index]->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0;
 }
 
+QList<media_chapter> demuxer::chapters() const
+{
+    QList<media_chapter> result;
+    for (unsigned int index = 0; fmt_ctx_ != nullptr && index < fmt_ctx_->nb_chapters; ++index)
+    {
+        const AVChapter *chapter = fmt_ctx_->chapters[index];
+        const double start = (static_cast<double>(chapter->start) * av_q2d(chapter->time_base)) - (static_cast<double>(start_time_) / AV_TIME_BASE);
+        if (!(start < k_max_media_seconds) || (duration() > 0.0 && start >= duration()))
+        {
+            continue;
+        }
+        const AVDictionaryEntry *title = av_dict_get(chapter->metadata, "title", nullptr, 0);
+        result.append({std::max(start, 0.0), title != nullptr ? QString::fromUtf8(title->value).simplified() : QString()});
+    }
+    std::stable_sort(result.begin(), result.end(), [](const media_chapter &left, const media_chapter &right) { return left.start < right.start; });
+    for (qsizetype index = 0; index < result.size(); ++index)
+    {
+        if (result[index].title.isEmpty())
+        {
+            result[index].title = QString("章节 %1").arg(index + 1);
+        }
+    }
+    return result;
+}
+
 [[nodiscard]] double demuxer::duration() const
 {
     if (fmt_ctx_ == nullptr || fmt_ctx_->duration == AV_NOPTS_VALUE)

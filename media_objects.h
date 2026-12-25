@@ -114,6 +114,14 @@ class media_frame
         frame_->best_effort_timestamp = timestamp;
     }
 
+    // 跳转后首帧的时间改为目标时刻，这里保留它原本的开始时间。
+    void retime(int64_t timestamp)
+    {
+        start_offset_ = this->timestamp() != AV_NOPTS_VALUE ? timestamp - this->timestamp() : 0;
+        set_timestamp(timestamp);
+    }
+    [[nodiscard]] int64_t start_offset() const { return start_offset_; }
+
     void set_serial(int s) { serial_ = s; }
     [[nodiscard]] int serial() const { return serial_; }
 
@@ -121,6 +129,7 @@ class media_frame
     enum class frame_type { data, flush, eof };
     frame_type type_ = frame_type::data;
     int serial_ = 0;
+    int64_t start_offset_ = 0;
     AVFrame *frame_ = nullptr;
 };
 

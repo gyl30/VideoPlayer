@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include "demuxer.h"
 #include "play_order.h"
 #include "player_status.h"
 #include "playlist_store.h"
@@ -35,6 +36,7 @@ class fullscreen_controls;
 class media_frame;
 class media_info_overlay;
 class playback_session;
+class seek_slider;
 class subtitle_overlay;
 class video_widget;
 class volume_meter;
@@ -149,6 +151,8 @@ class main_window : public QMainWindow
     void set_media_title(const QString &title);
     void update_media_title_text();
     void update_media_info_overlay();
+    // 在光标旁显示操作结果。
+    void show_hint(const QString &text);
 
     // 音轨与字幕
     void update_audio_menu();
@@ -202,6 +206,17 @@ class main_window : public QMainWindow
     std::pair<QString, int> current_playlist_position() const;
     void on_video_frame_ready(std::shared_ptr<media_frame> frame);
 
+    // 逐帧、AB 循环与章节
+    void step_frame(bool forward);
+    void advance_loop_mark();
+    void set_loop(std::optional<double> start, std::optional<double> end);
+    [[nodiscard]] bool is_looping() const { return loop_start_.has_value() && loop_end_.has_value(); }
+    void check_loop();
+    void update_chapter_menu();
+    [[nodiscard]] int current_chapter() const;
+    void go_to_chapter(int index);
+    void go_to_adjacent_chapter(bool forward);
+
     // 跳转与进度
     void do_seek_relative(double seconds);
     void request_seek(double target, bool deferred);
@@ -242,7 +257,7 @@ class main_window : public QMainWindow
     QTreeWidget *playlist_view_ = nullptr;
 
     QWidget *control_panel_ = nullptr;
-    QSlider *slider_seek_ = nullptr;
+    seek_slider *slider_seek_ = nullptr;
     QLabel *lbl_time_ = nullptr;
     QLabel *lbl_duration_ = nullptr;
     QPushButton *btn_playback_rate_ = nullptr;
@@ -261,6 +276,9 @@ class main_window : public QMainWindow
     QMenu *recent_history_menu_ = nullptr;
     QMenu *more_menu_ = nullptr;
     QMenu *picture_menu_ = nullptr;
+    QMenu *chapter_menu_ = nullptr;
+    QActionGroup *chapter_group_ = nullptr;
+    QAction *loop_action_ = nullptr;
     QAction *deinterlace_action_ = nullptr;
     QMenu *audio_menu_ = nullptr;
     QActionGroup *audio_group_ = nullptr;
@@ -274,6 +292,7 @@ class main_window : public QMainWindow
     QTimer *ui_timer_ = nullptr;
     QTimer *status_timer_ = nullptr;
     QTimer *subtitle_timer_ = nullptr;
+    QTimer *loop_timer_ = nullptr;
     QTimer *seek_commit_timer_ = nullptr;
     QTimer *volume_save_timer_ = nullptr;
     QTimer *title_scroll_timer_ = nullptr;
@@ -311,6 +330,11 @@ class main_window : public QMainWindow
     bool paused_ = false;
     double duration_ = 0.0;
     double pending_seek_target_ = -1.0;
+    // 逐帧后声音仍停在原处，恢复播放前须重新定位。
+    bool stepped_ = false;
+    std::optional<double> loop_start_;
+    std::optional<double> loop_end_;
+    QList<media_chapter> chapters_;
     QString current_media_path_;
     QString current_playback_playlist_id_;
     int current_playback_row_ = -1;

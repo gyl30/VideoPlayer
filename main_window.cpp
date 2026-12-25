@@ -64,6 +64,11 @@ constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
 constexpr int k_volume_save_delay_ms = 500;
 constexpr int k_subtitle_interval_ms = 40;
+constexpr int k_loop_interval_ms = 20;
+// 间隔过短时跳转来不及完成，画面会停住不动。
+constexpr double k_minimum_loop_seconds = 0.5;
+// 章节开始后不久再按“上一章”才真正回到前一章。
+constexpr double k_chapter_restart_seconds = 3.0;
 constexpr int k_subtitle_delay_step_ms = 200;
 constexpr int k_max_subtitle_delay_ms = 600000;
 constexpr const char *k_audio_track_key = "playback/audio_track";
@@ -574,6 +579,23 @@ void main_window::create_menus()
         action->setData(static_cast<int>(order));
         connect(action, &QAction::triggered, this, [this, order]() { set_play_order(order); });
     }
+    order_menu->addSeparator();
+    loop_action_ = order_menu->addAction(QString());
+    connect(loop_action_, &QAction::triggered, this, &main_window::advance_loop_mark);
+    set_loop(std::nullopt, std::nullopt);
+    chapter_menu_ = more_menu_->addMenu("章节");
+    chapter_group_ = new QActionGroup(this);
+    connect(chapter_menu_,
+            &QMenu::aboutToShow,
+            this,
+            [this]()
+            {
+                if (const int index = current_chapter(); index >= 0)
+                {
+                    chapter_group_->actions().at(index)->setChecked(true);
+                }
+            });
+    update_chapter_menu();
     media_info_action_ = more_menu_->addAction("媒体信息\tCtrl+I");
     media_info_action_->setCheckable(true);
     QAction *audio_only_action = more_menu_->addAction("仅音频");
@@ -623,6 +645,9 @@ void main_window::create_picture_menu()
                 this,
                 [this, fit = fit]() { video_widget_->set_picture_fit(fit); });
     }
+    picture_menu_->addSeparator();
+    connect(picture_menu_->addAction("上一帧\t,"), &QAction::triggered, this, [this]() { step_frame(false); });
+    connect(picture_menu_->addAction("下一帧\t."), &QAction::triggered, this, [this]() { step_frame(true); });
     picture_menu_->addSeparator();
     deinterlace_action_ = picture_menu_->addAction("去隔行");
     deinterlace_action_->setCheckable(true);
@@ -712,6 +737,7 @@ void main_window::create_timers()
     ui_timer_ = create_timer(200, false, &main_window::on_update_ui);
     status_timer_ = create_timer(0, true, &main_window::status_changed);
     subtitle_timer_ = create_timer(k_subtitle_interval_ms, false, &main_window::update_subtitle);
+    loop_timer_ = create_timer(k_loop_interval_ms, false, &main_window::check_loop);
     title_scroll_timer_ = create_timer(320, false, &main_window::on_title_scroll_tick);
     seek_commit_timer_ = create_timer(k_seek_commit_delay_ms,
                                       true,
@@ -1121,15 +1147,20 @@ void main_window::install_playback_shortcuts(QWidget *target)
                              on_save_screenshot();
                              return;
                          }
-                         QToolTip::showText(QCursor::pos(), "当前没有可截图的视频画面", current_window());
+                         show_hint("当前没有可截图的视频画面");
                      });
     install_shortcut(Qt::CTRL | Qt::Key_L,
                      [this]()
                      {
                          const auto next = (static_cast<size_t>(navigator_.order()) + 1) % std::size(k_play_orders);
                          set_play_order(k_play_orders[next]);
-                         QToolTip::showText(QCursor::pos(), "播放顺序：" + play_order_name(navigator_.order()), current_window());
+                         show_hint("播放顺序：" + play_order_name(navigator_.order()));
                      });
+    install_shortcut(Qt::Key_Comma, [this]() { step_frame(false); });
+    install_shortcut(Qt::Key_Period, [this]() { step_frame(true); });
+    install_shortcut(Qt::Key_L, &main_window::advance_loop_mark);
+    install_shortcut(Qt::Key_PageUp, [this]() { go_to_adjacent_chapter(false); });
+    install_shortcut(Qt::Key_PageDown, [this]() { go_to_adjacent_chapter(true); });
     install_shortcut(Qt::CTRL | Qt::Key_I, [this]() { media_info_action_->toggle(); });
     install_shortcut(Qt::CTRL | Qt::Key_T, &main_window::toggle_subtitles);
     install_shortcut(Qt::Key_BracketLeft, [this]() { shift_subtitle(-k_subtitle_delay_step_ms); });
@@ -1485,7 +1516,7 @@ void main_window::shift_subtitle(int milliseconds)
 {
     if (subtitle_index_ < 0)
     {
-        QToolTip::showText(QCursor::pos(), "当前没有字幕", current_window());
+        show_hint("当前没有字幕");
         return;
     }
     subtitle_delay_ms_ = std::clamp(subtitle_delay_ms_ + milliseconds, -k_max_subtitle_delay_ms, k_max_subtitle_delay_ms);
@@ -1509,7 +1540,7 @@ void main_window::toggle_subtitles()
 {
     if (subtitle_index_ < 0)
     {
-        QToolTip::showText(QCursor::pos(), "当前没有字幕", current_window());
+        show_hint("当前没有字幕");
         return;
     }
     // 菜单中首项为不显示，各条字幕依次排在其后。
@@ -2242,6 +2273,10 @@ void main_window::on_toggle_pause()
         return;
     }
 
+    if (paused_ && stepped_)
+    {
+        request_seek(position(), false);
+    }
     paused_ = !paused_;
     LOG_INFO("toggle pause state new state paused {}", paused_);
     session_->set_paused(paused_);
@@ -2460,6 +2495,136 @@ void main_window::do_seek_relative(double seconds)
     request_seek(position() + seconds, true);
 }
 
+void main_window::show_hint(const QString &text)
+{
+    // 章节名等来自文件的文字不当作标记解析。
+    QToolTip::showText(QCursor::pos(), Qt::mightBeRichText(text) ? Qt::convertFromPlainText(text) : text, current_window());
+}
+
+void main_window::step_frame(bool forward)
+{
+    if (!has_video() || audio_only_mode_ || session_->media().is_attached_picture(session_->media().video_index()))
+    {
+        show_hint("当前没有可逐帧查看的视频画面");
+        return;
+    }
+    if (!paused_)
+    {
+        on_toggle_pause();
+    }
+    // 上一次跳转的画面还没出来时忽略，连续按键不会越过没看到的帧。
+    const std::optional<double> previous = session_->previous_frame_position();
+    if (pending_seek_target_ >= 0.0 || !previous.has_value())
+    {
+        return;
+    }
+    if (forward)
+    {
+        stepped_ = true;
+        session_->step_forward();
+    }
+    else
+    {
+        request_seek(*previous, false);
+    }
+}
+
+void main_window::advance_loop_mark()
+{
+    if (session_ == nullptr)
+    {
+        return;
+    }
+    if (is_looping())
+    {
+        set_loop(std::nullopt, std::nullopt);
+        show_hint("已取消 AB 循环");
+        return;
+    }
+    const double current = position();
+    if (!loop_start_.has_value())
+    {
+        set_loop(current, std::nullopt);
+        show_hint("AB 循环起点：" + format_time(current));
+        return;
+    }
+    if (current < *loop_start_ + k_minimum_loop_seconds)
+    {
+        show_hint("终点须在起点 " + format_time(*loop_start_) + " 之后至少半秒");
+        return;
+    }
+    set_loop(loop_start_, current);
+    show_hint(QString("AB 循环：%1 至 %2").arg(format_time(*loop_start_), format_time(current)));
+}
+
+void main_window::set_loop(std::optional<double> start, std::optional<double> end)
+{
+    loop_start_ = start;
+    loop_end_ = end;
+    slider_seek_->set_loop(start, end);
+    is_looping() ? loop_timer_->start() : loop_timer_->stop();
+    loop_action_->setText(QString(is_looping() ? "取消 AB 循环" : (start.has_value() ? "设置 AB 循环终点" : "设置 AB 循环起点")) + "\tL");
+}
+
+void main_window::check_loop()
+{
+    if (!paused_ && !slider_seek_->isSliderDown() && pending_seek_target_ < 0.0 && session_->position() >= *loop_end_)
+    {
+        request_seek(*loop_start_, false);
+    }
+}
+
+void main_window::update_chapter_menu()
+{
+    chapter_menu_->clear();
+    chapters_ = session_ != nullptr ? session_->media().chapters() : QList<media_chapter>();
+    for (int index = 0; index < static_cast<int>(chapters_.size()); ++index)
+    {
+        const media_chapter &chapter = chapters_[index];
+        connect(add_choice(chapter_menu_, chapter_group_, format_time(chapter.start) + "  " + menu_text(chapter.title), false),
+                &QAction::triggered,
+                this,
+                [this, index]() { go_to_chapter(index); });
+    }
+    chapter_menu_->setEnabled(!chapters_.isEmpty());
+    slider_seek_->set_chapters(chapters_);
+}
+
+int main_window::current_chapter() const
+{
+    // 跳到章节起点后，读数可能因取整略早于起点。
+    constexpr double tolerance = 0.05;
+    const double current = position() + tolerance;
+    const auto next = std::find_if(chapters_.cbegin(), chapters_.cend(), [current](const media_chapter &chapter) { return chapter.start > current; });
+    return static_cast<int>(next - chapters_.cbegin()) - 1;
+}
+
+void main_window::go_to_chapter(int index)
+{
+    request_seek(chapters_[index].start, false);
+    show_hint(chapters_[index].title);
+}
+
+void main_window::go_to_adjacent_chapter(bool forward)
+{
+    if (chapters_.isEmpty())
+    {
+        show_hint("当前媒体没有章节");
+        return;
+    }
+    const int current = current_chapter();
+    int target = current + 1;
+    if (!forward)
+    {
+        const bool restart = current >= 0 && position() - chapters_[current].start > k_chapter_restart_seconds;
+        target = restart ? current : std::max(current - 1, 0);
+    }
+    if (target < chapters_.size())
+    {
+        go_to_chapter(target);
+    }
+}
+
 void main_window::request_seek(double target, bool deferred)
 {
     pending_seek_target_ = bounded_seek_target(target);
@@ -2475,6 +2640,7 @@ void main_window::request_seek(double target, bool deferred)
 
 void main_window::execute_seek(double target)
 {
+    stepped_ = false;
     session_->seek(target);
     // 恢复到上次位置时无需重写同一个值。
     save_current_playback_progress(static_cast<int>(target) != last_saved_progress_second_);
@@ -2539,7 +2705,8 @@ void main_window::on_slider_released()
 
 void main_window::on_update_ui()
 {
-    if (pending_seek_target_ < 0.0 && session_->finished())
+    // 暂停中逐帧到达结尾时停在最后一帧。
+    if (pending_seek_target_ < 0.0 && !paused_ && session_->finished())
     {
         finish_playback();
         return;
@@ -2657,6 +2824,12 @@ bool main_window::continue_playback()
 
 void main_window::finish_playback()
 {
+    // 终点设在片尾时，播完先于到达终点。
+    if (is_looping())
+    {
+        request_seek(*loop_start_, false);
+        return;
+    }
     if (continue_playback())
     {
         return;
@@ -2679,13 +2852,16 @@ void main_window::stop_play()
     ui_timer_->stop();
     seek_commit_timer_->stop();
     subtitle_timer_->stop();
+    set_loop(std::nullopt, std::nullopt);
     session_.reset();
+    update_chapter_menu();
     update_audio_menu();
     choose_subtitle();
     update_subtitle_menu();
     update_subtitle();
 
     paused_ = false;
+    stepped_ = false;
     pending_seek_target_ = -1.0;
     last_saved_progress_second_ = 0;
     current_media_path_.clear();
@@ -2734,6 +2910,7 @@ bool main_window::start_play(const QString &path)
     duration_ = media.duration();
     slider_seek_->setRange(0, static_cast<int>(duration_));
     slider_seek_->setEnabled(true);
+    update_chapter_menu();
     update_seek_display(0.0);
     update_play_button();
     update_placeholders();

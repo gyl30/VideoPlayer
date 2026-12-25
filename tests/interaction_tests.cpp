@@ -338,7 +338,7 @@ void interaction_tests::more_menu_lists_actions()
             names.append(action->text().section('\t', 0, 0));
         }
     }
-    QCOMPARE(names, QStringList({"截图", "播放顺序", "媒体信息", "仅音频", "硬件解码", "音轨", "字幕", "画面", "界面风格", "最近播放", "快捷键说明"}));
+    QCOMPARE(names, QStringList({"截图", "播放顺序", "章节", "媒体信息", "仅音频", "硬件解码", "音轨", "字幕", "画面", "界面风格", "最近播放", "快捷键说明"}));
     QVERIFY(!menu->actions().front()->isEnabled());
     menu->close();
 }
@@ -350,8 +350,8 @@ void interaction_tests::more_menu_toggles_match_shortcuts()
     more->click();
     auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     QVERIFY(menu != nullptr);
-    const QList<QAction *> orders = menu->actions().at(1)->menu()->actions();
-    QAction *media_info = menu->actions().at(2);
+    const QList<QAction *> orders = menu->actions().at(1)->menu()->actions().mid(0, 5);
+    QAction *media_info = menu->actions().at(3);
     menu->close();
     QVERIFY(!media_info->isChecked());
     QTest::keyClick(window_.get(), Qt::Key_I, Qt::ControlModifier);
@@ -360,7 +360,7 @@ void interaction_tests::more_menu_toggles_match_shortcuts()
     QVERIFY(!media_info->isChecked());
 
     // 每次按键换到下一种播放顺序，最后回到第一种。
-    QCOMPARE(orders.size(), 5);
+    QVERIFY(std::all_of(orders.cbegin(), orders.cend(), [](const QAction *order) { return order->isCheckable(); }));
     for (qsizetype index = 0; index <= orders.size(); ++index)
     {
         QVERIFY2(orders[index % orders.size()]->isChecked(), qPrintable(QString::number(index)));

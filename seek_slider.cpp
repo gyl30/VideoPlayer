@@ -1,11 +1,62 @@
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QStyle>
 #include <algorithm>
 #include "seek_slider.h"
 #include "text_format.h"
+#include "theme.h"
 
 seek_slider::seek_slider(QWidget *parent) : QSlider(Qt::Horizontal, parent) { setMouseTracking(true); }
+
+void seek_slider::set_chapters(const QList<media_chapter> &chapters)
+{
+    chapters_ = chapters;
+    update();
+}
+
+void seek_slider::set_loop(std::optional<double> start, std::optional<double> end)
+{
+    loop_start_ = start;
+    loop_end_ = end;
+    update();
+}
+
+void seek_slider::paintEvent(QPaintEvent *event)
+{
+    QSlider::paintEvent(event);
+    if (maximum() <= 0 || !isEnabled())
+    {
+        return;
+    }
+
+    constexpr int mark_width = 2;
+    constexpr int mark_height = 3;
+    const auto position = [this](double seconds)
+    { return std::clamp(static_cast<int>(seconds / maximum() * width()), 0, std::max(0, width() - mark_width)); };
+    QPainter painter(this);
+    // 章节标在轨道下方，不与进度混在一起。
+    for (const media_chapter &chapter : chapters_)
+    {
+        if (chapter.start > 0.0)
+        {
+            painter.fillRect(position(chapter.start), height() - mark_height, mark_width, mark_height, current_theme().colors.icon);
+        }
+    }
+    const QColor loop_color = current_theme().colors.accent;
+    if (loop_start_.has_value() && loop_end_.has_value())
+    {
+        const int left = position(*loop_start_);
+        painter.fillRect(left, 0, std::max(mark_width, position(*loop_end_) - left), mark_width, loop_color);
+    }
+    for (const std::optional<double> &mark : {loop_start_, loop_end_})
+    {
+        if (mark.has_value())
+        {
+            painter.fillRect(position(*mark), 0, mark_width, height(), loop_color);
+        }
+    }
+}
 
 void seek_slider::mousePressEvent(QMouseEvent *event)
 {
@@ -82,9 +133,18 @@ void seek_slider::show_time_tip(const QMouseEvent *event)
         delete time_tip_;
         time_tip_ = new QLabel(window());
         time_tip_->setObjectName("seekTimeTip");
+        time_tip_->setTextFormat(Qt::PlainText);
         time_tip_->setAttribute(Qt::WA_TransparentForMouseEvents);
     }
-    time_tip_->setText(format_time(value_at(event)));
+    const int seconds = value_at(event);
+    const auto next = std::find_if(chapters_.cbegin(), chapters_.cend(), [seconds](const media_chapter &chapter) { return chapter.start > seconds; });
+    QString text = format_time(seconds);
+    if (next != chapters_.cbegin())
+    {
+        constexpr int max_title_width = 320;
+        text += "  " + time_tip_->fontMetrics().elidedText(std::prev(next)->title, Qt::ElideRight, max_title_width);
+    }
+    time_tip_->setText(text);
     time_tip_->adjustSize();
 
     constexpr int gap = 6;
