@@ -10,6 +10,10 @@
 #include "main_window.h"
 #include "launch_request.h"
 #include "single_instance.h"
+#include "sleep_inhibitor.h"
+#ifdef VIDEOPLAYER_MPRIS
+#include "mpris_service.h"
+#endif
 
 Q_DECLARE_METATYPE(std::shared_ptr<media_frame>);
 
@@ -59,6 +63,18 @@ int main(int argc, char* argv[])
     file_open_filter open_filter;
     app.installEventFilter(&open_filter);
     QObject::connect(&open_filter, &file_open_filter::media_requested, &window, &main_window::open_media);
+    sleep_inhibitor inhibitor;
+    QObject::connect(&window,
+                     &main_window::status_changed,
+                     &inhibitor,
+                     [&window, &inhibitor]()
+                     {
+                         const player_status status = window.status();
+                         inhibitor.set_active(status.state == playback_state::playing && status.video_visible);
+                     });
+#ifdef VIDEOPLAYER_MPRIS
+    const mpris_service mpris(window);
+#endif
     window.show();
     if (!urls.isEmpty())
     {

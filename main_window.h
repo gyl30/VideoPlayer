@@ -13,6 +13,8 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include "play_order.h"
+#include "player_status.h"
 #include "playlist_store.h"
 
 class QAbstractButton;
@@ -49,7 +51,20 @@ class main_window : public QMainWindow
     // 激活窗口，把文件或目录加入当前播放列表并播放第一个。
     void open_media(const QList<QUrl> &urls);
 
+    // 供桌面的媒体控制使用。有对话框打开时忽略切换和停止，避免对话框的操作对象中途消失。
+    [[nodiscard]] player_status status();
+    [[nodiscard]] double position() const;
+    void execute(player_command command);
+    void seek_to(double seconds);
+    void set_volume(int percent);
+    void set_playback_rate(double rate);
+    void set_play_order(play_order order);
+
    signals:
+    // 同一轮事件中的多次变化只通知一次，播放位置的推进不通知。
+    void status_changed();
+    // 播放位置发生了跳跃。
+    void seeked(double position);
     void subtitle_delay_changed(int delay_ms);
 
    protected:
@@ -127,7 +142,6 @@ class main_window : public QMainWindow
     void update_volume_icon(int value);
     void toggle_mute();
     void update_playback_rate_button();
-    void set_playback_rate(double rate);
     void show_more_menu();
     void show_shortcuts_help();
     [[nodiscard]] bool can_take_screenshot() const;
@@ -180,7 +194,8 @@ class main_window : public QMainWindow
     bool start_play(const QString &path);
     void stop_play();
     void finish_playback();
-    bool continue_sequential_playback();
+    // 按播放顺序接着播放，没有后续文件时返回 false。
+    bool continue_playback();
     [[nodiscard]] bool has_video() const;
     // 正在播放的位置，停止时为当前列表记住的位置。
     std::pair<QString, int> current_playlist_position() const;
@@ -248,12 +263,13 @@ class main_window : public QMainWindow
     QActionGroup *audio_group_ = nullptr;
     QMenu *subtitle_menu_ = nullptr;
     QActionGroup *subtitle_group_ = nullptr;
+    QActionGroup *play_order_group_ = nullptr;
     QAction *screenshot_action_ = nullptr;
-    QAction *sequential_action_ = nullptr;
     QAction *media_info_action_ = nullptr;
     QAction *hardware_decode_action_ = nullptr;
 
     QTimer *ui_timer_ = nullptr;
+    QTimer *status_timer_ = nullptr;
     QTimer *subtitle_timer_ = nullptr;
     QTimer *seek_commit_timer_ = nullptr;
     QTimer *volume_save_timer_ = nullptr;
@@ -277,6 +293,7 @@ class main_window : public QMainWindow
     int playlist_width_ = 0;
 
     playlist_store playlist_store_;
+    play_navigator navigator_;
     int volume_before_mute_ = 0;
     double playback_rate_ = 1.0;
     bool audio_only_mode_ = false;

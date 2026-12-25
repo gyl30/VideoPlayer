@@ -114,6 +114,10 @@ find_package(PkgConfig REQUIRED)
 if(NOT WIN32)
     find_package(Iconv REQUIRED)
 endif()
+if(UNIX AND NOT APPLE)
+    # 桌面媒体控制和阻止息屏都通过会话总线实现。
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+endif()
 
 if(VIDEOPLAYER_STATIC_MEDIA)
     if(CMAKE_VERSION VERSION_LESS 3.22)
@@ -174,8 +178,10 @@ add_executable(VideoPlayer
     media_info_overlay.cpp
     playback_history.cpp
     playback_session.cpp
+    play_order.cpp
     seek_slider.cpp
     shortcuts_help_dialog.cpp
+    sleep_inhibitor.cpp
     main_window.cpp
     launch_request.cpp
     single_instance.cpp
@@ -235,6 +241,11 @@ else()
 endif()
 if(APPLE)
     set_target_properties(VideoPlayer PROPERTIES MACOSX_BUNDLE TRUE)
+    target_link_libraries(VideoPlayer PRIVATE "-framework IOKit" "-framework CoreFoundation")
+elseif(UNIX)
+    target_sources(VideoPlayer PRIVATE mpris_service.cpp)
+    target_compile_definitions(VideoPlayer PRIVATE VIDEOPLAYER_MPRIS)
+    target_link_libraries(VideoPlayer PRIVATE Qt6::DBus)
 endif()
 
 install(TARGETS VideoPlayer

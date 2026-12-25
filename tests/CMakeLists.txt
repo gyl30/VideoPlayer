@@ -12,7 +12,7 @@ target_include_directories(player_core PUBLIC "${PROJECT_SOURCE_DIR}")
 target_link_libraries(player_core PUBLIC Qt6::Test)
 
 function(copy_player_properties target)
-    foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES LINK_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
+    foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES LINK_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS COMPILE_DEFINITIONS)
         get_target_property(value VideoPlayer ${property})
         if(value)
             set_property(TARGET ${target} APPEND PROPERTY ${property} "${value}")
@@ -28,7 +28,7 @@ function(add_player_test name)
     target_link_libraries(${name} PRIVATE player_core)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy;DBUS_SESSION_BUS_ADDRESS=disabled:"
         TIMEOUT 60
     )
 endfunction()
@@ -38,6 +38,7 @@ add_player_test(audio_clock_tests)
 add_player_test(audio_track_tests)
 add_player_test(seek_tests)
 add_player_test(render_tests)
+add_player_test(play_order_tests)
 add_player_test(playlist_ui_tests)
 add_player_test(appearance_tests)
 add_player_test(interaction_tests)
@@ -45,6 +46,10 @@ add_player_test(subtitle_tests)
 add_player_test(launch_tests)
 add_dependencies(launch_tests VideoPlayer)
 target_compile_definitions(launch_tests PRIVATE VIDEO_PLAYER_EXECUTABLE="$<TARGET_FILE:VideoPlayer>")
+
+if(UNIX AND NOT APPLE)
+    add_player_test(desktop_tests)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(player_tests PRIVATE TEST_FFMPEG_FAILURES)

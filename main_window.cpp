@@ -68,7 +68,8 @@ constexpr int k_subtitle_delay_step_ms = 200;
 constexpr int k_max_subtitle_delay_ms = 600000;
 constexpr const char *k_audio_track_key = "playback/audio_track";
 constexpr const char *k_subtitle_track_key = "playback/subtitle_track";
-constexpr int k_sequential_failure_limit = 20;
+constexpr const char *k_play_order_key = "playback/order";
+constexpr int k_open_failure_limit = 20;
 constexpr double k_seek_step_seconds = 15.0;
 constexpr int k_volume_step = 5;
 constexpr int k_default_volume = 80;
@@ -220,6 +221,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     auto *central_widget = new QWidget(this);
     setCentralWidget(central_widget);
     auto *main_layout = setup_container<QVBoxLayout>(central_widget, "rootWidget", QColor("#111111"));
+    create_timers();
     create_title_bar();
     main_layout->addWidget(title_bar_);
 
@@ -231,7 +233,6 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
 
     create_menus();
     apply_theme();
-    create_timers();
     install_playback_shortcuts(this);
     setup_accessibility();
     install_event_filters();
@@ -564,8 +565,14 @@ void main_window::create_menus()
 
     // 按键由窗口快捷键处理，这里只显示说明，避免重复注册造成冲突。
     screenshot_action_ = more_menu_->addAction("截图\tCtrl+Shift+S");
-    sequential_action_ = more_menu_->addAction("顺播\tCtrl+L");
-    sequential_action_->setCheckable(true);
+    auto *order_menu = more_menu_->addMenu("播放顺序");
+    play_order_group_ = new QActionGroup(order_menu);
+    for (const play_order order : k_play_orders)
+    {
+        QAction *action = add_choice(order_menu, play_order_group_, play_order_name(order), order == navigator_.order());
+        action->setData(static_cast<int>(order));
+        connect(action, &QAction::triggered, this, [this, order]() { set_play_order(order); });
+    }
     media_info_action_ = more_menu_->addAction("媒体信息\tCtrl+I");
     media_info_action_->setCheckable(true);
     QAction *audio_only_action = more_menu_->addAction("仅音频");
@@ -666,6 +673,7 @@ void main_window::create_timers()
         return timer;
     };
     ui_timer_ = create_timer(200, false, &main_window::on_update_ui);
+    status_timer_ = create_timer(0, true, &main_window::status_changed);
     subtitle_timer_ = create_timer(k_subtitle_interval_ms, false, &main_window::update_subtitle);
     title_scroll_timer_ = create_timer(320, false, &main_window::on_title_scroll_tick);
     seek_commit_timer_ = create_timer(k_seek_commit_delay_ms,
@@ -1060,6 +1068,13 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(Qt::Key_Right, [this]() { do_seek_relative(k_seek_step_seconds); });
     install_shortcut(Qt::Key_Up, [this]() { volume_meter_->change_value(volume_meter_->value() + k_volume_step); });
     install_shortcut(Qt::Key_Down, [this]() { volume_meter_->change_value(volume_meter_->value() - k_volume_step); });
+    // 键盘上的媒体键，Linux 桌面通常先行截获并改由 MPRIS 转来。
+    install_shortcut(Qt::Key_MediaTogglePlayPause, &main_window::on_toggle_pause);
+    install_shortcut(Qt::Key_MediaPlay, &main_window::on_toggle_pause);
+    install_shortcut(Qt::Key_MediaPause, [this]() { execute(player_command::pause); });
+    install_shortcut(Qt::Key_MediaStop, &main_window::on_stop_pressed);
+    install_shortcut(Qt::Key_MediaNext, &main_window::on_play_next);
+    install_shortcut(Qt::Key_MediaPrevious, &main_window::on_play_previous);
     install_shortcut(Qt::CTRL | Qt::Key_H, &main_window::show_recent_history_menu);
     install_shortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_S,
                      [this]()
@@ -1074,8 +1089,9 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(Qt::CTRL | Qt::Key_L,
                      [this]()
                      {
-                         sequential_action_->toggle();
-                         QToolTip::showText(QCursor::pos(), sequential_action_->isChecked() ? "已开启顺播" : "已关闭顺播", current_window());
+                         const auto next = (static_cast<size_t>(navigator_.order()) + 1) % std::size(k_play_orders);
+                         set_play_order(k_play_orders[next]);
+                         QToolTip::showText(QCursor::pos(), "播放顺序：" + play_order_name(navigator_.order()), current_window());
                      });
     install_shortcut(Qt::CTRL | Qt::Key_I, [this]() { media_info_action_->toggle(); });
     install_shortcut(Qt::CTRL | Qt::Key_T, &main_window::toggle_subtitles);
@@ -1102,6 +1118,7 @@ void main_window::update_fullscreen_button()
     btn_video_fullscreen_->setIcon(load_icon(fullscreen ? "fullscreen-exit.svg" : "fullscreen-enter.svg"));
     btn_video_fullscreen_->setEnabled(enabled);
     btn_video_fullscreen_->setToolTip(tool_tip);
+    status_timer_->start();
 }
 
 bool main_window::has_video() const { return session_ != nullptr && session_->has_video(); }
@@ -1299,7 +1316,7 @@ void main_window::select_audio_track(int stream_index)
     LOG_INFO("audio track selected {}", stream_index);
     session_->select_audio(stream_index);
     // 跳转到当前位置，丢弃已缓冲的旧音轨。
-    request_seek(pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position(), false);
+    request_seek(position(), false);
 }
 
 void main_window::choose_subtitle()
@@ -1542,6 +1559,91 @@ void main_window::rename_playlist(const QString &playlist_id)
     }
 }
 
+player_status main_window::status()
+{
+    player_status result;
+    result.fullscreen = is_video_fullscreen();
+    result.can_go_next = btn_forward_->isEnabled();
+    result.can_go_previous = btn_backward_->isEnabled();
+    result.rate = playback_rate_;
+    result.volume = volume_meter_->value();
+    result.order = navigator_.order();
+    if (session_ != nullptr)
+    {
+        result.state = paused_ ? playback_state::paused : playback_state::playing;
+        const demuxer &media = session_->media();
+        result.video_visible = has_video() && !audio_only_mode_ && !media.is_attached_picture(media.video_index());
+        result.path = current_media_path_;
+        result.duration = duration_;
+    }
+    return result;
+}
+
+double main_window::position() const
+{
+    if (session_ == nullptr)
+    {
+        return 0.0;
+    }
+    return pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position();
+}
+
+void main_window::execute(player_command command)
+{
+    const bool playing = session_ != nullptr && !paused_;
+    if ((command == player_command::play && playing) || (command == player_command::pause && !playing))
+    {
+        return;
+    }
+    if (QApplication::activeModalWidget() != nullptr && (session_ == nullptr || command == player_command::stop || command == player_command::next ||
+                                                         command == player_command::previous || command == player_command::toggle_fullscreen))
+    {
+        LOG_INFO("player command ignored while a dialog is open");
+        return;
+    }
+    switch (command)
+    {
+        case player_command::play:
+        case player_command::pause:
+        case player_command::toggle_pause:
+            on_toggle_pause();
+            break;
+        case player_command::stop:
+            on_stop_pressed();
+            break;
+        case player_command::next:
+            on_play_next();
+            break;
+        case player_command::previous:
+            on_play_previous();
+            break;
+        case player_command::toggle_fullscreen:
+            if (btn_video_fullscreen_->isEnabled())
+            {
+                on_toggle_fullscreen();
+            }
+            break;
+    }
+}
+
+void main_window::seek_to(double seconds)
+{
+    if (session_ != nullptr)
+    {
+        request_seek(seconds, false);
+    }
+}
+
+void main_window::set_volume(int percent) { volume_meter_->change_value(percent); }
+
+void main_window::set_play_order(play_order order)
+{
+    navigator_.set_order(order);
+    open_settings().setValue(k_play_order_key, static_cast<int>(order));
+    play_order_group_->actions().at(static_cast<int>(order))->setChecked(true);
+    update_playlist_buttons();
+}
+
 void main_window::set_playback_rate(double rate)
 {
     LOG_INFO("setting playback rate {} -> {}", playback_rate_, rate);
@@ -1550,6 +1652,7 @@ void main_window::set_playback_rate(double rate)
         session_->set_rate(rate);
     }
     playback_rate_ = rate;
+    status_timer_->start();
     update_playback_rate_button();
     update_media_info_overlay();
 }
@@ -1821,6 +1924,12 @@ void main_window::restore_persistent_state()
     {
         const QSignalBlocker blocker(hardware_decode_action_);
         hardware_decode_action_->setChecked(settings.value("playback/hardware_decode_enabled", false).toBool());
+    }
+    const int order = settings.value(k_play_order_key, 0).toInt();
+    if (order >= 0 && order < static_cast<int>(std::size(k_play_orders)))
+    {
+        navigator_.set_order(k_play_orders[order]);
+        play_order_group_->actions().at(order)->setChecked(true);
     }
     subtitles_visible_ = settings.value("playback/subtitles_visible", true).toBool();
     playlist_width_ =
@@ -2107,6 +2216,7 @@ void main_window::update_play_button()
     const bool running = session_ != nullptr && !paused_;
     btn_play_pause_->setIcon(load_icon(running ? "pause.svg" : "play.svg", &theme_colors::play_icon));
     btn_play_pause_->setToolTip(session_ == nullptr ? "播放/暂停" : (running ? "暂停" : "播放"));
+    status_timer_->start();
 }
 
 void main_window::on_stop_pressed()
@@ -2236,15 +2346,18 @@ std::pair<QString, int> main_window::current_playlist_position() const
 void main_window::on_play_previous()
 {
     const auto [playlist_id, row] = current_playlist_position();
-    play_playlist_item(playlist_id, row - 1, false);
+    if (const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id); entry != nullptr)
+    {
+        play_playlist_item(playlist_id, navigator_.previous_row(entry->paths, row), false);
+    }
 }
 
 void main_window::on_play_next()
 {
     const auto [playlist_id, row] = current_playlist_position();
-    if (row >= 0)
+    if (const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id); entry != nullptr)
     {
-        play_playlist_item(playlist_id, row + 1, false);
+        play_playlist_item(playlist_id, navigator_.next_row(entry->paths, row), false);
     }
 }
 
@@ -2290,6 +2403,7 @@ void main_window::on_volume_changed(int value)
 {
     update_volume_icon(value);
     volume_save_timer_->start();
+    status_timer_->start();
     if (session_ != nullptr)
     {
         session_->set_volume(value);
@@ -2302,8 +2416,7 @@ void main_window::do_seek_relative(double seconds)
     {
         return;
     }
-    const double current = pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position();
-    request_seek(current + seconds, true);
+    request_seek(position() + seconds, true);
 }
 
 void main_window::request_seek(double target, bool deferred)
@@ -2340,6 +2453,7 @@ void main_window::on_seek_finished(bool success, double position)
     {
         update_seek_display(position);
     }
+    emit seeked(position);
 }
 
 void main_window::update_time_label(double position)
@@ -2390,7 +2504,7 @@ void main_window::on_update_ui()
         return;
     }
 
-    const double current = pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position();
+    const double current = position();
     if (!slider_seek_->isSliderDown())
     {
         update_seek_display(duration_ > 0.0 ? std::clamp(current, 0.0, duration_) : current);
@@ -2440,8 +2554,9 @@ void main_window::update_playlist_buttons()
 {
     const auto [playlist_id, row] = current_playlist_position();
     const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id);
-    btn_backward_->setEnabled(entry != nullptr && row > 0 && row < entry->paths.size());
-    btn_forward_->setEnabled(entry != nullptr && row >= 0 && row + 1 < entry->paths.size());
+    btn_backward_->setEnabled(entry != nullptr && navigator_.previous_row(entry->paths, row) >= 0);
+    btn_forward_->setEnabled(entry != nullptr && navigator_.next_row(entry->paths, row) >= 0);
+    status_timer_->start();
 
     const bool open = is_playlist_open();
     btn_playlist_->setChecked(open);
@@ -2461,38 +2576,47 @@ void main_window::apply_playlist_width()
     content_splitter_->setSizes({available - width, width});
 }
 
-bool main_window::continue_sequential_playback()
+bool main_window::continue_playback()
 {
     const QString playlist_id = current_playback_playlist_id_;
     const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id);
-    if (!sequential_action_->isChecked() || entry == nullptr)
+    if (entry == nullptr)
     {
         return false;
     }
 
-    const int next_row = current_playback_row_ + 1;
-    const int end_row = std::min(static_cast<int>(entry->paths.size()), next_row + k_sequential_failure_limit);
-    if (next_row >= end_row)
+    const int finished_row = current_playback_row_;
+    int row = navigator_.following_row(entry->paths, finished_row);
+    if (row < 0)
     {
         return false;
     }
-
-    for (int row = next_row; row < end_row; ++row)
+    int failures = 0;
+    while (row >= 0 && failures < k_open_failure_limit)
     {
         LOG_INFO("playback reached end continuing to row {}", row);
+        if (row == finished_row && session_ != nullptr)
+        {
+            // 重复同一个文件只需跳回开头，保留已选的音轨和字幕。
+            request_seek(0.0, false);
+            return true;
+        }
         if (start_playlist_item(playlist_id, row, false))
         {
             return true;
         }
+        ++failures;
+        const int next = navigator_.following_row(entry->paths, row);
+        row = next != row ? next : -1;
     }
 
-    show_error_message(current_window(), QString("后续 %1 个媒体文件均无法打开，已停止顺播").arg(end_row - next_row));
+    show_error_message(current_window(), QString("后续 %1 个媒体文件均无法打开，已停止播放").arg(failures));
     return true;
 }
 
 void main_window::finish_playback()
 {
-    if (continue_sequential_playback())
+    if (continue_playback())
     {
         return;
     }

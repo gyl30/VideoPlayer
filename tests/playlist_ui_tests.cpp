@@ -37,6 +37,9 @@ class playlist_ui_tests : public QObject
     void sequential_playback_skips_broken_files();
     void sequential_playback_gives_up_once_data();
     void sequential_playback_gives_up_once();
+    void repeat_one_restarts_in_place();
+    void repeat_all_returns_to_first();
+    void play_order_is_remembered();
     void passing_by_keeps_saved_progress();
     void continued_playback_replaces_saved_progress();
     void appending_enables_next();
@@ -332,6 +335,45 @@ void playlist_ui_tests::sequential_playback_gives_up_once()
     // 当前行应停在最后尝试的文件上，而不是退回已播放完的文件。
     QCOMPARE(button("播放下一个")->isEnabled(), broken_count == 40);
     QVERIFY(button("播放上一个")->isEnabled());
+}
+
+void playlist_ui_tests::repeat_one_restarts_in_place()
+{
+    set_playlist({short_path_, long_path_});
+    open_window();
+    window_->set_play_order(play_order::repeat_one);
+    play_selected();
+    QSignalSpy restarted(window_.get(), &main_window::seeked);
+    QTRY_VERIFY_WITH_TIMEOUT(restarted.size() >= 2, 6000);
+    QCOMPARE(restarted.last().first().toDouble(), 0.0);
+    QVERIFY(is_playing(short_path_));
+}
+
+void playlist_ui_tests::repeat_all_returns_to_first()
+{
+    set_playlist({long_path_, broken_file(0), short_path_, broken_file(1)});
+    open_window();
+    window_->set_play_order(play_order::repeat_all);
+    window_->open_media({QUrl::fromLocalFile(short_path_)});
+    QVERIFY(is_playing(short_path_));
+    QVERIFY(button("播放下一个")->isEnabled());
+    QTRY_VERIFY_WITH_TIMEOUT(is_playing(long_path_), 4000);
+    QVERIFY(button("播放上一个")->isEnabled());
+    QCOMPARE(dialog_count_, 0);
+}
+
+void playlist_ui_tests::play_order_is_remembered()
+{
+    open_window();
+    QCOMPARE(window_->status().order, play_order::single);
+    window_->set_play_order(play_order::shuffle);
+    window_.reset();
+    open_window();
+    QCOMPARE(window_->status().order, play_order::shuffle);
+    window_.reset();
+    QSettings("gyl30", "VideoPlayer").setValue("playback/order", 99);
+    open_window();
+    QCOMPARE(window_->status().order, play_order::single);
 }
 
 void playlist_ui_tests::passing_by_keeps_saved_progress()
