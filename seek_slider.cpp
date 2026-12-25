@@ -131,6 +131,11 @@ void seek_slider::show_time_tip(const QMouseEvent *event)
     if (time_tip_ == nullptr || time_tip_->parentWidget() != window())
     {
         delete time_tip_;
+        delete preview_;
+        hovered_seconds_ = -1;
+        preview_ = new QLabel(window());
+        preview_->setObjectName("seekPreview");
+        preview_->setAttribute(Qt::WA_TransparentForMouseEvents);
         time_tip_ = new QLabel(window());
         time_tip_->setObjectName("seekTimeTip");
         time_tip_->setTextFormat(Qt::PlainText);
@@ -153,6 +158,40 @@ void seek_slider::show_time_tip(const QMouseEvent *event)
     time_tip_->move(x, top.y() - time_tip_->height() - gap);
     time_tip_->show();
     time_tip_->raise();
+    // 新画面取到之前先移动旧的，避免闪烁。
+    place_preview();
+    if (seconds != hovered_seconds_)
+    {
+        hovered_seconds_ = seconds;
+        emit time_hovered(seconds);
+    }
+}
+
+void seek_slider::set_preview(const QImage &image)
+{
+    if (time_tip_ == nullptr || !time_tip_->isVisible())
+    {
+        return;
+    }
+    QPixmap picture = QPixmap::fromImage(image);
+    picture.setDevicePixelRatio(devicePixelRatioF());
+    preview_->setPixmap(picture);
+    preview_->adjustSize();
+    preview_->show();
+    place_preview();
+}
+
+void seek_slider::place_preview()
+{
+    if (!preview_->isVisible())
+    {
+        return;
+    }
+    constexpr int gap = 2;
+    const QRect tip = time_tip_->geometry();
+    const int x = std::clamp(tip.center().x() - preview_->width() / 2, 0, std::max(0, window()->width() - preview_->width()));
+    preview_->move(x, tip.top() - preview_->height() - gap);
+    preview_->raise();
 }
 
 void seek_slider::hide_time_tip()
@@ -160,6 +199,8 @@ void seek_slider::hide_time_tip()
     if (time_tip_ != nullptr)
     {
         time_tip_->hide();
+        preview_->hide();
+        hovered_seconds_ = -1;
     }
 }
 

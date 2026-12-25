@@ -166,6 +166,7 @@ add_executable(VideoPlayer
     demuxer.cpp
     decoder.cpp
     deinterlacer.cpp
+    frame_image.cpp
     av_clock.cpp
     video_widget.cpp
     video_scaler.cpp
@@ -197,6 +198,7 @@ add_executable(VideoPlayer
     subtitle_overlay.cpp
     subtitle_track.cpp
     text_encoding.cpp
+    thumbnail_reader.cpp
     volumemeter.cpp
     sdl_audio_backend.cpp
     video_sync_thread.cpp

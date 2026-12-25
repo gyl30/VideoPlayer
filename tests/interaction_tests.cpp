@@ -41,6 +41,7 @@ class interaction_tests : public QObject
     void space_pauses_without_focused_button();
     void tab_follows_screen_order();
     void icon_buttons_have_names();
+    void window_stays_on_top();
 
    private:
     void play();
@@ -338,7 +339,7 @@ void interaction_tests::more_menu_lists_actions()
             names.append(action->text().section('\t', 0, 0));
         }
     }
-    QCOMPARE(names, QStringList({"截图", "播放顺序", "章节", "媒体信息", "仅音频", "硬件解码", "音轨", "字幕", "画面", "界面风格", "最近播放", "快捷键说明"}));
+    QCOMPARE(names, QStringList({"截图", "播放顺序", "章节", "媒体信息", "仅音频", "硬件解码", "窗口置顶", "音轨", "字幕", "画面", "界面风格", "最近播放", "快捷键说明"}));
     QVERIFY(!menu->actions().front()->isEnabled());
     menu->close();
 }
@@ -508,6 +509,23 @@ void interaction_tests::icon_buttons_have_names()
     {
         QVERIFY2(!child(name)->accessibleName().isEmpty(), name);
     }
+}
+
+void interaction_tests::window_stays_on_top()
+{
+    QVERIFY(!window_->windowHandle()->flags().testFlag(Qt::WindowStaysOnTopHint));
+    const WId id = window_->winId();
+    for (const bool on_top : {true, false, true})
+    {
+        QTest::keyClick(window_.get(), Qt::Key_T);
+        QCOMPARE(window_->windowHandle()->flags().testFlag(Qt::WindowStaysOnTopHint), on_top);
+    }
+    // 进出全屏后仍然置顶，且没有重建窗口。
+    enter_fullscreen();
+    double_click_video();
+    QTRY_VERIFY(window_->isVisible());
+    QVERIFY(window_->windowHandle()->flags().testFlag(Qt::WindowStaysOnTopHint));
+    QCOMPARE(window_->winId(), id);
 }
 
 QTEST_MAIN(interaction_tests)

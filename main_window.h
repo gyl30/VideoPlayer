@@ -38,6 +38,7 @@ class media_info_overlay;
 class playback_session;
 class seek_slider;
 class subtitle_overlay;
+class thumbnail_reader;
 class video_widget;
 class volume_meter;
 struct playback_history_item;
@@ -153,6 +154,7 @@ class main_window : public QMainWindow
     void update_media_info_overlay();
     // 在光标旁显示操作结果。
     void show_hint(const QString &text);
+    void set_always_on_top(bool enabled);
 
     // 音轨与字幕
     void update_audio_menu();
@@ -283,6 +285,7 @@ class main_window : public QMainWindow
     QMenu *chapter_menu_ = nullptr;
     QActionGroup *chapter_group_ = nullptr;
     QAction *loop_action_ = nullptr;
+    QAction *on_top_action_ = nullptr;
     // 随音轨菜单重建，不可调整时为空。
     QPointer<QAction> audio_delay_reset_;
     QAction *deinterlace_action_ = nullptr;
@@ -334,6 +337,8 @@ class main_window : public QMainWindow
 
     // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;
+    // 有画面且时长已知时才有。
+    std::unique_ptr<thumbnail_reader> thumbnails_;
     bool paused_ = false;
     double duration_ = 0.0;
     double pending_seek_target_ = -1.0;

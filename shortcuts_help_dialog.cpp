@@ -23,6 +23,7 @@ void show_shortcuts_help_dialog(QWidget *parent)
                                                            {"Space", "播放/暂停"},
                                                            {"Left / Right", "快退 / 快进 15 秒"},
                                                            {"Up / Down", "音量加 / 减，最大 150%"},
+                                                           {"T", "窗口置顶"},
                                                            {"F / F11 / 双击画面", "切换全屏"},
                                                            {"Esc", "退出全屏"}};
 

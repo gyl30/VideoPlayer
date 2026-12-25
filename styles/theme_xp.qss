@@ -38,6 +38,10 @@ QLabel#seekTimeTip {
     border: 1px solid #000000;
 }
 
+QLabel#seekPreview {
+    border-color: #000000;
+}
+
 QPushButton#windowButton,
 QPushButton#closeButton,
 QDialog QPushButton#dialogCloseButton {

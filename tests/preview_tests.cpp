@@ -1,0 +1,202 @@
+#include <QtTest>
+#include <QLabel>
+#include <QSettings>
+#include <QSlider>
+#include <QTemporaryDir>
+#include "log.h"
+#include "main_window.h"
+#include "thumbnail_reader.h"
+
+class preview_tests : public QObject
+{
+    Q_OBJECT
+
+   private slots:
+    void initTestCase();
+    void cleanup() { window_.reset(); }
+    void shows_requested_picture_data();
+    void shows_requested_picture();
+    void follows_stream_shape_data();
+    void follows_stream_shape();
+    void latest_request_wins();
+    void unreadable_file_is_silent();
+    void hover_shows_picture();
+    void sound_has_no_picture();
+
+   private:
+    void make_media(const QStringList &arguments) const;
+    [[nodiscard]] QString path(const QString &name) const { return directory_.filePath(name); }
+    void hover(double ratio) const;
+    [[nodiscard]] QLabel *preview() const { return slider()->window()->findChild<QLabel *>("seekPreview"); }
+    [[nodiscard]] QSlider *slider() const { return slider_; }
+    void open(const QString &name);
+
+    QTemporaryDir directory_;
+    std::unique_ptr<main_window> window_;
+    QSlider *slider_ = nullptr;
+};
+
+void preview_tests::make_media(const QStringList &arguments) const
+{
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
+    QVERIFY(ffmpeg.waitForFinished());
+    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
+}
+
+void preview_tests::initTestCase()
+{
+    QVERIFY(directory_.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
+    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    set_level("off");
+
+    // 前 10 秒红色，后 10 秒蓝色。
+    make_media({"-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=10[a];color=blue:s=320x180:r=25:d=10[b];[a][b]concat", "-f", "lavfi", "-i",
+                "sine=duration=20", "-c:v", "mpeg4", "-g", "25", "-q:v", "2", "-c:a", "aac", path("color.mkv")});
+    make_media({"-i", path("color.mkv"), "-c:v", "mpeg2video", "-g", "25", "-q:v", "2", "-c:a", "mp2", path("color.ts")});
+    make_media({"-i", path("color.mkv"), "-c", "copy", path("color.mp4")});
+    make_media({"-i", path("color.mkv"), "-vf", "setsar=2/1", "-c:v", "mpeg4", "-an", path("wide.mkv")});
+    make_media({"-i", path("color.mkv"), "-vn", "-c", "copy", path("sound.mka")});
+}
+
+void preview_tests::shows_requested_picture_data()
+{
+    QTest::addColumn<QString>("name");
+    for (const char *name : {"color.mkv", "color.mp4", "color.ts"})
+    {
+        QTest::newRow(name) << name;
+    }
+}
+
+void preview_tests::shows_requested_picture()
+{
+    QFETCH(QString, name);
+    thumbnail_reader reader({path(name).toStdString(), 0, 0, {0, 1}}, {200, 200});
+    QImage shown;
+    connect(&reader, &thumbnail_reader::ready, &reader, [&shown](const QImage &image) { shown = image; });
+    const auto color_at = [&](double seconds)
+    {
+        shown = {};
+        reader.request(seconds);
+        [&shown]() { QTRY_VERIFY(!shown.isNull()); }();
+        return shown.isNull() ? QColor() : shown.pixelColor(shown.rect().center());
+    };
+    for (const double seconds : {0.0, 5.0, 8.0})
+    {
+        QVERIFY(color_at(seconds).red() > 200 && color_at(seconds).blue() < 60);
+    }
+    QCOMPARE(shown.size(), QSize(200, 113));
+    for (const double seconds : {12.5, 18.0})
+    {
+        QVERIFY(color_at(seconds).blue() > 200 && color_at(seconds).red() < 60);
+    }
+}
+
+void preview_tests::follows_stream_shape_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<int>("rotation");
+    QTest::addColumn<QSize>("expected");
+    QTest::newRow("竖拍") << "color.mkv" << 90 << QSize(56, 100);
+    QTest::newRow("像素不是方的") << "wide.mkv" << 0 << QSize(200, 56);
+}
+
+void preview_tests::follows_stream_shape()
+{
+    QFETCH(QString, name);
+    QFETCH(int, rotation);
+    QFETCH(QSize, expected);
+    thumbnail_reader reader({path(name).toStdString(), 0, rotation, {0, 1}}, {200, 100});
+    QImage shown;
+    connect(&reader, &thumbnail_reader::ready, &reader, [&shown](const QImage &image) { shown = image; });
+    reader.request(1.0);
+    QTRY_COMPARE(shown.size(), expected);
+}
+
+void preview_tests::latest_request_wins()
+{
+    thumbnail_reader reader({path("color.mkv").toStdString(), 0, 0, {0, 1}}, {200, 200});
+    QImage shown;
+    connect(&reader, &thumbnail_reader::ready, &reader, [&shown](const QImage &image) { shown = image; });
+    for (int count = 0; count < 200; ++count)
+    {
+        reader.request(count % 10);
+    }
+    reader.request(15.0);
+    QTRY_VERIFY(!shown.isNull() && shown.pixelColor(50, 50).blue() > 200);
+    QTest::qWait(200);
+    QVERIFY(shown.pixelColor(50, 50).blue() > 200);
+}
+
+void preview_tests::unreadable_file_is_silent()
+{
+    thumbnail_reader reader({path("missing.mkv").toStdString(), 0, 0, {0, 1}}, {200, 200});
+    QSignalSpy ready(&reader, &thumbnail_reader::ready);
+    reader.request(1.0);
+    QTest::qWait(100);
+    reader.request(2.0);
+    QTest::qWait(100);
+    QVERIFY(ready.isEmpty());
+}
+
+void preview_tests::open(const QString &name)
+{
+    QSettings("gyl30", "VideoPlayer").clear();
+    window_ = std::make_unique<main_window>();
+    window_->show();
+    slider_ = window_->findChild<QSlider *>("seekSlider");
+    window_->open_media({QUrl::fromLocalFile(path(name))});
+    QVERIFY(slider_->isEnabled());
+}
+
+void preview_tests::hover(double ratio) const
+{
+    const QPointF position(slider_->width() * ratio, 8);
+    QMouseEvent move(QEvent::MouseMove, position, slider_->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(slider_, &move);
+}
+
+void preview_tests::hover_shows_picture()
+{
+    open("color.mkv");
+    const auto color = [this]()
+    {
+        const QImage image = preview()->grab().toImage();
+        return image.pixelColor(image.rect().center());
+    };
+    hover(0.2);
+    QTRY_VERIFY(preview()->isVisible() && color().red() > 200);
+    const auto *tip = window_->findChild<QLabel *>("seekTimeTip");
+    QVERIFY(preview()->geometry().bottom() < tip->geometry().top());
+    hover(0.8);
+    QTRY_VERIFY(color().blue() > 200);
+    hover(1.0);
+    QVERIFY(window_->rect().contains(preview()->geometry()));
+
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(slider_, &leave);
+    QVERIFY(!preview()->isVisible());
+    QTest::qWait(200);
+    QVERIFY(!preview()->isVisible());
+
+    QTest::keyClick(window_.get(), Qt::Key_F);
+    QVERIFY(slider_->window() != window_.get());
+    hover(0.2);
+    QTRY_VERIFY(preview()->isVisible() && color().red() > 200);
+    QVERIFY(QMetaObject::invokeMethod(window_.get(), "on_stop_pressed", Qt::DirectConnection));
+    QVERIFY(!preview()->isVisible());
+}
+
+void preview_tests::sound_has_no_picture()
+{
+    open("sound.mka");
+    hover(0.5);
+    QTest::qWait(300);
+    QVERIFY(!preview()->isVisible());
+}
+
+QTEST_MAIN(preview_tests)
+#include "preview_tests.moc"

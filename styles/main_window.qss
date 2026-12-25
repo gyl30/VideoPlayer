@@ -53,6 +53,11 @@ QLabel#seekTimeTip {
     padding: 4px 8px;
 }
 
+QLabel#seekPreview {
+    background: #000000;
+    border: 1px solid #3a3a3a;
+}
+
 QPushButton#windowButton {
     background: transparent;
     border: 2px solid transparent;

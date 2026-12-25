@@ -30,6 +30,10 @@ QLabel#seekTimeTip {
     border: 1px solid #b0b4b8;
 }
 
+QLabel#seekPreview {
+    border-color: #b0b4b8;
+}
+
 QSplitter#contentWidget::handle {
     background: #f7f8f9;
     border-left: 1px solid #e1e4e7;

@@ -52,6 +52,7 @@
 #include "text_format.h"
 #include "theme.h"
 #include "video_widget.h"
+#include "thumbnail_reader.h"
 #include "volumemeter.h"
 
 namespace
@@ -75,6 +76,7 @@ constexpr int k_audio_delay_step_ms = 100;
 // 再大时声音和画面在文件中相距过远，缓冲容纳不下。
 constexpr int k_max_audio_delay_ms = 2000;
 constexpr int k_max_volume = 150;
+constexpr QSize k_preview_size(208, 117);
 constexpr const char *k_audio_track_key = "playback/audio_track";
 constexpr const char *k_subtitle_track_key = "playback/subtitle_track";
 constexpr const char *k_play_order_key = "playback/order";
@@ -469,6 +471,16 @@ QWidget *main_window::create_seek_row()
     connect(slider_seek_, &QSlider::sliderPressed, this, &main_window::on_slider_pressed);
     connect(slider_seek_, &QSlider::sliderReleased, this, &main_window::on_slider_released);
     connect(slider_seek_, &QSlider::sliderMoved, this, &main_window::update_time_label);
+    connect(slider_seek_,
+            &seek_slider::time_hovered,
+            this,
+            [this](int seconds)
+            {
+                if (thumbnails_ != nullptr && !audio_only_mode_)
+                {
+                    thumbnails_->request(seconds);
+                }
+            });
     return seek_row;
 }
 
@@ -608,6 +620,9 @@ void main_window::create_menus()
     hardware_decode_action_ = more_menu_->addAction("硬件解码");
     hardware_decode_action_->setCheckable(true);
     hardware_decode_action_->setToolTip("开启后新打开的文件优先使用硬件解码，失败时回退软解");
+    on_top_action_ = more_menu_->addAction("窗口置顶\tT");
+    on_top_action_->setCheckable(true);
+    connect(on_top_action_, &QAction::toggled, this, &main_window::set_always_on_top);
     more_menu_->setToolTipsVisible(true);
     audio_menu_ = more_menu_->addMenu("音轨");
     audio_group_ = new QActionGroup(this);
@@ -1163,6 +1178,12 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(Qt::Key_Comma, [this]() { step_frame(false); });
     install_shortcut(Qt::Key_Period, [this]() { step_frame(true); });
     install_shortcut(Qt::Key_L, &main_window::advance_loop_mark);
+    install_shortcut(Qt::Key_T,
+                     [this]()
+                     {
+                         on_top_action_->toggle();
+                         show_hint(on_top_action_->isChecked() ? "窗口已置顶" : "已取消窗口置顶");
+                     });
     install_shortcut(Qt::CTRL | Qt::Key_BracketLeft, [this]() { shift_audio(-k_audio_delay_step_ms); });
     install_shortcut(Qt::CTRL | Qt::Key_BracketRight, [this]() { shift_audio(k_audio_delay_step_ms); });
     install_shortcut(Qt::Key_PageUp, [this]() { go_to_adjacent_chapter(false); });
@@ -2148,6 +2169,16 @@ void main_window::restore_playback_progress(bool allow_resume)
 
 bool main_window::is_video_fullscreen() const { return video_fullscreen_window_ != nullptr && video_fullscreen_window_->isVisible(); }
 
+void main_window::set_always_on_top(bool enabled)
+{
+    // 直接修改已显示的窗口；setWindowFlags 会重建窗口，画面会闪一下。
+    overrideWindowFlags(windowFlags().setFlag(Qt::WindowStaysOnTopHint, enabled));
+    if (windowHandle() != nullptr)
+    {
+        windowHandle()->setFlag(Qt::WindowStaysOnTopHint, enabled);
+    }
+}
+
 QWidget *main_window::current_window() { return is_video_fullscreen() ? video_fullscreen_window_ : this; }
 
 void main_window::create_fullscreen_window()
@@ -2909,6 +2940,7 @@ void main_window::stop_play()
     subtitle_timer_->stop();
     set_loop(std::nullopt, std::nullopt);
     session_.reset();
+    thumbnails_.reset();
     update_chapter_menu();
     update_audio_menu();
     choose_subtitle();
@@ -2958,6 +2990,14 @@ bool main_window::start_play(const QString &path)
     if (session_->has_video())
     {
         video_widget_->set_stream_display(media.rotation(media.video_index()), media.sample_aspect_ratio(media.video_index()));
+    }
+    if (has_moving_picture() && media.duration() > 0.0)
+    {
+        const int index = media.video_index();
+        const QSize box = k_preview_size * devicePixelRatioF();
+        thumbnails_ = std::make_unique<thumbnail_reader>(
+            thumbnail_reader::source{path.toStdString(), index, media.rotation(index), media.sample_aspect_ratio(index)}, box);
+        connect(thumbnails_.get(), &thumbnail_reader::ready, slider_seek_, &seek_slider::set_preview);
     }
     update_audio_menu();
     choose_subtitle();

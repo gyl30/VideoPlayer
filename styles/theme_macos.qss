@@ -33,6 +33,10 @@ QLabel#seekTimeTip {
     border: 1px solid #a8a88c;
 }
 
+QLabel#seekPreview {
+    border-color: #a8a88c;
+}
+
 /* 红黄绿窗口按钮，失去焦点时变灰。 */
 QPushButton#windowButton,
 QPushButton#closeButton,
