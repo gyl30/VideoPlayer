@@ -136,7 +136,7 @@ pub struct Options {
 pub enum Event {
     Ready,
     End,
-    Error(String),
+    Error { message: String, hardware: bool },
 }
 pub struct Session {
     pipeline: gst::Element,
@@ -156,6 +156,7 @@ pub struct Session {
     timeline: timeline::Timeline,
     step_speed: f64,
     decode: Decode,
+    restore_tracks: Option<[i32; 2]>,
 }
 
 fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
@@ -275,6 +276,7 @@ impl Session {
             timeline: timeline::Timeline::default(),
             step_speed: 1.,
             decode,
+            restore_tracks: None,
         };
         s.apply(lib, opts);
         s.pause(paused)?;
@@ -282,12 +284,12 @@ impl Session {
     }
 
     pub fn retry_software(&mut self, lib: &Library, opts: &Options) -> Result<bool> {
-        if self.decode != Decode::PreferHardware
-            || !decoder::active(&self.pipeline)
-                .is_some_and(|f| f.has_type(gst::ElementFactoryType::HARDWARE))
-        {
+        if self.decode != Decode::PreferHardware {
             return Ok(false);
         }
+        let tracks = self
+            .ready
+            .then(|| [self.selected("audio"), self.selected("text")]);
         self.pipeline.set_state(gst::State::Null)?;
         *self = Self::start(
             self.path.clone(),
@@ -297,6 +299,7 @@ impl Session {
             self.paused,
             Decode::Software,
         )?;
+        self.restore_tracks = tracks;
         Ok(true)
     }
 
@@ -408,7 +411,15 @@ impl Session {
         self.pipeline
             .set_property(&format!("current-{kind}"), index)
     }
-    pub fn select_defaults(&self, lib: &Library) {
+    pub fn select_defaults(&mut self, lib: &Library) {
+        if let Some(tracks) = self.restore_tracks.take() {
+            for (kind, index) in ["audio", "text"].into_iter().zip(tracks) {
+                if index >= 0 && index < self.pipeline.property::<i32>(&format!("n-{kind}")) {
+                    self.select(kind, index);
+                }
+            }
+            return;
+        }
         for (kind, lang) in [("audio", &lib.audio_language), ("text", &lib.sub_language)] {
             if !lang.is_empty()
                 && let Some((i, _, _)) = self.tracks(kind).iter().find(|(_, _, l)| l == lang)
@@ -421,11 +432,19 @@ impl Session {
         if let Some(t) = self.timeline.poll()
             && let Err(e) = self.seek(t, self.step_speed)
         {
-            return Some(Event::Error(e.to_string()));
+            return Some(Event::Error {
+                message: e.to_string(),
+                hardware: false,
+            });
         }
         while let Some(m) = self.bus.pop() {
             match m.view() {
-                MessageView::Error(e) => return Some(Event::Error(format!("{}", e.error()))),
+                MessageView::Error(e) => {
+                    return Some(Event::Error {
+                        message: e.error().to_string(),
+                        hardware: decoder::hardware_error(&m),
+                    });
+                }
                 MessageView::Eos(..) if !self.paused => return Some(Event::End),
                 MessageView::Toc(t) => {
                     self.chapters.clear();
@@ -451,7 +470,8 @@ impl Session {
                     }
                 }
                 MessageView::AsyncDone(..) if !self.ready => {
-                    if let Some(factory) = decoder::active(&self.pipeline) {
+                    if let Some(factory) = decoder::active(&self.pipeline).and_then(|e| e.factory())
+                    {
                         let kind = if factory.has_type(gst::ElementFactoryType::HARDWARE) {
                             "硬件"
                         } else {

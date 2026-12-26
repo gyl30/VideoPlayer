@@ -303,7 +303,7 @@ impl Default for Library {
             volume: 80,
             playlist_width: 260,
             speed: 2,
-            hardware: true,
+            hardware: false,
             hide_subs: false,
             deinterlace: true,
             audio_language: String::new(),

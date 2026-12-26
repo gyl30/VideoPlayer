@@ -338,7 +338,6 @@ impl Player {
                 if let Some(i) = source {
                     self.lib.history.record(&s.path, self.lib.lists[i].id);
                 }
-                s.select_defaults(&self.lib);
                 let speed = SPEEDS[self.lib.speed];
                 let t = match std::mem::take(&mut self.start_at) {
                     StartFrom::Beginning => 0.,
@@ -354,9 +353,13 @@ impl Player {
                         }
                     }),
                 };
-                if (t > 0. || speed != 1.)
-                    && let Err(e) = s.seek(t, speed)
-                {
+                let seek = if t > 0. || speed != 1. {
+                    s.seek(t, speed)
+                } else {
+                    Ok(())
+                };
+                s.select_defaults(&self.lib);
+                if let Err(e) = seek {
                     self.toast(e.to_string())
                 }
                 self.save();
@@ -371,18 +374,23 @@ impl Player {
                 }
                 self.advance(true, true);
             }
-            Event::Error(e) => {
-                let restore = s.ready.then_some(s.position);
-                match s.retry_software(&self.lib, &self.opts) {
-                    Ok(true) => {
-                        if let Some(position) = restore {
-                            self.start_at = StartFrom::Restore(position);
+            Event::Error {
+                message: e,
+                hardware,
+            } => {
+                if hardware {
+                    let restore = s.ready.then_some(s.position);
+                    match s.retry_software(&self.lib, &self.opts) {
+                        Ok(true) => {
+                            if let Some(position) = restore {
+                                self.start_at = StartFrom::Restore(position);
+                            }
+                            self.toast("硬件解码失败，正在改用软件解码");
+                            return;
                         }
-                        self.toast("硬件解码失败，正在改用软件解码");
-                        return;
+                        Err(error) => eprintln!("软件解码重试失败  {error}"),
+                        Ok(false) => {}
                     }
-                    Err(error) => eprintln!("软件解码重试失败  {error}"),
-                    Ok(false) => {}
                 }
                 if s.sub.is_some() && !s.ready {
                     self.reload(None);

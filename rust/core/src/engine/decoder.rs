@@ -51,13 +51,20 @@ pub(super) fn configure(pipeline: &gst::Element, mode: Decode) {
     });
 }
 
-pub(super) fn active(pipeline: &gst::Element) -> Option<ElementFactory> {
+pub(super) fn hardware_error(message: &gst::MessageRef) -> bool {
+    message
+        .src()
+        .and_then(|src| src.downcast_ref::<gst::Element>())
+        .and_then(|element| element.factory())
+        .is_some_and(|factory| video(&factory) && factory.has_type(Type::HARDWARE))
+}
+
+pub(super) fn active(pipeline: &gst::Element) -> Option<gst::Element> {
     let bin = pipeline.downcast_ref::<gst::Bin>()?;
     bin.iterate_recurse()
         .into_iter()
         .flatten()
-        .filter_map(|e| e.factory())
-        .find(video)
+        .find(|e| e.factory().is_some_and(|f| video(&f)))
 }
 
 #[cfg(test)]
@@ -70,6 +77,10 @@ mod tests {
     fn hardware_then_software() {
         let dir = tempfile::tempdir().unwrap();
         let path = std::env::var_os("VP_HW_VIDEO").unwrap().into();
+        let mut library = crate::library::Library::default();
+        assert!(!library.hardware);
+        library.hardware = true;
+        library.save(dir.path()).unwrap();
         let mut p = Player::create("decoder_check", dir.path().into(), vec![path]);
         let wait = |p: &mut Player, hardware: bool| {
             let start = std::time::Instant::now();
@@ -78,7 +89,7 @@ mod tests {
                 let s = p.session.as_ref().unwrap();
                 if s.ready
                     && let Some(pic) = &s.picture
-                    && let Some(decoder) = active(&s.pipeline)
+                    && let Some(decoder) = active(&s.pipeline).and_then(|e| e.factory())
                     && decoder.has_type(Type::HARDWARE) == hardware
                 {
                     eprintln!(
@@ -95,22 +106,38 @@ mod tests {
             }
         };
         wait(&mut p, true);
+        let session = p.session.as_ref().unwrap();
+        let multi_audio = session.tracks("audio").len() > 1;
+        if multi_audio {
+            session.select("audio", 1);
+            assert_eq!(session.selected("audio"), 1);
+            let start = std::time::Instant::now();
+            while p.times().0 < 0.25 {
+                p.tick();
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
         p.dispatch(Action::Toggle);
         p.dispatch(Action::Seek(0.5));
         let (before, duration) = p.times();
         assert!(duration > 0. && (before - duration / 2.).abs() < 0.1);
         // 模拟硬解器在播放中报告错误。后续会话仍须真实解码同一文件。
-        p.session
-            .as_ref()
-            .unwrap()
-            .bus
-            .post(gst::message::Error::new(
-                gst::StreamError::Decode,
-                "test decode failure",
-            ))
-            .unwrap();
+        let session = p.session.as_ref().unwrap();
+        let error = |element: &gst::Element| {
+            gst::message::Error::builder(gst::StreamError::Decode, "test decode failure")
+                .src(element)
+                .build()
+        };
+        let audio = session.pipeline.property::<gst::Element>("audio-sink");
+        assert!(!hardware_error(&error(&audio)));
+        let decoder = active(&session.pipeline).unwrap();
+        session.bus.post(error(&decoder)).unwrap();
         wait(&mut p, false);
         assert!(p.state().paused && p.lib.hardware);
+        if multi_audio {
+            assert_eq!(p.session.as_ref().unwrap().selected("audio"), 1);
+        }
         assert!((p.times().0 - before).abs() < 0.1);
         assert!(
             !p.session
