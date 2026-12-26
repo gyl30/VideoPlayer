@@ -734,3 +734,34 @@ fn presentation_retains_decoded_pixels_across_overlays_and_stop() {
     p.dispatch(Action::Stop);
     assert!(picture.as_ref()[2] > 200);
 }
+
+#[test]
+fn subtitle_failure_before_ready_preserves_resume_and_explicit_seek() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("retry.webm");
+    fixture(&path, &RED.replace("buffers=120", "buffers=900"));
+    let sub = path.with_extension("srt");
+    std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:02,000\nHi\n").unwrap();
+    let mut lib = Library::default();
+    lib.list_mut().files.push(path.clone());
+    lib.list_mut().positions.insert(path.clone(), 16);
+    lib.save(tmp.path()).unwrap();
+    let mut p = Player::create("test_sub_retry", tmp.path().into(), vec![path]);
+    let fail_before_ready = |p: &mut Player| {
+        let session = p.session.as_ref().unwrap();
+        assert!(session.sub.is_some() && !session.ready);
+        p.event(Event::Error {
+            message: "subtitle error".into(),
+            hardware: false,
+        });
+        assert!(p.session.as_ref().unwrap().sub.is_none());
+        wait_for(p, |p| p.has_video() && p.session.as_ref().unwrap().ready);
+    };
+    fail_before_ready(&mut p);
+    assert!((16.0..17.0).contains(&p.times().0), "{:?}", p.times());
+    p.dispatch(Action::Toggle);
+    p.dispatch(Action::Seek(0.4));
+    p.reload(Some(sub));
+    fail_before_ready(&mut p);
+    assert!(p.state().paused && (p.times().0 - 24.).abs() < 0.1);
+}

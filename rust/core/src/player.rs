@@ -281,7 +281,9 @@ impl Player {
     }
     pub(crate) fn reload(&mut self, sub: Option<PathBuf>) {
         if let Some(s) = self.session.take() {
-            self.start_at = StartFrom::Restore(s.position);
+            if s.ready {
+                self.start_at = StartFrom::Restore(s.position);
+            }
             let (path, paused) = (s.path.clone(), s.paused);
             drop(s);
             self.start(path, sub, paused);
