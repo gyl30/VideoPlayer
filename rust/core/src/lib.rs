@@ -28,3 +28,16 @@ pub struct Frame {
     pub height: u32,
     pub rgba: Vec<u8>,
 }
+
+#[cfg(test)]
+fn test_seeds() -> impl Iterator<Item = u64> {
+    let seed: Option<u64> = std::env::var("VP_UI_SEED")
+        .ok()
+        .map(|s| s.parse().expect("VP_UI_SEED 应为整数"));
+    let count: u64 = std::env::var("VP_UI_CASES")
+        .map_or(if seed.is_some() { 1 } else { 32 }, |s| {
+            s.parse().expect("VP_UI_CASES 应为整数")
+        });
+    assert!(count > 0);
+    (0..count).map(move |n| seed.unwrap_or(0).wrapping_add(n))
+}

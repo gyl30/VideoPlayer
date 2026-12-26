@@ -145,20 +145,45 @@ impl List {
             ..Self::default()
         }
     }
-    pub fn add(&mut self, files: Vec<PathBuf>) {
-        if files.is_empty() {
-            return;
-        }
-        self.selected = self
+    pub fn add(&mut self, files: Vec<PathBuf>) -> Option<usize> {
+        let first = files.first()?;
+        let index = self
             .files
             .iter()
-            .position(|p| p == &files[0])
+            .position(|p| p == first)
             .unwrap_or(self.files.len());
         let mut known: HashSet<_> = self.files.iter().cloned().collect();
         self.files
             .extend(files.into_iter().filter(|p| known.insert(p.clone())));
+        Some(index)
+    }
+    pub fn choose(&mut self, index: usize, order: Order, playing: bool) {
+        let previous = self.selected;
+        self.selected = index;
+        if order == Order::Shuffle && previous != index && (playing || !self.shuffled.is_empty()) {
+            self.place_in_shuffle(self.files[previous].clone(), playing);
+        }
+    }
+    // 正在播放时排在当前项之后。仅高亮时插在它之前，避免把未播项当成历史。
+    fn place_in_shuffle(&mut self, previous: PathBuf, playing: bool) {
+        let current = &self.files[self.selected];
+        if current == &previous {
+            return;
+        }
+        self.shuffled.retain(|p| p != current);
+        if let Some(i) = self.shuffled.iter().position(|p| p == &previous) {
+            self.shuffled
+                .insert(i + usize::from(playing), current.clone());
+        } else if playing {
+            self.shuffled = vec![previous, current.clone()];
+        }
     }
     pub fn remove(&mut self, paths: &HashSet<PathBuf>) {
+        let removed = self
+            .files
+            .get(self.selected)
+            .filter(|p| paths.contains(*p))
+            .cloned();
         let before = self
             .files
             .iter()
@@ -166,9 +191,15 @@ impl List {
             .filter(|p| !paths.contains(*p))
             .count();
         self.files.retain(|path| !paths.contains(path));
-        self.shuffled.retain(|path| !paths.contains(path));
         self.positions.retain(|path, _| !paths.contains(path));
         self.selected = before.min(self.files.len().saturating_sub(1));
+        if let Some(previous) = removed
+            && !self.files.is_empty()
+            && !self.shuffled.is_empty()
+        {
+            self.place_in_shuffle(previous, false);
+        }
+        self.shuffled.retain(|path| !paths.contains(path));
     }
     pub fn navigation(&self, order: Order) -> (bool, bool) {
         if self.files.len() < 2 {
@@ -274,6 +305,15 @@ impl Default for Library {
     }
 }
 impl Library {
+    pub fn set_order(&mut self, order: Order) {
+        if self.order == Order::Shuffle {
+            for list in &mut self.lists {
+                list.shuffled.clear();
+            }
+        }
+        self.order = order;
+    }
+
     pub fn load(dir: &Path) -> Self {
         let mut lib: Self = fs::read(dir.join("library.json"))
             .ok()
@@ -374,6 +414,120 @@ mod tests {
                     assert_eq!(list.positions[path], i as u64);
                 }
                 assert!(list.shuffled.iter().all(|p| list.files.contains(p)));
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_removal_skips_unplayed_history() {
+        let order = Order::Shuffle;
+        for remove_previous in [true, false] {
+            let mut list = List::default();
+            list.add(["a", "b", "c", "d"].map(PathBuf::from).into());
+            list.selected = list.adjacent(order, true, false).unwrap();
+            let current = list.files[list.selected].clone();
+            let next = list.adjacent(order, true, false).unwrap();
+            // 把原定下一首移到列表末尾，被删除项后继是另一首未播歌曲。
+            list.files.swap(next, 3);
+            list.selected = list.files.iter().position(|p| *p == current).unwrap();
+            list.files.swap(1, list.selected);
+            list.selected = 1;
+            let mut removed = HashSet::from([current]);
+            if remove_previous {
+                removed.insert("a".into());
+            }
+            list.remove(&removed);
+            assert_eq!(list.navigation(order).0, !remove_previous);
+            let previous = list.adjacent(order, false, false);
+            assert_eq!(previous, (!remove_previous).then_some(0));
+
+            // 删除后仅高亮后继项。直接打开新文件时，高亮项仍未播放。
+            let index = list.add(vec!["new".into()]).unwrap();
+            list.choose(index, order, false);
+            assert_eq!(list.adjacent(order, false, false), previous);
+        }
+    }
+
+    #[test]
+    fn reselecting_shuffle_starts_a_new_round() {
+        let mut lib = Library::default();
+        lib.set_order(Order::Shuffle);
+        let list = lib.list_mut();
+        list.files = vec!["a".into(), "b".into()];
+        list.choose(1, Order::Shuffle, true);
+        assert!(list.navigation(Order::Shuffle).0);
+        lib.set_order(Order::Shuffle);
+        assert!(!lib.list().navigation(Order::Shuffle).0);
+    }
+
+    #[test]
+    fn fuzz_shuffle_edits() {
+        use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+        let order = Order::Shuffle;
+        for seed in crate::test_seeds() {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut list = List::default();
+            let size = rng.random_range(3..=12);
+            let first = list
+                .add((0..size).map(|i| PathBuf::from(i.to_string())).collect())
+                .unwrap();
+            list.choose(first, order, false);
+            // 以实际播放过的路径为准，不预测随机排列。
+            let mut history: Vec<PathBuf> = Vec::new();
+            for step in 0..64 {
+                let case = format!("VP_UI_SEED={seed} 第 {step} 步");
+                let current = list.files[list.selected].clone();
+                let pending: Vec<_> = list
+                    .files
+                    .iter()
+                    .filter(|p| **p != current && !history.contains(p))
+                    .cloned()
+                    .collect();
+                assert_eq!(
+                    list.navigation(order),
+                    (!history.is_empty(), true),
+                    "{case}"
+                );
+                match rng.random_range(0..6) {
+                    0 if !history.is_empty() => {
+                        let next = list.selected;
+                        list.selected = list.adjacent(order, false, false).expect(&case);
+                        assert_eq!(list.files[list.selected], history.pop().unwrap(), "{case}");
+                        assert_eq!(list.adjacent(order, true, false), Some(next), "{case}");
+                    }
+                    1 if list.files.len() > 2 => {
+                        let removed = history
+                            .iter()
+                            .chain(&pending)
+                            .nth(rng.random_range(0..list.files.len() - 1))
+                            .unwrap()
+                            .clone();
+                        history.retain(|p| p != &removed);
+                        list.remove(&HashSet::from([removed]));
+                        assert_eq!(list.files[list.selected], current, "{case}");
+                    }
+                    op @ 2..=4 => {
+                        let path = match op {
+                            2 => history.choose(&mut rng).cloned(),
+                            3 => pending.choose(&mut rng).cloned(),
+                            _ => None,
+                        }
+                        .unwrap_or_else(|| PathBuf::from(format!("new-{step}")));
+                        let index = list.add(vec![path.clone()]).unwrap();
+                        list.choose(index, order, true);
+                        assert_eq!(list.files[list.selected], path, "{case}");
+                        history.retain(|p| p != &path);
+                        history.push(current);
+                    }
+                    _ => {
+                        if pending.is_empty() {
+                            history.clear();
+                        }
+                        history.push(current);
+                        list.selected = list.adjacent(order, true, rng.random()).expect(&case);
+                        assert!(!history.contains(&list.files[list.selected]), "{case}");
+                    }
+                }
             }
         }
     }

@@ -120,10 +120,10 @@ void play_navigator::sync_shuffled(const QStringList &paths, const QString &curr
         if (available.count(shuffled_[index]) == 0)
         {
             shuffled_.removeAt(index);
-            position_ -= index < position_ ? 1 : 0;
+            // 当前项也被删时，游标退到保留下来的最后一个已播项；没有历史则为 -1。
+            position_ -= index <= position_ ? 1 : 0;
         }
     }
-    position_ = std::clamp<qsizetype>(position_, 0, std::max<qsizetype>(0, shuffled_.size() - 1));
 
     const auto neighbour = [this, &current](qsizetype index) { return index >= 0 && index < shuffled_.size() && shuffled_[index] == current; };
     if (neighbour(position_ + 1))

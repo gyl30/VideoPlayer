@@ -499,7 +499,7 @@ impl Player {
 
             Rate(i) => self.change_rate(i),
             Play(i) => {
-                self.play(i, true);
+                self.choose_file(i);
                 if matches!(from, Item(_)) {
                     self.back_panel();
                 } else {
@@ -546,7 +546,7 @@ impl Player {
             }
             Aspect(i) => self.fit = i,
             Mode(o) => {
-                self.lib.order = o;
+                self.lib.set_order(o);
                 self.toast(o.label())
             }
             Style(id) => self.lib.theme = id.into(),

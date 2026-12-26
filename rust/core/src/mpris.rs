@@ -434,7 +434,7 @@ impl Player {
                         self.dispatch(Action::Toggle)
                     }
                 }
-                Request::Order(order) => self.lib.order = order,
+                Request::Order(order) => self.lib.set_order(order),
                 Request::Rate(rate) => {
                     if let Some((index, _)) = SPEEDS
                         .iter()

@@ -1,3 +1,4 @@
+#include <QRandomGenerator>
 #include <QSet>
 #include <QtTest>
 #include "play_order.h"
@@ -13,6 +14,8 @@ class play_order_tests : public QObject
     void shuffle_goes_back_the_same_way();
     void shuffle_continues_after_chosen_file();
     void shuffle_adapts_to_list_changes();
+    void shuffle_drops_removed_history();
+    void fuzz_shuffle_navigation();
     void shuffle_handles_large_lists();
 };
 
@@ -149,6 +152,91 @@ void play_order_tests::shuffle_adapts_to_list_changes()
         QVERIFY(row >= 0 && row < paths.size());
         QVERIFY(!played.contains(paths[row]));
         played.insert(paths[row]);
+    }
+}
+
+void play_order_tests::shuffle_drops_removed_history()
+{
+    play_navigator navigator;
+    navigator.set_order(play_order::shuffle);
+    QCOMPARE(navigator.previous_row({"a", "b"}, 0), -1);
+    QCOMPARE(navigator.previous_row({"c", "b"}, 0), -1);
+
+    // 先播放 a 和第二项，再移除第二项。任一待播文件成为当前项后，上一项都是 a。
+    navigator.set_order(play_order::shuffle);
+    QStringList paths = {"a", "b", "c", "d"};
+    const int second = navigator.next_row(paths, 0);
+    QVERIFY(second > 0 && second < paths.size());
+    QCOMPARE(navigator.previous_row(paths, second), 0);
+    paths.removeAt(second);
+    for (int selected : {1, 2})
+    {
+        auto after_removal = navigator;
+        QCOMPARE(after_removal.previous_row(paths, selected), 0);
+    }
+}
+
+void play_order_tests::fuzz_shuffle_navigation()
+{
+    const bool replay = qEnvironmentVariableIsSet("VP_UI_SEED");
+    const auto first = qEnvironmentVariable("VP_UI_SEED", "0").toUInt();
+    const int cases = qEnvironmentVariable("VP_UI_CASES", replay ? "1" : "32").toInt();
+    QVERIFY(cases > 0);
+    for (int sample = 0; sample < cases; ++sample)
+    {
+        const auto seed = first + static_cast<unsigned>(sample);
+        QRandomGenerator random(seed);
+        play_navigator navigator;
+        navigator.set_order(play_order::shuffle);
+        QStringList paths = {"a", "b", "c", "d"};
+        QStringList history = {paths.front()};
+        for (int step = 0; step < 128; ++step)
+        {
+            const auto context = QString("VP_UI_SEED=%1 第 %2 步").arg(seed).arg(step).toUtf8();
+            const int row = static_cast<int>(paths.indexOf(history.last()));
+            const int previous = navigator.previous_row(paths, row);
+            const auto expected = history.size() > 1 ? paths.indexOf(history.at(history.size() - 2)) : -1;
+            QVERIFY2(previous == expected, context.constData());
+            QVERIFY2(navigator.has_next(paths, row) == (paths.size() > 1), context.constData());
+
+            // 种子决定动作。随机播放顺序由播放器选择，只记录它实际返回的文件。
+            const int action = random.bounded(6);
+            if (action == 0)
+            {
+                paths.append(QString::number(step));
+            }
+            else if (action == 1 && paths.size() > 1)
+            {
+                paths.removeOne(history.takeAt(random.bounded(history.size())));
+                if (history.isEmpty())
+                {
+                    paths.append(QString::number(step));
+                    history.append(paths.last());
+                }
+            }
+            else if (action == 2)
+            {
+                navigator.set_order(play_order::sequential);
+                QVERIFY2(navigator.previous_row(paths, row) == row - 1, context.constData());
+                navigator.set_order(play_order::shuffle);
+                history = {paths.at(row)};
+            }
+            else if (action == 3 && previous >= 0)
+            {
+                history.removeLast();
+            }
+            else if (paths.size() > 1)
+            {
+                const int next = action == 4 ? navigator.next_row(paths, row) : navigator.following_row(paths, row);
+                QVERIFY2(next >= 0 && next < paths.size(), context.constData());
+                if (history.size() == paths.size())
+                {
+                    history = {paths.at(row)};
+                }
+                QVERIFY2(!history.contains(paths.at(next)), context.constData());
+                history.append(paths.at(next));
+            }
+        }
     }
 }
 

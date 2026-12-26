@@ -424,7 +424,7 @@ fn navigation_buttons_match_manual_actions() {
             p.lib.order = order;
             let list = p.lib.list_mut();
             *list = library::List::default();
-            list.add((0..n).map(|i| PathBuf::from(i.to_string())).collect());
+            list.files = (0..n).map(|i| PathBuf::from(i.to_string())).collect();
             for _ in 0..=n {
                 p.sync();
                 let list = p.lib.list_mut();
@@ -443,4 +443,54 @@ fn navigation_buttons_match_manual_actions() {
             }
         }
     }
+}
+
+#[test]
+fn shuffle_history_follows_manual_playback_and_resets_on_mode_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| dir.path().join(format!("{name}.webm")));
+    fixture(&a, RED);
+    for other in [&b, &c, &d] {
+        std::fs::copy(&a, other).unwrap();
+    }
+    let mut p = Player::create("shuffle_walk", dir.path().into(), vec![a, b, c]);
+    p.lib.set_order(Order::Shuffle);
+    p.dispatch(Action::Next);
+    let heard = p.state().title.clone();
+    assert!(matches!(heard.as_str(), "b.webm" | "c.webm"));
+    p.dispatch(Action::Files(vec![d]));
+    assert_eq!(p.state().title, "d.webm");
+    p.dispatch(Action::Previous);
+    assert_eq!(p.state().title, heard);
+
+    // 退出随机播放后点选最后一项，再切回随机播放时从当前文件开始新一轮。
+    p.dispatch(Action::CycleOrder);
+    for key in ["Ctrl+P", "End", "Enter", "Escape"] {
+        p.dispatch(Action::Key(key.into()));
+    }
+    assert_eq!(p.state().title, "d.webm");
+    for _ in 1..Order::ALL.len() {
+        p.dispatch(Action::CycleOrder);
+    }
+    assert_eq!(p.lib.order, Order::Shuffle);
+    assert!(!p.state().can_previous);
+}
+
+#[test]
+fn shuffle_does_not_count_a_restored_selection_as_played() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.webm");
+    let b = dir.path().join("b.webm");
+    fixture(&a, RED);
+    std::fs::copy(&a, &b).unwrap();
+    let mut lib = Library::default();
+    lib.set_order(Order::Shuffle);
+    lib.list_mut().files = vec![a, b.clone()];
+    lib.save(dir.path()).unwrap();
+
+    let mut p = Player::create("shuffle_restore", dir.path().into(), vec![b]);
+    assert_eq!(p.state().title, "b.webm");
+    assert!(!p.state().can_previous);
+    p.dispatch(Action::Previous);
+    assert_eq!(p.state().title, "b.webm");
 }

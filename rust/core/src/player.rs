@@ -218,14 +218,12 @@ impl Player {
             }
             return;
         }
-        let files = library::collect(paths);
-        if files.is_empty() {
+        let Some(index) = self.lib.list_mut().add(library::collect(paths)) else {
             self.toast("未找到支持的媒体文件");
             return;
-        }
+        };
         self.menu = Default::default();
-        self.lib.list_mut().add(files);
-        self.play(self.lib.list().selected, true);
+        self.choose_file(index);
     }
     pub(crate) fn stop(&mut self) {
         self.menu.rows_cache = None;
@@ -236,19 +234,24 @@ impl Player {
         self.state.title.clear();
         self.dirty = true;
     }
-    pub(crate) fn play(&mut self, index: usize, resume: bool) {
-        let Some(path) = self.lib.list().files.get(index).cloned() else {
+    pub(crate) fn choose_file(&mut self, index: usize) {
+        let order = self.lib.order;
+        let list = self.lib.list_mut();
+        if index >= list.files.len() {
+            return;
+        }
+        list.choose(index, order, self.session.is_some());
+        self.play_selected(StartFrom::Resume);
+    }
+    fn play_selected(&mut self, start_at: StartFrom) {
+        let list = self.lib.list();
+        let Some(path) = list.files.get(list.selected).cloned() else {
             return;
         };
         self.stop();
-        self.lib.list_mut().selected = index;
         self.opts.sub_delay = 0;
         self.opts.audio_delay = 0;
-        self.start_at = if resume {
-            StartFrom::Resume
-        } else {
-            StartFrom::Beginning
-        };
+        self.start_at = start_at;
         let sub = library::subtitles(&path).into_iter().next();
         self.start(path, sub, false);
     }
@@ -287,7 +290,8 @@ impl Player {
     fn advance(&mut self, forward: bool, automatic: bool) {
         let order = self.lib.order;
         if let Some(i) = self.lib.list_mut().adjacent(order, forward, automatic) {
-            self.play(i, false)
+            self.lib.list_mut().selected = i;
+            self.play_selected(StartFrom::Beginning)
         } else if automatic {
             self.stop()
         }
@@ -566,7 +570,7 @@ impl Player {
                     .iter()
                     .position(|o| *o == self.lib.order)
                     .unwrap_or_default();
-                self.lib.order = orders[(index + 1) % orders.len()];
+                self.lib.set_order(orders[(index + 1) % orders.len()]);
                 self.toast(self.lib.order.label());
             }
             Chapter(next) => self.chapter(next),
@@ -604,7 +608,7 @@ impl Player {
                 } else if self.lib.list().files.is_empty() {
                     self.choose(false, false)
                 } else {
-                    self.play(self.lib.list().selected, true)
+                    self.play_selected(StartFrom::Resume)
                 }
             }
             Previous => self.advance(false, false),

@@ -2,27 +2,13 @@
 use super::*;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
-fn seeds() -> impl Iterator<Item = u64> {
-    let seed: Option<u64> = std::env::var("VP_UI_SEED")
-        .ok()
-        .map(|s| s.parse().expect("VP_UI_SEED 应为整数"));
-    let count: u64 = std::env::var("VP_UI_CASES")
-        .map_or(if seed.is_some() { 1 } else { 32 }, |s| {
-            s.parse().expect("VP_UI_CASES 应为整数")
-        });
-    assert!(count > 0);
-    (0..count).map(move |n| seed.unwrap_or(0).wrapping_add(n))
-}
-
 #[test]
 fn fuzz_menu_navigation() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_walk", dir.path().into(), vec![]);
-    p.lib.list_mut().add(
-        (0..40)
-            .map(|n| dir.path().join(format!("{n}.webm")))
-            .collect(),
-    );
+    p.lib.list_mut().files = (0..40)
+        .map(|n| dir.path().join(format!("{n}.webm")))
+        .collect();
     let keys = [
         "Up",
         "Down",
@@ -33,7 +19,7 @@ fn fuzz_menu_navigation() {
         "PageUp",
         "PageDown",
     ];
-    for seed in seeds() {
+    for seed in crate::test_seeds() {
         let mut rng = StdRng::seed_from_u64(seed);
         p.resize(640, 318);
         p.dispatch(Action::Playlist);
@@ -81,7 +67,7 @@ fn fuzz_history_and_help() {
     let outside = dir.path().join("其他.webm");
     other.positions.insert(outside.clone(), 35);
     p.lib.lists.push(other);
-    for seed in seeds() {
+    for seed in crate::test_seeds() {
         let mut rng = StdRng::seed_from_u64(seed);
         let history = &files[..rng.random_range(1..=files.len())];
         p.lib.history = history.to_vec();
@@ -155,4 +141,92 @@ fn resized_page_matches_fresh_navigation() {
         resized.rgba == p.frame().unwrap().rgba,
         "放大后第一页缺少开头的条目"
     );
+}
+
+#[test]
+fn fuzz_batch_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("batch_walk", dir.path().into(), vec![]);
+    let key = |k: &str| Action::Key(k.into());
+    for seed in crate::test_seeds() {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let n = rng.random_range(1..=40);
+        let files: Vec<_> = (0..n)
+            .map(|i| dir.path().join(format!("{i}.webm")))
+            .collect();
+        let mut marked = vec![false; n];
+        p.lib = Library::default();
+        p.lib.list_mut().files = files.clone();
+        let selected = rng.random_range(0..n);
+        p.lib.list_mut().selected = selected;
+        for action in [Action::Playlist, key("Home"), key("Down"), key("Enter")] {
+            p.dispatch(action);
+        }
+        for _ in 0..16 {
+            let height = rng.random_range(238..=640);
+            p.resize(640, height);
+            let i = rng.random_range(0..n);
+            match rng.random_range(0..5) {
+                0 => {
+                    p.dispatch(key("Home"));
+                    if marked.contains(&true) {
+                        p.dispatch(key("Down"));
+                    }
+                    p.dispatch(key("Space"));
+                    let select_all = marked.contains(&false);
+                    marked.fill(select_all);
+                }
+                1 => {
+                    p.dispatch(key("End"));
+                    for _ in i + 1..n {
+                        p.dispatch(key("Up"));
+                    }
+                    p.dispatch(key("Enter"));
+                    marked[i] = !marked[i];
+                }
+                _ => {
+                    // 从页首翻到目标页，点击文件行中点。前三行是批量操作。
+                    p.dispatch(key("Home"));
+                    let cap = view::Layout::new(&p).capacity;
+                    for _ in 0..(i + 3) / cap {
+                        p.dispatch(Action::Scroll(-1.));
+                    }
+                    let row = if height >= 540 { 32. } else { 27. };
+                    let y = 44. + row * (((i + 3) % cap) as f64 + 0.5);
+                    p.dispatch(Action::Pointer(0.8, y / f64::from(height)));
+                    marked[i] = !marked[i];
+                }
+            }
+            assert_eq!(p.menu.panel, Panel::Batch, "VP_UI_SEED={seed}");
+        }
+        if !marked.contains(&true) {
+            p.dispatch(key("End"));
+            p.dispatch(key("Enter"));
+            marked[n - 1] = true;
+        }
+        p.dispatch(key("Home"));
+        p.dispatch(key("Enter"));
+        let saved = Library::load(dir.path());
+        let kept: Vec<_> = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !marked[*i])
+            .collect();
+        let expected = kept
+            .iter()
+            .find(|(i, _)| *i >= selected)
+            .or_else(|| kept.last());
+        let list = saved.list();
+        assert_eq!(p.menu.panel, Panel::List, "VP_UI_SEED={seed}");
+        assert!(
+            list.files.iter().eq(kept.iter().map(|(_, path)| *path)),
+            "VP_UI_SEED={seed}"
+        );
+        assert_eq!(
+            list.files.get(list.selected),
+            expected.map(|(_, path)| *path),
+            "VP_UI_SEED={seed}"
+        );
+        p.dispatch(key("Escape"));
+    }
 }
