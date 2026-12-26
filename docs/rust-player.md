@@ -103,6 +103,17 @@ scripts/test-rust-players.sh iced egui
 
 核心测试用 GStreamer 生成媒体并使用模拟音频输出。桌面脚本在独立的 Xvfb 和 D-Bus 会话中启动程序，优先使用 Openbox，缺少时自动使用 Compiz。已有 Compiz 的系统可以省略上面安装命令中的 `openbox`。脚本检查画面颜色、暂停、跳转、恢复、单实例切换文件、停止、500×340 窗口下的全屏切换和退出。Dioxus 与 Tauri 另测停止按钮获取焦点后按 Enter 和空格的行为。日志和截图保存在脚本打印的临时目录。
 
+### 重放随机界面操作
+
+`cargo test --locked -p player-core ui_tests` 默认运行 32 个种子，检查菜单分页、窗口缩放、帮助页和历史记录。测试使用临时目录。失败时，按输出中的 `VP_UI_SEED` 重放同一组操作。
+
+```sh
+# 重放种子 0
+VP_UI_SEED=0 cargo test --locked -p player-core ui_tests
+# 从种子 0 开始，连续运行 4096 个种子
+VP_UI_CASES=4096 cargo test --locked -p player-core ui_tests
+```
+
 ## 与 C++ 版的差异
 
 - 共享菜单和列表采用画面浮层。列表通过菜单调宽和批量选择，标题栏、控件外观、输入法和无障碍支持随框架而异。Floem 切换全屏和置顶时会重建窗口并保留播放会话。

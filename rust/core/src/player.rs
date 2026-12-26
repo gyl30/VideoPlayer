@@ -659,3 +659,7 @@ impl Drop for Player {
 #[cfg(test)]
 #[path = "playback_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ui_tests.rs"]
+mod ui_tests;

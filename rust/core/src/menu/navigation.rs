@@ -18,15 +18,12 @@ impl Menu {
         !self.stack.is_empty()
     }
     pub(crate) fn fit(&mut self, capacity: usize) {
-        if let Some(index) = self.focus {
-            self.reveal(index, capacity);
-        }
+        let anchor = self.focus.unwrap_or(self.scroll);
+        self.scroll = anchor / capacity * capacity;
     }
     fn reveal(&mut self, index: usize, capacity: usize) {
         self.focus = Some(index);
-        if index < self.scroll || index >= self.scroll + capacity {
-            self.scroll = index / capacity * capacity;
-        }
+        self.fit(capacity);
     }
 }
 impl Player {
@@ -85,9 +82,8 @@ impl Player {
         if let Some((panel, scroll, focus)) = self.menu.stack.pop() {
             self.enter(panel);
             self.menu.scroll = scroll;
-            if let Some(index) = focus {
-                self.menu.reveal(index, Layout::new(self).capacity);
-            }
+            self.menu.focus = focus;
+            self.menu.fit(Layout::new(self).capacity);
         } else {
             self.show(Panel::Closed);
         }
