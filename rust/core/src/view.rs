@@ -149,13 +149,8 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     let (width, height) = p.size;
     let (w, h) = (width as f64, height as f64);
     // 原尺寸播放且没有叠层时，无需分配额外的 Cairo 输入和输出画布。
-    if !p.opts.audio_only
-        && !p.info
-        && p.hint.is_none()
-        && p.preview.image.is_none()
-        && p.menu.panel == Panel::Closed
-        && matches!(p.fit, 0 | 4 | 5)
-        && let Some(pic) = p.session.as_ref().and_then(|s| s.picture.as_ref())
+    if matches!(p.fit, 0 | 4 | 5)
+        && let Some(pic) = p.plain_video()
         && (pic.width as u32, pic.height as u32) == (width, height)
     {
         return Ok(frame(width, height, &pic.bgra));

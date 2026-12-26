@@ -1,17 +1,37 @@
 use eframe::egui::{
     self, Color32, Event, Key, Sense, TextureOptions, ViewportCommand, WindowLevel,
 };
-use player_core::{Action, Control, Player, ui};
+use player_core::{Action, Control, Player, Presentation, Texture, ui};
 use std::time::Duration;
 
 struct Viewer {
     player: Player,
     icons: std::collections::HashMap<ui::Icon, egui::TextureHandle>,
     frame: Option<egui::TextureHandle>,
+    background: Option<egui::TextureHandle>,
     fullscreen: bool,
     on_top: bool,
     preview: bool,
     theme: String,
+}
+
+fn pixels(texture: Texture) -> egui::ColorImage {
+    let colors = texture
+        .as_ref()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[b, g, r, _]| Color32::from_rgb(r, g, b))
+        .collect();
+    egui::ColorImage::new(texture.size(), colors)
+}
+
+fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, pixels: egui::ColorImage) {
+    if let Some(handle) = slot {
+        handle.set(pixels, TextureOptions::LINEAR);
+    } else {
+        *slot = Some(ctx.load_texture("video", pixels, TextureOptions::LINEAR));
+    }
 }
 
 fn load_fonts(ctx: &egui::Context) {
@@ -280,28 +300,38 @@ impl eframe::App for Viewer {
                 let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
                 self.player
                     .resize(rect.width() as u32, rect.height() as u32);
-                if let Some(frame) = self.player.frame() {
-                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                        [frame.width as usize, frame.height as usize],
-                        &frame.rgba,
-                    );
-                    if let Some(handle) = &mut self.frame {
-                        handle.set(pixels, TextureOptions::LINEAR);
+                if let Some(frame) = self.player.presentation() {
+                    let (image, background) = match frame {
+                        Presentation::Video {
+                            picture,
+                            background,
+                        } => (pixels(picture), background),
+                        Presentation::Canvas(f) => (
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [f.width as usize, f.height as usize],
+                                &f.rgba,
+                            ),
+                            None,
+                        ),
+                    };
+                    upload(ui.ctx(), &mut self.frame, image);
+                    if let Some(bg) = background {
+                        upload(ui.ctx(), &mut self.background, pixels(bg));
                     } else {
-                        self.frame = Some(ui.ctx().load_texture(
-                            "video",
-                            pixels,
-                            TextureOptions::LINEAR,
-                        ));
+                        self.background = None;
                     }
                 }
                 if let Some(handle) = &self.frame {
-                    ui.painter().image(
-                        handle.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
+                    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
+                    let target = if let Some(bg) = &self.background {
+                        ui.painter().image(bg.id(), rect, uv, Color32::WHITE);
+                        let size = handle.size_vec2();
+                        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+                        egui::Rect::from_center_size(rect.center(), size * scale)
+                    } else {
+                        rect
+                    };
+                    ui.painter().image(handle.id(), target, uv, Color32::WHITE);
                 }
                 if response.double_clicked() {
                     self.player.dispatch(Action::Fullscreen);
@@ -332,6 +362,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Viewer {
                 player,
                 frame: None,
+                background: None,
                 icons: Default::default(),
                 fullscreen: false,
                 on_top: false,

@@ -8,10 +8,12 @@ mod menu;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod player;
+mod presentation;
 mod preview;
 mod subtitle;
 mod view;
 pub use player::Player;
+pub use presentation::{Presentation, Texture};
 
 /// 桌面请求只消费一次，由每个框架在其窗口线程执行。
 #[derive(Clone, Copy, PartialEq, Eq)]

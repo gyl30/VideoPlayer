@@ -148,7 +148,7 @@ pub struct Session {
     pub ready: bool,
     pub duration: f64,
     pub position: f64,
-    pub picture: Option<Picture>,
+    pub picture: Option<std::sync::Arc<Picture>>,
     pub chapters: Vec<(f64, String)>,
     pub details: Vec<String>,
     fps: f64,
@@ -510,7 +510,7 @@ impl Session {
             && let Some(pic) = self.picture_from(&sample)
         {
             self.shown_start = timeline::stream_time(&sample);
-            self.picture = Some(pic);
+            self.picture = Some(std::sync::Arc::new(pic));
             return true;
         }
         false

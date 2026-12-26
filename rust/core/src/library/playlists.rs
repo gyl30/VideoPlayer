@@ -1,4 +1,4 @@
-use super::{Library, List};
+use super::Library;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -150,6 +150,7 @@ pub struct ClearedHistory {
 
 #[cfg(test)]
 mod tests {
+    use super::super::List;
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng};
 

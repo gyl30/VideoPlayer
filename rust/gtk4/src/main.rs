@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
-use player_core::{Action, Control, Player, ui};
+use player_core::{Action, Control, Player, Presentation, Texture, ui};
 
 type Session = Rc<RefCell<Player>>;
 
@@ -36,6 +36,17 @@ fn slider(player: &Session, max: f64, action: impl Fn(f64) -> Action + 'static) 
     scale
 }
 
+fn texture(frame: Texture) -> gdk::MemoryTexture {
+    let [width, height] = frame.size();
+    gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        gdk::MemoryFormat::B8g8r8a8,
+        &glib::Bytes::from_owned(frame),
+        width * 4,
+    )
+}
+
 fn open(app: &gtk::Application) {
     let player = Rc::new(RefCell::new(Player::new("gtk4")));
     let window = gtk::ApplicationWindow::builder()
@@ -56,7 +67,14 @@ fn open(app: &gtk::Application) {
         .can_shrink(true)
         .build();
     video.set_keep_aspect_ratio(false);
-    layout.append(&video);
+    let backdrop = gtk::Picture::builder().can_shrink(true).build();
+    backdrop.set_keep_aspect_ratio(false);
+    let surface = gtk::Overlay::builder()
+        .vexpand(true)
+        .child(&backdrop)
+        .build();
+    surface.add_overlay(&video);
+    layout.append(&surface);
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
     controls.set_css_classes(&["controls"]);
     let seek = slider(&player, 1., Action::Seek);
@@ -133,7 +151,7 @@ fn open(app: &gtk::Application) {
             }
         }
         let request = player.take_window_request();
-        let frame = player.frame();
+        let frame = player.presentation();
         let state = player.state().clone();
         drop(player);
         match request {
@@ -145,14 +163,25 @@ fn open(app: &gtk::Application) {
             None => {}
         }
         if let Some(frame) = frame {
-            let texture = gdk::MemoryTexture::new(
-                frame.width as i32,
-                frame.height as i32,
-                gdk::MemoryFormat::R8g8b8a8,
-                &glib::Bytes::from_owned(frame.rgba),
-                frame.width as usize * 4,
-            );
-            video.set_paintable(Some(&texture));
+            let (image, background) = match frame {
+                Presentation::Video {
+                    picture,
+                    background,
+                } => (texture(picture), background.map(texture)),
+                Presentation::Canvas(f) => (
+                    gdk::MemoryTexture::new(
+                        f.width as i32,
+                        f.height as i32,
+                        gdk::MemoryFormat::R8g8b8a8,
+                        &glib::Bytes::from_owned(f.rgba),
+                        f.width as usize * 4,
+                    ),
+                    None,
+                ),
+            };
+            video.set_keep_aspect_ratio(background.is_some());
+            backdrop.set_paintable(background.as_ref());
+            video.set_paintable(Some(&image));
         }
         if previous.editing != state.editing {
             keyboard.set_im_context(state.editing.then_some(&ime));

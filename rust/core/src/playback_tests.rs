@@ -707,3 +707,30 @@ fn deleting_the_playing_list_rebinds_to_an_existing_copy() {
     p.dispatch(Action::Previous);
     wait_for(&mut p, |p| p.has_video() && p.state.title == "b.webm");
 }
+
+#[test]
+fn presentation_retains_decoded_pixels_across_overlays_and_stop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("red.webm");
+    fixture(&file, RED);
+    let mut p = Player::create("test", tmp.path().to_owned(), vec![file]);
+    p.resize(400, 400);
+    wait_for(&mut p, |p| p.has_video());
+    let Some(crate::Presentation::Video {
+        picture,
+        background: Some(bg),
+    }) = p.presentation()
+    else {
+        panic!("等比视频应带有背景纹理");
+    };
+    assert_eq!(picture.size(), [160, 90]);
+    assert_eq!(bg.size(), [32, 32]);
+    assert!(p.presentation().is_none());
+    p.dispatch(Action::Playlist);
+    assert!(matches!(
+        p.presentation(),
+        Some(crate::Presentation::Canvas(_))
+    ));
+    p.dispatch(Action::Stop);
+    assert!(picture.as_ref()[2] > 200);
+}
