@@ -469,7 +469,7 @@ void audio_clock_tests::set_playlist(const QString &media)
 {
     playlist_store store;
     store.ensure_default_playlist();
-    store.add_path(store.active_playlist_id(), media);
+    store.add_paths(store.active_playlist_id(), {media});
     QSettings settings("gyl30", "VideoPlayer");
     store.save(settings);
 }

@@ -13,6 +13,7 @@ class play_order_tests : public QObject
     void shuffle_goes_back_the_same_way();
     void shuffle_continues_after_chosen_file();
     void shuffle_adapts_to_list_changes();
+    void shuffle_handles_large_lists();
 };
 
 void play_order_tests::rows_follow_order_data()
@@ -127,6 +128,22 @@ void play_order_tests::shuffle_adapts_to_list_changes()
         QVERIFY(!played.contains(paths[row]));
         played.insert(paths[row]);
     }
+}
+
+void play_order_tests::shuffle_handles_large_lists()
+{
+    QStringList paths;
+    for (int index = 0; index < 20000; ++index)
+    {
+        paths.append(QString("/home/user/music/a rather long folder name/track_%1.mp3").arg(index, 6, 10, QChar('0')));
+    }
+    play_navigator navigator;
+    navigator.set_order(play_order::shuffle);
+    QElapsedTimer timer;
+    timer.start();
+    QVERIFY(navigator.next_row(paths, 0) > 0);
+    // 路径哈希冲突时需要数秒。
+    QVERIFY(timer.elapsed() < 3000);
 }
 
 QTEST_GUILESS_MAIN(play_order_tests)

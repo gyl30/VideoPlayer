@@ -278,7 +278,7 @@ void render_tests::set_playlist(const QString &path)
 {
     playlist_store store;
     store.ensure_default_playlist();
-    store.add_path(store.active_playlist_id(), path);
+    store.add_paths(store.active_playlist_id(), {path});
     QSettings settings("gyl30", "VideoPlayer");
     settings.clear();
     store.save(settings);

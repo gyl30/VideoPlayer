@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <QUuid>
+#include "path_set.h"
 #include "playlist_store.h"
 
 namespace
@@ -234,24 +235,29 @@ bool playlist_store::set_collapsed(const QString &id, bool collapsed)
     return true;
 }
 
-bool playlist_store::add_path(const QString &id, const QString &path)
+bool playlist_store::add_paths(const QString &id, const QStringList &paths)
 {
     const int index = find_index_by_id(id);
-    if (index < 0 || path.isEmpty())
+    if (index < 0)
     {
         return false;
     }
 
-    if (playlists_[index].paths.contains(path))
+    playlist_entry &entry = playlists_[index];
+    const qsizetype previous_count = entry.paths.size();
+    path_set known(entry.paths.cbegin(), entry.paths.cend());
+    for (const QString &path : paths)
+    {
+        if (!path.isEmpty() && known.insert(path).second)
+        {
+            entry.paths.append(path);
+        }
+    }
+    if (entry.paths.size() == previous_count)
     {
         return false;
     }
-
-    playlists_[index].paths.append(path);
-    if (playlists_[index].current_row < 0)
-    {
-        playlists_[index].current_row = 0;
-    }
+    entry.current_row = std::max(entry.current_row, 0);
     return true;
 }
 

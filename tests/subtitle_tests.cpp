@@ -318,7 +318,7 @@ void subtitle_tests::open_window(const QString &media_path)
     QSettings settings("gyl30", "VideoPlayer");
     playlist_store store;
     store.ensure_default_playlist();
-    store.add_path(store.active_playlist_id(), media_path);
+    store.add_paths(store.active_playlist_id(), {media_path});
     store.save(settings);
     settings.sync();
 

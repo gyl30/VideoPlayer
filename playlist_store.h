@@ -40,7 +40,8 @@ class playlist_store
     bool set_active_playlist(const QString &id);
     bool set_current_row(const QString &id, int row);
     bool set_collapsed(const QString &id, bool collapsed);
-    bool add_path(const QString &id, const QString &path);
+    // 跳过空路径和已有的文件，全部跳过时返回 false。
+    bool add_paths(const QString &id, const QStringList &paths);
     bool copy_rows(const QString &source_id, const QList<int> &rows, const QString &target_id);
     bool move_rows(const QString &source_id, const QList<int> &rows, const QString &target_id);
     bool remove_rows(const QString &id, const QList<int> &rows);

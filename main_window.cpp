@@ -31,6 +31,7 @@
 #include <QWindow>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include "app_settings.h"
 #include "audio_placeholder.h"
 #include "empty_state.h"
@@ -2282,14 +2283,9 @@ void main_window::open_files_into_playlist(const QString &playlist_id)
 void main_window::open_files_into_playlist(const QString &playlist_id, const QStringList &filenames)
 {
     LOG_INFO("adding {} files to playlist {}", filenames.size(), playlist_id.toStdString());
-    for (const QString &filename : filenames)
-    {
-        const QString path = normalize_media_path(filename);
-        if (playlist_store_.index_of_path(playlist_id, path) < 0)
-        {
-            playlist_store_.add_path(playlist_id, path);
-        }
-    }
+    QStringList paths;
+    std::transform(filenames.cbegin(), filenames.cend(), std::back_inserter(paths), normalize_media_path);
+    playlist_store_.add_paths(playlist_id, paths);
 
     refresh_playlist_view();
     update_playlist_buttons();

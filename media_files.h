@@ -28,7 +28,7 @@ QString subtitle_file_dialog_filter();
 // 拖入的内容中首个字幕文件，没有时为空。
 QString subtitle_file_from_urls(const QList<QUrl> &urls);
 QStringList collect_media_files_from_directory(const QString &directory_path);
-// 展开目录并去掉重复项和不支持的文件。
+// 展开目录并去掉不支持的文件，结果可能有重复。
 QStringList local_media_files_from_urls(const QList<QUrl> &urls);
 
 #endif

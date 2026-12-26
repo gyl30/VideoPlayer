@@ -173,6 +173,5 @@ QStringList local_media_files_from_urls(const QList<QUrl> &urls)
             files.append(file_info.absoluteFilePath());
         }
     }
-    files.removeDuplicates();
     return files;
 }

@@ -127,8 +127,7 @@ void desktop_tests::init()
     settings.clear();
     playlist_store store;
     store.ensure_default_playlist();
-    store.add_path(store.active_playlist_id(), video_path_);
-    store.add_path(store.active_playlist_id(), audio_path_);
+    store.add_paths(store.active_playlist_id(), {video_path_, audio_path_});
     store.save(settings);
     settings.sync();
     window_ = std::make_unique<main_window>();

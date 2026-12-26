@@ -1,6 +1,6 @@
 #include <QRandomGenerator>
-#include <QSet>
 #include <algorithm>
+#include "path_set.h"
 #include "play_order.h"
 
 namespace
@@ -88,10 +88,10 @@ int play_navigator::following_row(const QStringList &paths, int row)
 
 void play_navigator::sync_shuffled(const QStringList &paths, const QString &current)
 {
-    const QSet<QString> available(paths.cbegin(), paths.cend());
+    const path_set available(paths.cbegin(), paths.cend());
     for (qsizetype index = shuffled_.size() - 1; index >= 0; --index)
     {
-        if (!available.contains(shuffled_[index]))
+        if (available.count(shuffled_[index]) == 0)
         {
             shuffled_.removeAt(index);
             position_ -= index < position_ ? 1 : 0;
@@ -122,12 +122,11 @@ void play_navigator::sync_shuffled(const QStringList &paths, const QString &curr
     }
 
     // 新加入的文件随机插到尚未播放的部分。
-    QSet<QString> known(shuffled_.cbegin(), shuffled_.cend());
+    path_set known(shuffled_.cbegin(), shuffled_.cend());
     for (const QString &path : paths)
     {
-        if (!known.contains(path))
+        if (known.insert(path).second)
         {
-            known.insert(path);
             shuffled_.insert(position_ + 1 + QRandomGenerator::global()->bounded(shuffled_.size() - position_), path);
         }
     }

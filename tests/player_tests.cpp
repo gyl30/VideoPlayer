@@ -118,6 +118,7 @@ class player_tests : public QObject
     void absurd_duration();
     void no_playable_stream();
     void negative_current_row();
+    void adds_many_paths();
     void window_interaction();
 #ifdef TEST_FFMPEG_FAILURES
     void init_failure_data();
@@ -225,10 +226,7 @@ void player_tests::set_playlist(const QStringList &paths)
 {
     playlist_store store;
     store.ensure_default_playlist();
-    for (const QString &path : paths)
-    {
-        store.add_path(store.active_playlist_id(), path);
-    }
+    store.add_paths(store.active_playlist_id(), paths);
     QSettings settings("gyl30", "VideoPlayer");
     store.save(settings);
 }
@@ -485,6 +483,30 @@ void player_tests::negative_current_row()
     settings.setValue("playlist/currentRow", -5);
     store.load(settings);
     QCOMPARE(store.current_row(store.active_playlist_id()), -1);
+}
+
+void player_tests::adds_many_paths()
+{
+    playlist_store store;
+    store.ensure_default_playlist();
+    const QString id = store.active_playlist_id();
+    QVERIFY(store.add_paths(id, {"/b", "/a", "", "/b"}));
+    QCOMPARE(store.playlist_by_id(id)->paths, QStringList({"/b", "/a"}));
+    QCOMPARE(store.current_row(id), 0);
+    QVERIFY(!store.add_paths(id, {"/a", ""}));
+    QVERIFY(!store.add_paths("missing", {"/c"}));
+
+    QStringList paths;
+    for (int index = 0; index < 50000; ++index)
+    {
+        paths.append(QString("/home/user/videos/a rather long folder name/episode_%1.mp4").arg(index, 6, 10, QChar('0')));
+    }
+    QElapsedTimer timer;
+    timer.start();
+    QVERIFY(store.add_paths(id, paths));
+    QCOMPARE(store.playlist_by_id(id)->paths.size(), 50002);
+    // 逐个扫描整个列表需要一分钟以上。
+    QVERIFY(timer.elapsed() < 5000);
 }
 
 void player_tests::window_interaction()
