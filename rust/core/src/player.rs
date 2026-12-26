@@ -113,6 +113,11 @@ impl Player {
     pub fn state(&self) -> &State {
         &self.state
     }
+    pub fn on_top_failed(&mut self) {
+        self.state.on_top = false;
+        self.menu.rows_cache = None;
+        self.toast("当前窗口系统不支持置顶");
+    }
     pub fn text_input(&self) -> bool {
         matches!(self.menu.panel, Panel::Name(_))
     }

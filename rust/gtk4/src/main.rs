@@ -117,6 +117,21 @@ fn open(app: &gtk::Application) {
             player.resize(video.width() as u32, video.height() as u32);
         }
         player.tick();
+        let on_top = player.state().on_top;
+        if previous.on_top != on_top {
+            #[cfg(target_os = "linux")]
+            let applied = window
+                .surface()
+                .and_downcast::<gdk4_x11::X11Surface>()
+                .is_some_and(|surface| {
+                    player_x11::set_above_xid(surface.xid() as u32, on_top).is_ok()
+                });
+            #[cfg(not(target_os = "linux"))]
+            let applied = false;
+            if !applied {
+                player.on_top_failed();
+            }
+        }
         let request = player.take_window_request();
         let frame = player.frame();
         let state = player.state().clone();
@@ -146,13 +161,6 @@ fn open(app: &gtk::Application) {
             } else {
                 ime.focus_out()
             }
-        }
-        #[cfg(target_os = "linux")]
-        if previous.on_top != state.on_top
-            && let Some(surface) = window.surface().and_downcast::<gdk4_x11::X11Surface>()
-            && let Err(error) = player_x11::set_above_xid(surface.xid() as u32, state.on_top)
-        {
-            eprintln!("切换置顶失败 {error}");
         }
         if previous.fullscreen != state.fullscreen {
             window.set_fullscreened(state.fullscreen);
