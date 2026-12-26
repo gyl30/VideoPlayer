@@ -1,3 +1,4 @@
+mod ass;
 use anyhow::{Context, Result, ensure};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 use std::{
@@ -32,14 +33,17 @@ impl ExternalSubtitle {
             .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
             .context("字幕编码无效")?;
         let ext = crate::library::extension(&original);
-        let valid = match ext.as_str() {
-            "srt" | "vtt" => text.contains("-->"),
-            "ass" | "ssa" => text
-                .lines()
-                .any(|l| l.trim().eq_ignore_ascii_case("[Events]")),
-            _ => false,
-        };
-        ensure!(valid && !text.contains('\0'), "字幕格式无效");
+        ensure!(!text.contains('\0'), "字幕格式无效");
+        if matches!(ext.as_str(), "ass" | "ssa") {
+            return Ok(Self {
+                original,
+                normalized: Some(ass::mux(&text, &ext)?),
+            });
+        }
+        ensure!(
+            matches!(ext.as_str(), "srt" | "vtt") && text.contains("-->"),
+            "字幕格式无效"
+        );
         // GStreamer 1.20 的 typefind 要读取超过 128 字节才能识别短 SRT。
         let normalized = if encoding != UTF_8 || skip != 0 || text.len() <= 128 {
             let mut file = tempfile::Builder::new()
