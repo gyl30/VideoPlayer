@@ -1,0 +1,336 @@
+use crate::{Frame, Player, engine::Picture, menu::Panel, player::clock};
+use anyhow::Result;
+use cairo::{Context, Format, ImageSurface};
+use pangocairo::{
+    functions::{create_layout, show_layout},
+    pango,
+};
+use std::path::Path;
+
+pub struct Layout {
+    pub capacity: usize,
+    x: f64,
+    w: f64,
+    h: f64,
+    row: f64,
+}
+impl Layout {
+    pub fn new(p: &Player) -> Self {
+        let (width, height) = (p.size.0 as f64, p.size.1 as f64);
+        let w = width.min(match p.panel {
+            Panel::List | Panel::Batch | Panel::Manage | Panel::Item(_) => {
+                p.lib.playlist_width as f64
+            }
+            _ => 340.,
+        });
+        let row = if height >= 540. { 32. } else { 27. };
+        let capacity = ((height - 86.) / row).floor().max(1.) as usize;
+        Self {
+            capacity,
+            x: width - w,
+            w,
+            h: height,
+            row,
+        }
+    }
+    pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
+        let x = x * (self.x + self.w) - self.x;
+        let y = y * self.h;
+        if x < 0. || y < 44. {
+            return None;
+        }
+        if y >= self.h - 40. {
+            return Some(self.capacity + (3. * x / self.w) as usize);
+        }
+        let i = ((y - 44.) / self.row) as usize;
+        (i < self.capacity).then_some(i)
+    }
+}
+struct Canvas {
+    cr: Context,
+    layout: pango::Layout,
+}
+impl Canvas {
+    fn color(&self, rgb: u32) {
+        self.cr.set_source_rgb(
+            (rgb >> 16) as f64 / 255.,
+            ((rgb >> 8) & 255) as f64 / 255.,
+            (rgb & 255) as f64 / 255.,
+        );
+    }
+    fn block(&self, x: f64, y: f64, w: f64, h: f64, c: u32) {
+        self.color(c);
+        self.cr.rectangle(x, y, w, h);
+        let _ = self.cr.fill();
+    }
+    fn text(&self, text: &str, x: f64, y: f64, width: f64, px: f64, color: u32) {
+        let mut font = pango::FontDescription::from_string("Noto Sans CJK SC, sans-serif");
+        font.set_absolute_size(px * pango::SCALE as f64);
+        self.layout.set_font_description(Some(&font));
+        self.layout
+            .set_width((width.max(1.) * pango::SCALE as f64) as i32);
+        self.layout.set_text(text);
+        self.color(color);
+        self.cr
+            .move_to(x, y - (self.layout.pixel_size().1 as f64) / 2.);
+        show_layout(&self.cr, &self.layout);
+    }
+    fn picture(&self, pic: &Picture, w: f64, h: f64, fit: usize) -> Result<()> {
+        let ratio = match fit {
+            1 => 4. / 3.,
+            2 => 16. / 9.,
+            3 => 2.35,
+            5 => w / h,
+            _ => pic.width as f64 / pic.height as f64,
+        };
+        let (tw, th) = if (ratio > w / h) ^ (fit == 4) {
+            (w, w / ratio)
+        } else {
+            (h * ratio, h)
+        };
+        if tw + 0.5 < w || th + 0.5 < h {
+            let bg = crate::ambient::background(pic);
+            self.paint(&bg, w, h, w, h)?;
+        }
+        self.paint(pic, w, h, tw, th)
+    }
+    fn paint(&self, pic: &Picture, w: f64, h: f64, tw: f64, th: f64) -> Result<()> {
+        let img = surface(pic)?;
+        self.cr.save()?;
+        self.cr.rectangle(0., 0., w, h);
+        self.cr.clip();
+        self.cr.translate((w - tw) * 0.5, (h - th) * 0.5);
+        self.cr.scale(tw / pic.width as f64, th / pic.height as f64);
+        self.cr.set_source_surface(&img, 0., 0.)?;
+        self.cr.source().set_extend(cairo::Extend::Pad);
+        self.cr
+            .rectangle(0., 0., pic.width as f64, pic.height as f64);
+        self.cr.fill()?;
+        self.cr.restore()?;
+        Ok(())
+    }
+}
+fn surface(p: &Picture) -> Result<ImageSurface> {
+    Ok(ImageSurface::create_for_data(
+        p.bgra.clone(),
+        Format::Rgb24,
+        p.width,
+        p.height,
+        p.width * 4,
+    )?)
+}
+pub fn screenshot(p: &Picture, path: &Path) -> Result<()> {
+    let mut out = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    surface(p)?.write_to_png(&mut out)?;
+    out.persist(path)?;
+    Ok(())
+}
+
+pub fn draw(p: &mut Player) -> Result<Frame> {
+    let (width, height) = p.size;
+    let (w, h) = (width as f64, height as f64);
+    // 原尺寸播放且没有叠层时，无需分配额外的 Cairo 输入和输出画布。
+    if !p.opts.audio_only
+        && !p.info
+        && p.hint.is_none()
+        && p.preview.image.is_none()
+        && p.panel == Panel::Closed
+        && matches!(p.fit, 0 | 4 | 5)
+        && let Some(pic) = p.session.as_ref().and_then(|s| s.picture.as_ref())
+        && (pic.width as u32, pic.height as u32) == (width, height)
+    {
+        return Ok(frame(width, height, pic.bgra.clone()));
+    }
+    let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
+    let cr = Context::new(&canvas)?;
+    let layout = create_layout(&cr);
+    layout.set_ellipsize(pango::EllipsizeMode::End);
+    layout.set_single_paragraph_mode(true);
+    let c = Canvas { cr, layout };
+    let (bg, fg, accent, hover) = palette(&p.lib.theme);
+    c.block(0., 0., w, h, 0x0e0f11);
+    if let Some(s) = &p.session {
+        if let Some(pic) = &s.picture
+            && !p.opts.audio_only
+        {
+            c.picture(pic, w, h, p.fit)?;
+        } else {
+            c.text(
+                if s.ready {
+                    "♫  正在播放音频"
+                } else {
+                    "正在打开…"
+                },
+                w * 0.12,
+                h * 0.43,
+                w * 0.76,
+                18.,
+                0x28d588,
+            );
+            c.text(&p.state.title, w * 0.12, h * 0.52, w * 0.76, 24., 0xeeeeee);
+        }
+        if p.info {
+            let mut lines = vec![p.state.title.clone(), p.state.time.clone()];
+            if let Some(pic) = &s.picture {
+                lines.push(format!("{} × {}", pic.width, pic.height))
+            }
+            lines.extend(s.details.clone());
+            c.block(
+                16.,
+                16.,
+                w.min(460.) - 32.,
+                lines.len() as f64 * 26. + 20.,
+                0x141619,
+            );
+            for (i, l) in lines.iter().enumerate() {
+                c.text(
+                    l,
+                    30.,
+                    40. + i as f64 * 26.,
+                    w.min(460.) - 60.,
+                    14.,
+                    0xffffff,
+                )
+            }
+        }
+    } else {
+        let x = w * 0.5 - 112.;
+        let y = h * 0.48;
+        c.color(0x20cb7a);
+        c.cr.move_to(x, y - 24.);
+        c.cr.line_to(x + 36., y);
+        c.cr.line_to(x, y + 24.);
+        c.cr.close_path();
+        c.cr.fill()?;
+        c.text("VideoPlayer", x + 52., y, 230., 29., 0xffffff);
+        c.text(
+            "点击打开文件，或拖入媒体和文件夹",
+            w * 0.5 - 124.,
+            y + 58.,
+            285.,
+            15.,
+            0xb1b7bf,
+        );
+    }
+    if let Some((t, pic)) = &p.preview.image {
+        let pw = w.min(216.);
+        let ph = pw * 9. / 16.;
+        c.cr.save()?;
+        c.cr.translate((w - pw) * 0.5, h - ph - 42.);
+        c.block(0., 0., pw, ph + 30., 0x151719);
+        c.picture(pic, pw, ph, 0)?;
+        let mut label = clock(*t as f64);
+        if let Some(s) = &p.session
+            && let Some(i) = s.chapter_at(*t as f64)
+        {
+            label.push_str("  ");
+            label.push_str(&s.chapters[i].1);
+        }
+        c.text(&label, 10., ph + 15., pw - 20., 14., 0xffffff);
+        c.cr.restore()?;
+    }
+    if p.panel != Panel::Closed {
+        let l = Layout::new(p);
+        if p.rows_cache.is_none() {
+            p.rows_cache = Some(p.rows())
+        }
+        let rows = p.rows_cache.as_ref().unwrap();
+        p.scroll = p
+            .scroll
+            .min(rows.len().saturating_sub(1) / l.capacity * l.capacity);
+        let title = match p.panel {
+            Panel::Main => "更多",
+            Panel::Speed => "播放速度",
+            Panel::List => &p.lib.list().name,
+            Panel::Manage => "管理播放列表",
+            Panel::Batch => "批量移除文件",
+            Panel::Delete(_) => "删除播放列表",
+            Panel::Name(_) => "播放列表名称",
+            Panel::History => "最近播放",
+            Panel::Chapters => "章节",
+            Panel::Audio => "音轨",
+            Panel::Sub => "字幕",
+            Panel::Order => "播放顺序",
+            Panel::Theme => "界面风格",
+            Panel::Help => "快捷键说明",
+            Panel::Picture => "画面",
+            Panel::Item(_) => "管理文件",
+            Panel::Closed => unreachable!(),
+        };
+        c.block(l.x, 0., l.w, h, bg);
+        c.block(l.x, 0., 2., h, accent);
+        c.text(title, l.x + 16., 22., l.w - 68., 17., accent);
+        c.text("×", w - 32., 22., 30., 22., fg);
+        if rows.is_empty() {
+            c.text("暂无可用条目", l.x + 16., 70., l.w - 32., 14., fg)
+        }
+        for (i, row) in rows.iter().skip(p.scroll).take(l.capacity).enumerate() {
+            let y = 44. + l.row * i as f64;
+            let selected = row.0.starts_with('●');
+            if selected {
+                c.block(l.x + 6., y, l.w - 12., l.row, hover)
+            }
+            let file = matches!(row.1, crate::menu::Choice::Play(_));
+            c.text(
+                &row.0,
+                l.x + 16.,
+                y + l.row / 2.,
+                l.w - if file { 70. } else { 32. },
+                14.,
+                if selected { accent } else { fg },
+            );
+            if file {
+                c.text("•••", w - 38., y + l.row / 2., 32., 15., fg)
+            }
+        }
+        let pages = rows.len().div_ceil(l.capacity).max(1);
+        if pages > 1 {
+            for (i, text) in [
+                "‹ 上页".into(),
+                format!("{} / {pages}", p.scroll / l.capacity + 1),
+                "下页 ›".into(),
+            ]
+            .iter()
+            .enumerate()
+            {
+                c.text(
+                    text,
+                    l.x + 16. + i as f64 * l.w / 3.,
+                    h - 20.,
+                    l.w / 3. - 16.,
+                    13.,
+                    fg,
+                );
+            }
+        }
+    }
+    if let Some((msg, _)) = &p.hint {
+        let width = (msg.chars().count() as f64 * 16. + 32.).min(w - 24.);
+        c.block(12., h - 62., width, 42., 0x242931);
+        c.text(msg, 26., h - 41., width - 26., 15., 0xffffff);
+    }
+    drop(c);
+    Ok(frame(width, height, canvas.data()?.to_vec()))
+}
+
+fn frame(width: u32, height: u32, mut rgba: Vec<u8>) -> Frame {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255
+    }
+    Frame {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// 按顺序返回背景、文字、强调色和选中背景，均为 RGB。
+pub fn palette(theme: &str) -> (u32, u32, u32, u32) {
+    match theme {
+        "light" => (0xf6f7f8, 0x20252a, 0x087848, 0xddefe5),
+        "xp" => (0xece9d8, 0x142342, 0x2356cf, 0xc8daff),
+        "macos" => (0xe9ebed, 0x20232a, 0x0068d6, 0xcddff4),
+        _ => (0x1a1c1f, 0xeeeeee, 0x28d588, 0x293c36),
+    }
+}

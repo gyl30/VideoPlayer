@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# 在独立 X11 会话中验证画面、按键、桌面控制和跨进程打开文件。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${VP_TEST_SESSION:-} ]]; then
+    bus=$(mktemp)
+    sed "/<standard_session_servicedirs/d" /usr/share/dbus-1/session.conf >"$bus"
+    trap 'rm -f "$bus"' EXIT
+    xvfb-run -a -s "-screen 0 1200x800x24" dbus-run-session --config-file="$bus" -- env VP_TEST_SESSION=1 bash scripts/test-rust-players.sh "$@"
+    exit
+fi
+bin=${CARGO_TARGET_DIR:-target}/debug
+tmp=$(mktemp -d)
+export XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
+export XDG_RUNTIME_DIR="$tmp/runtime" GDK_BACKEND=x11 GSK_RENDERER=cairo
+export WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=3
+unset WAYLAND_DISPLAY
+mkdir -m700 "$XDG_RUNTIME_DIR"
+echo "运行记录保存在 $tmp"
+if command -v openbox >/dev/null; then
+    window_manager=(openbox)
+elif command -v compiz >/dev/null; then
+    # 只启用虚拟桌面需要的插件，避免加载用户的桌面会话。
+    window_manager=(compiz --sm-disable core composite opengl place)
+else
+    echo "找不到窗口管理器，请安装 openbox 或 compiz" >&2
+    exit 1
+fi
+"${window_manager[@]}" >"$tmp/wm.log" 2>&1 &
+wm=$!
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+    kill "$wm" 2>/dev/null || true
+}
+trap cleanup EXIT
+for color in red blue; do
+    gst-launch-1.0 -q videotestsrc num-buffers=600 pattern="$color" ! video/x-raw,width=320,height=180,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink location="$tmp/$color.webm"
+done
+if ! kill -0 "$wm" 2>/dev/null; then
+    echo "窗口管理器启动失败，见 $tmp/wm.log" >&2
+    exit 1
+fi
+if [[ $# == 0 ]]; then
+    set -- gpui iced egui slint gtk4 cxx-qt dioxus tauri makepad floem xilem
+fi
+interface=org.mpris.MediaPlayer2.Player
+call() {
+    gdbus call --session --dest "$name" --object-path /org/mpris/MediaPlayer2 --method "$@"
+}
+property() {
+    call org.freedesktop.DBus.Properties.Get "$interface" "$1" 2>/dev/null
+}
+expect_property() {
+    for _ in {1..60}; do
+        if property "$1" | grep -q "$2"; then return; fi
+        kill -0 "$pid"
+        sleep .15
+    done
+    echo "$id 未达到 $1 = $2" >&2
+    tail -8 "$tmp/$id.log" >&2
+    exit 1
+}
+expect_color() {
+    local window file="$tmp/$id-$1.png"
+    for _ in {1..35}; do
+        window=$(xdotool search --onlyvisible --name 'VideoPlayer' | tail -1 || true)
+        if [[ -n $window ]] && import -window "$window" "$file" 2>/dev/null &&
+            [[ $(convert "$file" -gravity center -crop 16x16+0+0 -format "%[fx:mean.$1>0.8&&mean.g<0.2]" info:) == 1 ]]; then
+            return
+        fi
+        sleep .18
+    done
+    echo "$id 画面颜色不符，见 $file" >&2
+    exit 1
+}
+for id in "$@"; do
+    name="org.mpris.MediaPlayer2.VideoPlayer_${id//-/_}"
+    app="$bin/player-$id"
+    flags=()
+    # 在 Xvfb 下让 GPUI 使用软件 OpenGL，避免 Vulkan 无显示输出。
+    if [[ $id == gpui ]]; then flags+=(VK_ICD_FILENAMES=/dev/null); fi
+    env "${flags[@]}" "$app" "$tmp/red.webm" >"$tmp/$id.log" 2>&1 &
+    pid=$!
+    expect_property PlaybackStatus Playing
+    expect_color r
+    xdotool key space
+    expect_property PlaybackStatus Paused
+    call "$interface.Seek" 5000000 >/dev/null
+    expect_property Position 'int64 [5-9][0-9]\{6\}'
+    call "$interface.Play" >/dev/null
+    expect_property PlaybackStatus Playing
+    timeout 12 env "${flags[@]}" "$app" "$tmp/blue.webm" >>"$tmp/$id.log" 2>&1
+    expect_property Metadata blue.webm
+    expect_color b
+    call "$interface.Stop" >/dev/null
+    expect_property PlaybackStatus Stopped
+    call org.mpris.MediaPlayer2.Raise >/dev/null
+    call org.mpris.MediaPlayer2.Quit >/dev/null
+    for _ in {1..30}; do
+        if ! kill -0 "$pid" 2>/dev/null; then break; fi
+        sleep .1
+    done
+    if kill -0 "$pid" 2>/dev/null; then echo "$id 未退出" >&2; exit 1; fi
+    wait "$pid"
+    pid=
+    echo "$id 通过"
+done

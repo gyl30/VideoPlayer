@@ -1,0 +1,14 @@
+[package]
+name = "player-slint"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+player-core = { path = "../core" }
+slint = { version = "~1.18", default-features = false, features = ["std", "compat-1-18", "unstable-winit-030", "renderer-software"] }
+
+# Xilem 使用的 fontique 0.6 打开了 fontconfig-sys 的 dlopen。
+# 整个 workspace 一起构建时，两个版本必须使用相同的符号加载方式。
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.11", features = ["fontconfig-dlopen"] }

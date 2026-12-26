@@ -1,0 +1,10 @@
+[package]
+name = "player-floem"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+player-core = { path = "../core" }
+floem = { version = "0.2", default-features = false, features = ["vger"] }
+floem_renderer = "0.2"

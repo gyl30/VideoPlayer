@@ -1,0 +1,16 @@
+[package]
+name = "player-tauri"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+player-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+# 与 Dioxus Desktop 共用 webkit2gtk-sys 2.x。
+tauri = { version = "=2.9.5", default-features = false, features = ["wry", "custom-protocol"] }
+tauri-runtime = "=2.9.2"
+tauri-macros = "=2.5.5"
+
+[build-dependencies]
+tauri-build = "2"

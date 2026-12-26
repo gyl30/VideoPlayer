@@ -1,0 +1,611 @@
+use crate::{
+    Action, Frame, State,
+    desktop::Desktop,
+    engine::{Event, Options, Session},
+    library::{self, Library, Order},
+    menu::Panel,
+    preview::Preview,
+    view,
+};
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1., 1.25, 1.5, 2.];
+pub fn clock(seconds: f64) -> String {
+    let n = seconds as u64;
+    format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
+}
+
+#[derive(Default, Clone, Copy)]
+pub enum Loop {
+    #[default]
+    Off,
+    Start(f64),
+    Range(f64, f64),
+}
+
+#[derive(Default)]
+enum StartFrom {
+    #[default]
+    Beginning,
+    Resume,
+    Restore(f64),
+}
+
+pub struct Player {
+    pub(crate) state: State,
+    pub(crate) lib: Library,
+    pub(crate) session: Option<Session>,
+    pub(crate) opts: Options,
+    pub(crate) panel: Panel,
+    pub(crate) rows_cache: Option<Vec<crate::menu::Row>>,
+    pub(crate) scroll: usize,
+    pub(crate) info: bool,
+    pub(crate) fit: usize,
+    pub(crate) ab: Loop,
+    pub(crate) hint: Option<(String, Instant)>,
+    pub(crate) dirty: bool,
+    pub(crate) preview: Preview,
+    pub(crate) size: (u32, u32),
+    pub(crate) draft: String,
+    pub(crate) marked: std::collections::HashSet<PathBuf>,
+    pub(crate) dir: PathBuf,
+    pub(crate) desktop: Desktop,
+    pub(crate) window_request: Option<crate::WindowRequest>,
+    dialog: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    last_motion: Instant,
+    last_save: Instant,
+    start_at: StartFrom,
+    failures: usize,
+}
+
+impl Player {
+    pub fn new(id: &'static str) -> Self {
+        let dir = directories::ProjectDirs::from("org", "gyl30", &format!("VideoPlayer-{id}"))
+            .expect("无法确定配置目录")
+            .config_dir()
+            .to_owned();
+        let paths = std::env::args_os()
+            .skip(1)
+            .filter_map(|p| library::argument(p.to_str()?))
+            .collect();
+        Self::create(id, dir, paths)
+    }
+    fn create(id: &str, dir: PathBuf, paths: Vec<PathBuf>) -> Self {
+        let desktop = Desktop::new(id, &dir, &paths);
+        let lib = Library::load(&dir);
+        let mut p = Self {
+            state: State {
+                controls: true,
+                ..State::default()
+            },
+            lib,
+            dir,
+            desktop,
+            window_request: None,
+            session: None,
+            opts: Options::default(),
+            panel: Panel::Closed,
+            rows_cache: None,
+            scroll: 0,
+            info: false,
+            fit: 0,
+            ab: Loop::Off,
+            hint: None,
+            dirty: true,
+            preview: Preview::default(),
+            size: (960, 540),
+            draft: String::new(),
+            marked: Default::default(),
+            dialog: None,
+            last_motion: Instant::now(),
+            last_save: Instant::now(),
+            start_at: StartFrom::Beginning,
+            failures: 0,
+        };
+        p.open_files(paths);
+        p.sync();
+        p
+    }
+    pub fn take_window_request(&mut self) -> Option<crate::WindowRequest> {
+        self.window_request.take()
+    }
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+    pub fn text_input(&self) -> bool {
+        matches!(self.panel, Panel::Name(_))
+    }
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if w < 2 || h < 2 {
+            return;
+        }
+        let scale = (3840. / w as f64).min(2160. / h as f64).min(1.);
+        let size = (
+            ((w as f64 * scale) as u32).max(1),
+            ((h as f64 * scale) as u32).max(1),
+        );
+        if size != self.size {
+            self.size = size;
+            self.dirty = true
+        }
+    }
+    pub fn frame(&mut self) -> Option<Frame> {
+        if !std::mem::take(&mut self.dirty) {
+            return None;
+        }
+        match view::draw(self) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("绘制失败 {e}");
+                None
+            }
+        }
+    }
+    fn sync(&mut self) {
+        let (pos, dur) = self.times();
+        let paused = self.session.as_ref().is_some_and(|s| s.paused);
+        let editing = self.text_input();
+        let state = &mut self.state;
+        state.playing = self.session.is_some();
+        state.paused = paused;
+        state.time = format!("{} / {}", clock(pos), clock(dur));
+        state.progress = if dur > 0. {
+            (pos / dur).clamp(0., 1.)
+        } else {
+            0.
+        };
+        state.volume = if self.opts.muted { 0 } else { self.lib.volume };
+        state.theme.clone_from(&self.lib.theme);
+        state.rate = format!("{}×", SPEEDS[self.lib.speed]);
+        state.controls = !state.fullscreen
+            || self.last_motion.elapsed() < Duration::from_secs(3)
+            || self.panel != Panel::Closed;
+        state.editing = editing;
+    }
+    pub(crate) fn has_video(&self) -> bool {
+        !self.opts.audio_only && self.session.as_ref().is_some_and(|s| s.picture.is_some())
+    }
+    pub(crate) fn times(&self) -> (f64, f64) {
+        self.session
+            .as_ref()
+            .map(|s| (s.position, s.duration))
+            .unwrap_or_default()
+    }
+    pub(crate) fn toast(&mut self, text: impl Into<String>) {
+        self.hint = Some((text.into(), Instant::now()));
+        self.dirty = true;
+    }
+    pub(crate) fn save(&mut self) {
+        if let Some(s) = &self.session
+            && s.ready
+            && s.position >= 10.
+        {
+            let pos = if s.duration > 1. && s.position >= s.duration - 30. {
+                0
+            } else {
+                s.position as u64
+            };
+            self.lib.list_mut().positions.insert(s.path.clone(), pos);
+        }
+        if let Err(e) = self.lib.save(&self.dir) {
+            eprintln!("保存失败 {e}")
+        }
+        self.last_save = Instant::now();
+    }
+    fn open_files(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() == 1 && library::SUBS.contains(&library::extension(&paths[0]).as_str()) {
+            if let Some(path) = paths[0].canonicalize().ok().filter(|p| p.is_file())
+                && self.session.is_some()
+            {
+                self.opts.hide_subs = false;
+                self.reload(Some(path));
+            } else {
+                self.toast("请先打开视频，再载入字幕")
+            }
+            return;
+        }
+        let files = library::collect(paths);
+        if files.is_empty() {
+            self.toast("未找到支持的媒体文件");
+            return;
+        }
+        self.lib.list_mut().add(files);
+        self.play(self.lib.list().selected, true);
+    }
+    pub(crate) fn stop(&mut self) {
+        self.rows_cache = None;
+        self.save();
+        self.session = None;
+        self.ab = Loop::Off;
+        self.preview.clear();
+        self.state.title.clear();
+        self.dirty = true;
+    }
+    pub(crate) fn play(&mut self, index: usize, resume: bool) {
+        let Some(path) = self.lib.list().files.get(index).cloned() else {
+            return;
+        };
+        self.stop();
+        self.lib.list_mut().selected = index;
+        self.opts.sub_delay = 0;
+        self.opts.audio_delay = 0;
+        self.start_at = if resume {
+            StartFrom::Resume
+        } else {
+            StartFrom::Beginning
+        };
+        let sub = library::subtitles(&path).into_iter().next();
+        self.start(path, sub, false);
+    }
+    pub(crate) fn reload(&mut self, sub: Option<PathBuf>) {
+        if let Some(s) = self.session.take() {
+            self.start_at = StartFrom::Restore(s.position);
+            let (path, paused) = (s.path.clone(), s.paused);
+            drop(s);
+            self.start(path, sub, paused);
+        }
+    }
+    fn start(&mut self, path: PathBuf, sub: Option<PathBuf>, paused: bool) {
+        self.dirty = true;
+        let sub = sub.and_then(|path| match crate::subtitle::ExternalSubtitle::open(path) {
+            Ok(track) => Some(track),
+            Err(e) => {
+                self.toast(format!("字幕载入失败  {e}"));
+                None
+            }
+        });
+        match Session::open(path.clone(), sub, &self.lib, &self.opts, paused, false) {
+            Ok(s) => {
+                self.state.title = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                self.session = Some(s);
+            }
+            Err(e) => {
+                self.state.title.clear();
+                self.toast(format!("打开失败  {e}"))
+            }
+        }
+    }
+    fn advance(&mut self, forward: bool, automatic: bool) {
+        let order = self.lib.order;
+        if let Some(i) = self.lib.list_mut().adjacent(order, forward, automatic) {
+            self.play(i, false)
+        } else if automatic {
+            self.stop()
+        }
+    }
+    fn event(&mut self, event: Event) {
+        self.rows_cache = None;
+        self.dirty = true;
+        let Some(s) = &mut self.session else { return };
+        match event {
+            Event::Ready => {
+                self.failures = 0;
+                self.lib.record(&s.path);
+                s.select_defaults(&self.lib);
+                let speed = SPEEDS[self.lib.speed];
+                let t = match std::mem::take(&mut self.start_at) {
+                    StartFrom::Beginning => 0.,
+                    StartFrom::Restore(position) => position,
+                    StartFrom::Resume => {
+                        let positions = &mut self.lib.list_mut().positions;
+                        let t = *positions.get(&s.path).unwrap_or(&0) as f64;
+                        if t < 10. || (s.duration > 1. && t >= s.duration - 30.) {
+                            positions.remove(&s.path);
+                            0.
+                        } else {
+                            t
+                        }
+                    }
+                };
+                if (t > 0. || speed != 1.)
+                    && let Err(e) = s.seek(t, speed)
+                {
+                    self.toast(e.to_string())
+                }
+                self.save();
+            }
+            Event::End => {
+                if let Loop::Range(a, _) = self.ab {
+                    self.seek(a);
+                    return;
+                }
+                self.lib.list_mut().positions.remove(&s.path);
+                self.session = None;
+                self.advance(true, true);
+            }
+            Event::Error(e) => {
+                if s.sub.is_some() && !s.ready {
+                    self.reload(None);
+                    self.toast(format!("字幕载入失败，已尝试仅打开媒体  {e}"));
+                    return;
+                }
+                self.failures += 1;
+                self.stop();
+                self.toast(format!("播放失败  {e}"));
+                if self.failures < self.lib.list().files.len().min(20)
+                    && self.lib.order != Order::One
+                {
+                    self.advance(true, true)
+                }
+            }
+        }
+    }
+    pub fn tick(&mut self) {
+        if let Some(rx) = &self.dialog {
+            match rx.try_recv() {
+                Ok(paths) => {
+                    self.dialog = None;
+                    self.open_files(paths)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.dialog = None,
+                _ => {}
+            }
+        }
+        for action in self.desktop.drain() {
+            self.window_request
+                .get_or_insert(crate::WindowRequest::Raise);
+            self.dispatch(action)
+        }
+        if let Some(e) = self.session.as_mut().and_then(Session::poll) {
+            self.event(e)
+        }
+        if let Some(s) = &mut self.session {
+            self.dirty |= s.update_picture() && !self.opts.audio_only;
+            let playing = !s.paused;
+            if let Loop::Range(a, b) = self.ab
+                && playing
+                && s.position >= b
+            {
+                self.seek(a)
+            }
+            if playing && self.last_save.elapsed().as_secs() >= 5 {
+                self.save()
+            }
+        }
+        if self
+            .hint
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3))
+        {
+            self.hint = None;
+            self.dirty = true;
+        }
+        self.dirty |= self.preview.poll();
+        #[cfg(target_os = "linux")]
+        self.media_keys();
+        self.sync();
+    }
+    pub(crate) fn seek(&mut self, t: f64) {
+        if let Some(s) = &mut self.session
+            && t.is_finite()
+        {
+            if let Err(e) = s.seek(t, SPEEDS[self.lib.speed]) {
+                self.toast(e.to_string())
+            } else {
+                #[cfg(target_os = "linux")]
+                if let Some(s) = &self.desktop.service {
+                    s.seeked(t)
+                }
+                self.dirty = true
+            }
+        }
+    }
+    pub(crate) fn choose(&mut self, folder: bool, sub: bool) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.dialog = Some(rx);
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new();
+            let files = if folder {
+                dialog.pick_folder().map(|p| vec![p])
+            } else if sub {
+                dialog
+                    .add_filter("字幕", library::SUBS)
+                    .pick_file()
+                    .map(|p| vec![p])
+            } else {
+                dialog
+                    .add_filter("媒体文件", library::MEDIA)
+                    .add_filter("所有文件", &["*"])
+                    .pick_files()
+            };
+            let _ = tx.send(files.unwrap_or_default());
+        });
+    }
+    pub(crate) fn mark(&mut self) {
+        if self.session.is_none() {
+            return;
+        }
+        let t = self.times().0;
+        self.ab = match self.ab {
+            Loop::Off => {
+                self.toast(format!("起点 A  {}", clock(t)));
+                Loop::Start(t)
+            }
+            Loop::Start(a) if t - a >= 0.5 => {
+                self.toast(format!("AB 循环  {} 至 {}", clock(a), clock(t)));
+                Loop::Range(a, t)
+            }
+            Loop::Start(a) => {
+                self.toast("终点需晚于起点至少 0.5 秒");
+                Loop::Start(a)
+            }
+            Loop::Range(..) => {
+                self.toast("已取消循环");
+                Loop::Off
+            }
+        };
+    }
+    pub(crate) fn change_rate(&mut self, index: usize) {
+        self.lib.speed = index.min(SPEEDS.len() - 1);
+        self.seek(self.times().0);
+        self.toast(format!("播放速度  {}×", SPEEDS[self.lib.speed]))
+    }
+    pub(crate) fn step(&mut self, forward: bool) {
+        if !self.has_video() {
+            return self.toast("当前没有可逐帧查看的视频画面");
+        }
+        if let Some(s) = &mut self.session
+            && let Err(e) = s.step(forward, SPEEDS[self.lib.speed])
+        {
+            self.toast(e.to_string())
+        }
+    }
+    pub(crate) fn chapter(&mut self, forward: bool) {
+        let Some(s) = &self.session else { return };
+        if s.chapters.is_empty() {
+            return self.toast("当前媒体没有章节");
+        }
+        let i = match s.chapter_at(s.position) {
+            None => 0,
+            Some(i) if forward => i + 1,
+            Some(i) if s.position - s.chapters[i].0 > 3. => i,
+            Some(i) => i.saturating_sub(1),
+        };
+        self.go_to_chapter(i)
+    }
+    pub(crate) fn go_to_chapter(&mut self, index: usize) {
+        if let Some((start, title)) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.chapters.get(index))
+            .cloned()
+        {
+            self.seek(start);
+            self.toast(title)
+        }
+    }
+    pub(crate) fn shift(&mut self, audio: bool, delta: i32) {
+        let (name, value, limit) = if audio {
+            ("音频", &mut self.opts.audio_delay, 2000)
+        } else {
+            ("字幕", &mut self.opts.sub_delay, 600000)
+        };
+        *value = if delta == 0 {
+            0
+        } else {
+            (*value + delta).clamp(-limit, limit)
+        };
+        let msg = format!("{name}延迟  {:+.1} 秒", *value as f64 / 1000.);
+        self.apply();
+        self.toast(msg)
+    }
+    pub(crate) fn apply(&self) {
+        if let Some(s) = &self.session {
+            s.apply(&self.lib, &self.opts)
+        }
+    }
+    pub fn dispatch(&mut self, a: Action) {
+        use Action::*;
+        let (t, d) = self.times();
+        self.last_motion = Instant::now();
+        if !matches!(a, Motion | Hover(_) | Leave | Scroll(_) | Pointer(..)) {
+            self.rows_cache = None
+        }
+        match a {
+            Motion => {
+                self.state.controls = true;
+                return;
+            }
+            Hover(frac) if frac.is_finite() && self.has_video() => {
+                if let Some(s) = &self.session
+                    && d > 0.
+                {
+                    self.preview.request(&s.path, frac.clamp(0., 1.) * d)
+                }
+            }
+            Leave => {
+                self.preview.clear();
+                self.dirty = true
+            }
+            Pointer(x, y) => self.click(x, y),
+            Scroll(n) if self.panel != Panel::Closed => {
+                self.scroll = self
+                    .scroll
+                    .saturating_add_signed(if n > 0. { -3 } else { 3 });
+                self.dirty = true
+            }
+            Scroll(n) => self.dispatch(Volume(self.lib.volume.saturating_add_signed(if n > 0. {
+                5
+            } else {
+                -5
+            }))),
+            Open => self.choose(false, false),
+            Folder => self.choose(true, false),
+            Files(p) => self.open_files(p),
+            Toggle => {
+                if let Some(s) = &mut self.session {
+                    if let Err(e) = s.pause(!s.paused) {
+                        self.toast(e.to_string())
+                    } else if s.paused {
+                        self.save()
+                    }
+                } else if self.lib.list().files.is_empty() {
+                    self.choose(false, false)
+                } else {
+                    self.play(self.lib.list().selected, true)
+                }
+            }
+            Previous => self.advance(false, false),
+            Next => self.advance(true, false),
+            Stop => self.stop(),
+            Forward => self.seek(t + 15.),
+            Back => self.seek(t - 15.),
+            Seek(f) if f.is_finite() => self.seek(f.clamp(0., 1.) * d),
+            Seek(_) | Hover(_) => {}
+            Volume(v) => {
+                self.lib.volume = v.min(150);
+                self.opts.muted = false;
+                self.apply()
+            }
+            Mute => {
+                self.opts.muted = !self.opts.muted;
+                self.apply()
+            }
+            Slower => self.change_rate(self.lib.speed.saturating_sub(1)),
+            Faster => self.change_rate(self.lib.speed + 1),
+            Speed => self.show(Panel::Speed),
+            Playlist => self.show(Panel::List),
+            Menu => self.show(Panel::Main),
+            Fullscreen => {
+                if self.state.fullscreen || self.has_video() {
+                    self.state.fullscreen = !self.state.fullscreen
+                }
+            }
+            Key(k) => self.key(&k),
+            Text(s) => {
+                if self.text_input() {
+                    self.draft.extend(
+                        s.chars()
+                            .filter(|c| !c.is_control())
+                            .take(64usize.saturating_sub(self.draft.chars().count())),
+                    );
+                    self.dirty = true
+                }
+            }
+        }
+        self.sync();
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.save()
+    }
+}
+
+#[cfg(test)]
+#[path = "playback_tests.rs"]
+mod tests;

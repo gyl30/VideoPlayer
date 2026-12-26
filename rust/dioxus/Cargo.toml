@@ -1,0 +1,11 @@
+[package]
+name = "player-dioxus"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+player-core = { path = "../core" }
+dioxus = { version = "0.7", default-features = false, features = ["desktop", "minimal", "document"] }
+tokio = { version = "1", features = ["time"] }
+serde = { version = "1", features = ["derive"] }

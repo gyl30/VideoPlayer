@@ -1,0 +1,517 @@
+mod timeline;
+use crate::{hdr::ToneMap, library::Library};
+use anyhow::{Context, Result, ensure};
+use gst::{ClockTime, MessageView, prelude::*};
+use gst_video::{VideoFormat, VideoOrientationMethod as Orientation, prelude::*};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub struct Picture {
+    pub width: i32,
+    pub height: i32,
+    pub bgra: Vec<u8>,
+}
+impl Picture {
+    fn from_sample(sample: &gst::Sample) -> Option<Self> {
+        let caps = sample.caps()?;
+        let info = gst_video::VideoInfo::from_caps(caps).ok()?;
+        let frame =
+            gst_video::VideoFrameRef::from_buffer_ref_readable(sample.buffer()?, &info).ok()?;
+        let width = info.width() as usize;
+        let height = info.height() as usize;
+        let stride = usize::try_from(frame.plane_stride()[0]).ok()?;
+        let pixel_size = match info.format() {
+            VideoFormat::Rgba64Le => 8,
+            VideoFormat::Bgra => 4,
+            _ => return None,
+        };
+        let row_size = width.checked_mul(pixel_size)?;
+        if stride < row_size
+            || width == 0
+            || height == 0
+            || width.checked_mul(height)? > 4096 * 4320
+        {
+            return None;
+        }
+        let data = frame.plane_data(0).ok()?;
+        let hdr = ToneMap::new(caps, info.colorimetry());
+        let mut bgra = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            let row = data.get(y.checked_mul(stride)?..)?.get(..row_size)?;
+            if pixel_size == 8 {
+                for &[r0, r1, g0, g1, b0, b1, _, _] in row.as_chunks::<8>().0 {
+                    let pixel = match &hdr {
+                        Some(map) => {
+                            map.bgra([[r0, r1], [g0, g1], [b0, b1]].map(u16::from_le_bytes))
+                        }
+                        None => [b1, g1, r1, 255],
+                    };
+                    bgra.extend_from_slice(&pixel);
+                }
+            } else if let Some(map) = &hdr {
+                for &[b, g, r, _] in row.as_chunks::<4>().0 {
+                    bgra.extend_from_slice(&map.bgra([r, g, b].map(|v| u16::from(v) * 257)));
+                }
+            } else {
+                bgra.extend_from_slice(row);
+            }
+        }
+        Some(Self {
+            width: width as i32,
+            height: height as i32,
+            bgra,
+        })
+    }
+    // GStreamer 1.20 的 videoflip 会把 10 位 YUV 降为 8 位。色调映射后再处理方向。
+    fn orient(&mut self, orientation: Orientation) {
+        use Orientation::*;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let transpose = matches!(orientation, _90r | _90l | UlLr | UrLl);
+        if !transpose && !matches!(orientation, Horiz | Vert | _180) {
+            return;
+        }
+        let src = self.bgra.as_chunks::<4>().0;
+        let mut out = vec![0; self.bgra.len()];
+        let dst = out.as_chunks_mut::<4>().0;
+        for (i, pixel) in src.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let x = if matches!(orientation, Horiz | _180 | _90l | UrLl) {
+                w - 1 - x
+            } else {
+                x
+            };
+            let y = if matches!(orientation, Vert | _180 | _90r | UrLl) {
+                h - 1 - y
+            } else {
+                y
+            };
+            dst[if transpose { x * h + y } else { y * w + x }] = *pixel;
+        }
+        if transpose {
+            std::mem::swap(&mut self.width, &mut self.height);
+        }
+        self.bgra = out;
+    }
+}
+
+#[derive(Default)]
+pub struct Options {
+    pub audio_only: bool,
+    pub hide_subs: bool,
+    pub muted: bool,
+    pub sub_delay: i32,
+    pub audio_delay: i32,
+}
+
+pub enum Event {
+    Ready,
+    End,
+    Error(String),
+}
+pub struct Session {
+    pipeline: gst::Element,
+    bus: gst::Bus,
+    sink: gst_app::AppSink,
+    pub path: PathBuf,
+    pub sub: Option<crate::subtitle::ExternalSubtitle>,
+    pub paused: bool,
+    pub ready: bool,
+    pub duration: f64,
+    pub position: f64,
+    pub picture: Option<Picture>,
+    pub chapters: Vec<(f64, String)>,
+    pub details: Vec<String>,
+    fps: f64,
+    timeline: timeline::Timeline,
+    step_speed: f64,
+    preview: bool,
+}
+
+fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
+    for e in entries {
+        if e.entry_type() == gst::TocEntryType::Chapter
+            && let Some((start, _)) = e.start_stop_times()
+        {
+            let title = e
+                .tags()
+                .and_then(|t| t.get::<gst::tags::Title>().map(|v| v.get().to_owned()))
+                .unwrap_or_else(|| format!("章节 {}", out.len() + 1));
+            out.push((start as f64 / 1e9, title));
+        }
+        append_chapters(e.sub_entries(), out);
+    }
+}
+
+fn uri(path: &Path) -> Result<String> {
+    ensure!(path.is_file(), "文件不存在或无法访问");
+    Ok(url::Url::from_file_path(path)
+        .map_err(|_| anyhow::anyhow!("路径无效"))?
+        .into())
+}
+
+fn set_flag(pipeline: &gst::Element, name: &str, on: bool) {
+    let value = pipeline.property_value("flags");
+    let Some(class) = gst::glib::FlagsClass::with_type(value.type_()) else {
+        return;
+    };
+    let updated = if on {
+        class.set_by_nick(value, name)
+    } else {
+        class.unset_by_nick(value, name)
+    };
+    if let Ok(v) = updated {
+        pipeline.set_property_from_value("flags", &v)
+    }
+}
+impl Session {
+    pub fn open(
+        path: PathBuf,
+        sub: Option<crate::subtitle::ExternalSubtitle>,
+        lib: &Library,
+        opts: &Options,
+        paused: bool,
+        preview: bool,
+    ) -> Result<Self> {
+        gst::init()?;
+        let pipeline = gst::ElementFactory::make("playbin")
+            .property("uri", uri(&path)?)
+            .build()
+            .context("缺少 GStreamer playback 插件")?;
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", gst::List::new(["BGRA", "RGBA64_LE"]))
+            .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+            .build();
+        let sink = gst_app::AppSink::builder()
+            .caps(&caps)
+            .max_buffers(1)
+            .drop(true)
+            .wait_on_eos(false)
+            .sync(true)
+            .build();
+        pipeline.set_property("video-sink", &sink);
+        set_flag(&pipeline, "video", true);
+        set_flag(&pipeline, "audio", !preview);
+        set_flag(&pipeline, "deinterlace", lib.deinterlace);
+        set_flag(&pipeline, "force-sw-decoders", !lib.hardware || preview);
+        if let Some(s) = &sub {
+            pipeline.set_property("suburi", uri(s.path())?)
+        }
+        if !preview && let Ok(filter) = gst::ElementFactory::make("scaletempo").build() {
+            pipeline.set_property("audio-filter", filter);
+        }
+        #[cfg(test)]
+        pipeline.set_property(
+            "audio-sink",
+            gst::ElementFactory::make("fakesink")
+                .property("sync", true)
+                .build()?,
+        );
+        let bus = pipeline.bus().context("缺少消息总线")?;
+        let mut s = Self {
+            pipeline,
+            bus,
+            sink,
+            path,
+            sub,
+            paused,
+            ready: false,
+            duration: 0.,
+            position: 0.,
+            picture: None,
+            chapters: vec![],
+            details: vec![],
+            fps: 25.,
+            timeline: timeline::Timeline::default(),
+            step_speed: 1.,
+            preview,
+        };
+        s.apply(lib, opts);
+        s.pause(paused)?;
+        Ok(s)
+    }
+
+    pub fn apply(&self, lib: &Library, opts: &Options) {
+        self.pipeline
+            .set_property("volume", (lib.volume as f64 / 100.).powi(3));
+        self.pipeline.set_property("mute", opts.muted);
+        self.pipeline
+            .set_property("av-offset", i64::from(opts.audio_delay) * 1_000_000);
+        self.pipeline
+            .set_property("text-offset", i64::from(opts.sub_delay) * 1_000_000);
+        set_flag(&self.pipeline, "text", !self.preview && !opts.hide_subs);
+        set_flag(&self.pipeline, "deinterlace", lib.deinterlace);
+    }
+    pub fn pause(&mut self, paused: bool) -> Result<()> {
+        if !paused {
+            self.timeline.cancel();
+        }
+        self.pipeline.set_state(if paused {
+            gst::State::Paused
+        } else {
+            gst::State::Playing
+        })?;
+        self.paused = paused;
+        Ok(())
+    }
+    pub fn seek(&mut self, target: f64, speed: f64) -> Result<()> {
+        self.timeline.cancel();
+        let t = if self.duration > 0. {
+            target.clamp(0., self.duration)
+        } else {
+            target.max(0.)
+        };
+        let ns = ClockTime::from_nseconds((t * 1e9) as u64);
+        self.pipeline.seek(
+            speed,
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            ns,
+            gst::SeekType::None,
+            ClockTime::NONE,
+        )?;
+        self.position = t;
+        Ok(())
+    }
+    pub fn step(&mut self, forward: bool, speed: f64) -> Result<()> {
+        self.pause(true)?;
+        if !forward {
+            if self.position <= 0. {
+                return Ok(());
+            }
+            if let Some(t) = self.timeline.previous(self.position) {
+                return self.seek(t, speed);
+            }
+            self.step_speed = speed;
+            self.timeline.request(&self.path, self.position);
+            return Ok(());
+        }
+        self.timeline.cancel();
+        if !self.pipeline.send_event(gst::event::Step::new(
+            gst::format::Buffers::from_u64(1),
+            1.,
+            true,
+            false,
+        )) {
+            self.seek(self.position + 1. / self.fps, speed)?;
+        }
+        Ok(())
+    }
+    pub fn tracks(&self, kind: &str) -> Vec<(i32, String, String)> {
+        (0..self.pipeline.property::<i32>(&format!("n-{kind}")))
+            .map(|i| {
+                let tags = self
+                    .pipeline
+                    .emit_by_name::<Option<gst::TagList>>(&format!("get-{kind}-tags"), &[&i]);
+                let lang = tags
+                    .as_ref()
+                    .and_then(|t| t.get::<gst::tags::LanguageCode>())
+                    .map(|v| v.get().to_owned())
+                    .unwrap_or_default();
+                let title = tags
+                    .as_ref()
+                    .and_then(|t| t.get::<gst::tags::Title>())
+                    .map(|v| v.get().to_owned())
+                    .unwrap_or_default();
+                (i, format!("{}  {} {}", i + 1, lang, title), lang)
+            })
+            .collect()
+    }
+    pub fn chapter_at(&self, position: f64) -> Option<usize> {
+        self.chapters
+            .partition_point(|(t, _)| *t <= position + 0.05)
+            .checked_sub(1)
+    }
+    pub fn selected(&self, kind: &str) -> i32 {
+        self.pipeline.property::<i32>(&format!("current-{kind}"))
+    }
+    pub fn select(&self, kind: &str, index: i32) {
+        self.pipeline
+            .set_property(&format!("current-{kind}"), index)
+    }
+    pub fn select_defaults(&self, lib: &Library) {
+        for (kind, lang) in [("audio", &lib.audio_language), ("text", &lib.sub_language)] {
+            if !lang.is_empty()
+                && let Some((i, _, _)) = self.tracks(kind).iter().find(|(_, _, l)| l == lang)
+            {
+                self.select(kind, *i)
+            }
+        }
+    }
+    pub fn poll(&mut self) -> Option<Event> {
+        if self.timeline.poll() {
+            // 缺少可用时间戳的解码器退回标称帧间隔。
+            let t = self
+                .timeline
+                .previous(self.position)
+                .unwrap_or(self.position - 1. / self.fps);
+            if let Err(e) = self.seek(t, self.step_speed) {
+                return Some(Event::Error(e.to_string()));
+            }
+        }
+        while let Some(m) = self.bus.pop() {
+            match m.view() {
+                MessageView::Error(e) => return Some(Event::Error(format!("{}", e.error()))),
+                MessageView::Eos(..) if !self.paused => return Some(Event::End),
+                MessageView::Toc(t) => {
+                    self.chapters.clear();
+                    append_chapters(t.toc().0.entries(), &mut self.chapters);
+                    self.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+                }
+                MessageView::Tag(t) => {
+                    let tags = t.tags();
+                    for entry in [
+                        tags.get::<gst::tags::VideoCodec>()
+                            .map(|v| v.get().to_owned()),
+                        tags.get::<gst::tags::AudioCodec>()
+                            .map(|v| v.get().to_owned()),
+                        tags.get::<gst::tags::ContainerFormat>()
+                            .map(|v| v.get().to_owned()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if self.details.len() < 10 && !self.details.contains(&entry) {
+                            self.details.push(entry)
+                        }
+                    }
+                }
+                MessageView::AsyncDone(..) if !self.ready => {
+                    self.ready = true;
+                    self.update_position();
+                    return Some(Event::Ready);
+                }
+                _ => {}
+            }
+        }
+        if self.ready {
+            self.update_position()
+        }
+        None
+    }
+    fn update_position(&mut self) {
+        if let Some(p) = self.pipeline.query_position::<ClockTime>() {
+            self.position = p.nseconds() as f64 / 1e9
+        }
+        if self.duration == 0.
+            && let Some(d) = self.pipeline.query_duration::<ClockTime>()
+        {
+            self.duration = d.nseconds() as f64 / 1e9
+        }
+    }
+    fn picture_from(&self, sample: &gst::Sample) -> Option<Picture> {
+        let mut picture = Picture::from_sample(sample)?;
+        if let Some(pad) = self.sink.static_pad("sink") {
+            let mut index = 0;
+            while let Some(tags) = pad.sticky_event::<gst::event::Tag>(index) {
+                if let Some(method) = Orientation::from_tag(tags.tag()) {
+                    picture.orient(method);
+                    break;
+                }
+                index += 1;
+            }
+        }
+        Some(picture)
+    }
+
+    pub fn update_picture(&mut self) -> bool {
+        let sample = if self.paused {
+            self.sink.try_pull_preroll(ClockTime::ZERO)
+        } else {
+            self.sink.try_pull_sample(ClockTime::ZERO)
+        };
+        if let Some(sample) = sample
+            && let Some(pic) = self.picture_from(&sample)
+        {
+            if let Some(info) = sample
+                .caps()
+                .and_then(|c| gst_video::VideoInfo::from_caps(c).ok())
+            {
+                let f = info.fps();
+                if f.numer() > 0 {
+                    self.fps = f.numer() as f64 / f.denom() as f64
+                }
+            }
+            self.picture = Some(pic);
+            return true;
+        }
+        false
+    }
+    pub fn thumbnail(&mut self, target: f64) -> Option<Picture> {
+        let timeout = ClockTime::from_mseconds(Duration::from_secs(2).as_millis() as u64);
+        self.pipeline.state(timeout).0.ok()?;
+        self.pipeline
+            .seek_simple(
+                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                ClockTime::from_nseconds((target * 1e9) as u64),
+            )
+            .ok()?;
+        let sample = self.sink.try_pull_preroll(timeout)?;
+        self.picture_from(&sample)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hdr_to_sdr_matches_reference_levels() {
+        gst::init().unwrap();
+        // 与 tests/render_tests.cpp 的 10 位有限范围灰阶相同。先把 YUV 转为全范围 RGB。
+        for (color, y, expected) in [
+            ("1:1:14:7", 64_u32, 0_u8),
+            ("1:1:14:7", 377, 89),
+            ("1:1:14:7", 466, 148),
+            ("1:1:14:7", 723, 255),
+            ("1:1:15:7", 721, 214),
+            ("1:1:15:7", 940, 255),
+        ] {
+            let caps = gst::Caps::builder("video/x-raw")
+                .field("format", "RGBA64_LE")
+                .field("width", 1_i32)
+                .field("height", 1_i32)
+                .field("colorimetry", color)
+                .build();
+            let v = ((y - 64) * 65535 / 876) as u16;
+            let buffer = gst::Buffer::from_mut_slice(
+                [v, v, v, u16::MAX]
+                    .map(u16::to_le_bytes)
+                    .as_flattened()
+                    .to_vec(),
+            );
+            let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+            let pic = Picture::from_sample(&sample).unwrap();
+            assert!(
+                pic.bgra[..3].iter().all(|&v| v.abs_diff(expected) <= 1),
+                "{color} Y={y} {:?}",
+                pic.bgra
+            );
+            assert_eq!(pic.bgra[3], 255);
+        }
+    }
+
+    #[test]
+    fn display_orientation_preserves_pixels() {
+        let mut picture = Picture {
+            width: 3,
+            height: 2,
+            bgra: (0..6).flat_map(|x| [x, 0, 0, 255]).collect(),
+        };
+        let original = picture.bgra.clone();
+        picture.orient(Orientation::_90r);
+        assert_eq!((picture.width, picture.height), (2, 3));
+        assert_eq!(
+            picture.bgra.iter().step_by(4).copied().collect::<Vec<_>>(),
+            [3, 0, 4, 1, 5, 2]
+        );
+        picture.orient(Orientation::_90l);
+        assert_eq!(picture.bgra, original);
+    }
+}

@@ -1,0 +1,7 @@
+window { background: black; }
+.controls { padding: 2px 12px 10px; background: @base; color: @fg; }
+button { color: inherit; background: transparent; box-shadow: none; text-shadow: none; border: none; border-radius: 5px; min-height: 32px; padding: 2px 9px; }
+button:hover { background: @hover; }
+button.primary, scale highlight { background: @accent; color: @button_text; }
+button.primary:hover { background: shade(@accent, 1.12); }
+scale trough { min-height: 4px; background: alpha(currentColor, 0.25); }

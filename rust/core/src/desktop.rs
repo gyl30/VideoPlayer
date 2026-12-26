@@ -1,0 +1,105 @@
+use crate::Action;
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+struct Instance {
+    _lock: std::fs::File,
+    socket: std::os::unix::net::UnixDatagram,
+    endpoint: PathBuf,
+}
+#[cfg(unix)]
+impl Instance {
+    fn acquire(dir: &Path, paths: &[PathBuf]) -> anyhow::Result<Self> {
+        use std::{
+            fs::{self, OpenOptions},
+            os::unix::{fs::DirBuilderExt, net::UnixDatagram},
+        };
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("lock"))?;
+        let endpoint = dir.join("open.sock");
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let peer = UnixDatagram::unbound()?;
+                peer.set_nonblocking(true)?;
+                let bytes = serde_json::to_vec(paths)?;
+                anyhow::ensure!(bytes.len() <= 65535, "启动参数过长");
+                for _ in 0..20 {
+                    if peer.send_to(&bytes, &endpoint).is_ok() {
+                        std::process::exit(0)
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                anyhow::bail!("实例未响应")
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if endpoint.exists() {
+            fs::remove_file(&endpoint)?
+        }
+        let socket = UnixDatagram::bind(&endpoint)?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            _lock: lock,
+            socket,
+            endpoint,
+        })
+    }
+}
+#[cfg(unix)]
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.endpoint);
+    }
+}
+
+pub struct Desktop {
+    #[cfg(target_os = "linux")]
+    pub service: Option<crate::mpris::Service>,
+    #[cfg(unix)]
+    instance: Instance,
+}
+impl Desktop {
+    pub fn new(_id: &str, dir: &Path, paths: &[PathBuf]) -> Self {
+        // 转发进程必须先退出，不能接管已运行窗口的总线名。
+        #[cfg(unix)]
+        let instance = Instance::acquire(dir, paths).unwrap_or_else(|e| {
+            eprintln!("无法建立单实例连接 {e}");
+            std::process::exit(1)
+        });
+        Self {
+            #[cfg(unix)]
+            instance,
+            #[cfg(target_os = "linux")]
+            service: crate::mpris::Service::new(_id).ok(),
+        }
+    }
+    pub fn drain(&self) -> Vec<Action> {
+        let mut out = vec![];
+        #[cfg(unix)]
+        {
+            let i = &self.instance;
+            let mut buf = [0; 65536];
+            for _ in 0..8 {
+                let Ok(n) = i.socket.recv(&mut buf) else {
+                    break;
+                };
+                if n < buf.len()
+                    && let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(&buf[..n])
+                    && paths.iter().all(|p| p.is_absolute())
+                {
+                    out.push(Action::Files(paths))
+                }
+            }
+        }
+        out
+    }
+}

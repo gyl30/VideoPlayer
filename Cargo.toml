@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = [
+    "rust/core",
+    "rust/cxx-qt",
+    "rust/dioxus",
+    "rust/egui",
+    "rust/floem",
+    "rust/gpui",
+    "rust/gtk4",
+    "rust/iced",
+    "rust/makepad",
+    "rust/slint",
+    "rust/tauri",
+    "rust/xilem",
+    "rust/x11",
+]
+
+[profile.dev.package.player-core]
+opt-level = 2
+
+[profile.dev]
+debug = 0
