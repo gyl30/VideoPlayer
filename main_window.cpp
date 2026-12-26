@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include "app_settings.h"
 #include "audio_placeholder.h"
 #include "empty_state.h"
@@ -2767,7 +2768,8 @@ double main_window::bounded_seek_target(double target) const
     {
         return std::max(0.0, duration_ - 1.0);
     }
-    return target;
+    // 时长未知时没有终点可参照，只保证换算成整数时不溢出。
+    return std::min(target, static_cast<double>(std::numeric_limits<int>::max()));
 }
 
 void main_window::on_slider_pressed()

@@ -10,8 +10,28 @@ namespace
 {
 // 更大的画面按此尺寸绘制后放大，避免复杂特效拖慢界面。
 constexpr double k_max_render_pixels = 2560.0 * 1440.0;
+// 更小的脚本画布只会来自损坏的文件，会把文字放大到画面容不下。
+constexpr int k_min_script_side = 100;
+// 脚本没有写明高度时 libass 采用的值。
+constexpr int k_default_script_height = 288;
 
 void ignore_message(int, const char *, va_list, void *) {}
+
+// 字号为负时 libass 会断言失败，终止整个程序；字号或描边过大时会耗尽内存。
+void repair_styles(ASS_Track &track)
+{
+    for (int *side : {&track.PlayResX, &track.PlayResY})
+    {
+        *side = *side < k_min_script_side ? 0 : *side;
+    }
+    const double height = track.PlayResY > 0 ? track.PlayResY : k_default_script_height;
+    for (int index = 0; index < track.n_styles; ++index)
+    {
+        ASS_Style &style = track.styles[index];
+        style.FontSize = std::clamp(std::abs(style.FontSize), 1.0, height * 2.0);
+        style.Outline = std::clamp(style.Outline, 0.0, height * 0.1);
+    }
+}
 
 // 按遮罩把纯色叠到预乘格式的图像上。
 void blend(QImage &target, const ASS_Image &source, const QPoint &origin)
@@ -93,6 +113,7 @@ ass_script::ass_script(std::shared_ptr<ass_engine> engine, const QByteArray &hea
     {
         QByteArray copy = header;
         ass_process_codec_private(track_, copy.data(), static_cast<int>(copy.size()));
+        repair_styles(*track_);
     }
 }
 
@@ -159,6 +180,11 @@ const subtitle_image &ass_script::render(double position, const subtitle_layout 
         return image_;
     }
     QImage image(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull())
+    {
+        image_ = {};
+        return image_;
+    }
     image.fill(Qt::transparent);
     for (const ASS_Image *item = first; item != nullptr; item = item->next)
     {

@@ -101,10 +101,13 @@ class subtitle_tests : public QObject
     void fullscreen_controls_do_not_cover_subtitle();
     void ass_dialogue_avoids_controls();
     void ass_keeps_style();
+    void ass_survives_broken_style_data();
+    void ass_survives_broken_style();
     void ass_ignores_repeated_events();
     void ass_switches_between_tracks();
     void picture_position_data();
     void picture_position();
+    void oversized_picture_is_ignored();
     void picture_lasts_until_cleared();
     void picture_formats_data();
     void picture_formats();
@@ -597,6 +600,32 @@ void subtitle_tests::ass_keeps_style()
     QVERIFY(track->image_at(3.5, layout).image.width() >= 100);
 }
 
+void subtitle_tests::ass_survives_broken_style_data()
+{
+    QTest::addColumn<QByteArray>("header");
+    const QByteArray style = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Outline\nStyle: Default,Arial,";
+    QTest::newRow("negative size") << "[Script Info]\nPlayResX: 960\nPlayResY: 540\n" + style + "-40,2\n";
+    QTest::newRow("negative size without canvas") << style + "-1,2\n";
+    QTest::newRow("huge size") << "[Script Info]\nPlayResX: 960\nPlayResY: 540\n" + style + "99999,2\n";
+    QTest::newRow("huge outline") << "[Script Info]\nPlayResX: 960\nPlayResY: 540\n" + style + "40,99999\n";
+    QTest::newRow("tiny canvas") << "[Script Info]\nPlayResY: 1\n" + style + "20,2\n";
+}
+
+void subtitle_tests::ass_survives_broken_style()
+{
+    QFETCH(QByteArray, header);
+    const auto engine = ass_engine::create();
+    if (engine == nullptr)
+    {
+        QSKIP("编译时没有 libass");
+    }
+    ass_script script(engine, header);
+    script.add_event("0,0,Default,,0,0,0,,HHHH", 0.0, 5.0);
+    const subtitle_image shown = script.render(1.0, k_plain_layout);
+    QVERIFY(!shown.image.isNull());
+    QVERIFY(shown.geometry.intersects(k_plain_layout.visible));
+}
+
 void subtitle_tests::ass_ignores_repeated_events()
 {
     const auto engine = ass_engine::create();
@@ -686,6 +715,30 @@ void subtitle_tests::picture_position()
     QCOMPARE(shown.image.size(), area.size());
     QCOMPARE(shown.image.pixelColor(3, 3), QColor(255, 0, 0, 128));
     QCOMPARE(shown.geometry, expected);
+}
+
+void subtitle_tests::oversized_picture_is_ignored()
+{
+    // 两张小图相距很远，合起来的范围才过大。
+    uint8_t pixel = 1;
+    uint32_t palette[256] = {0, 0xFFFFFFFF};
+    AVSubtitleRect visible{};
+    visible.type = SUBTITLE_BITMAP;
+    visible.w = visible.h = 1;
+    visible.nb_colors = 2;
+    visible.data[0] = &pixel;
+    visible.data[1] = reinterpret_cast<uint8_t *>(palette);
+    visible.linesize[0] = 1;
+    AVSubtitleRect distant = visible;
+    distant.x = distant.y = 8000;
+    AVSubtitleRect *rects[] = {&visible, &distant};
+    AVSubtitle subtitle{};
+    subtitle.num_rects = 2;
+    subtitle.rects = rects;
+
+    picture_subtitle pictures;
+    pictures.add(subtitle, 1.0, 2.0, {1920, 1080});
+    QCOMPARE(pictures.render(1.5, k_plain_layout).image.size(), QSize(1, 1));
 }
 
 void subtitle_tests::picture_lasts_until_cleared()

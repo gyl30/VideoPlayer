@@ -6,7 +6,8 @@
 namespace
 {
 constexpr qsizetype k_max_stored_bytes = 128LL * 1024 * 1024;
-constexpr int k_max_side = 8192;
+// 画布的最大边长，超出的图片只会来自损坏的文件。
+constexpr int k_max_side = 4096;
 // 标清字幕的像素不是方的，与影片画面一同拉伸。
 constexpr int k_max_sd_height = 576;
 
@@ -64,7 +65,7 @@ void picture_subtitle::add(const AVSubtitle &subtitle, double start, double end,
     const auto is_drawable = [](const AVSubtitleRect &rect)
     {
         return rect.type == SUBTITLE_BITMAP && rect.data[0] != nullptr && rect.data[1] != nullptr && rect.w > 0 && rect.h > 0 && rect.x >= 0 &&
-               rect.y >= 0 && rect.w <= k_max_side && rect.h <= k_max_side && rect.x <= k_max_side && rect.y <= k_max_side;
+               rect.y >= 0 && rect.w <= k_max_side && rect.h <= k_max_side && rect.x <= k_max_side - rect.w && rect.y <= k_max_side - rect.h;
     };
     for (unsigned index = 0; index < subtitle.num_rects; ++index)
     {
