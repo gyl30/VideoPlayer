@@ -86,6 +86,13 @@ impl Session {
                 self.player.resize(size.width as u32, size.height as u32);
             }
             self.player.tick();
+            // Floem 0.2 不暴露窗口句柄，按它使用的 floem-winit 0.29 的后端选择规则判断。
+            #[cfg(target_os = "linux")]
+            if self.player.state().on_top
+                && std::env::var("WAYLAND_DISPLAY").is_ok_and(|name| !name.is_empty())
+            {
+                self.player.on_top_failed();
+            }
             match self.player.take_window_request() {
                 Some(player_core::WindowRequest::Raise) => {
                     floem::action::focus_window();

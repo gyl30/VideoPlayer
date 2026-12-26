@@ -41,6 +41,9 @@ fn state(session: Session<'_>, window: tauri::Window) -> State {
     let (state, request) = {
         let mut player = session.lock().unwrap();
         player.tick();
+        if player.state().on_top && player_core::is_wayland(&window) {
+            player.on_top_failed();
+        }
         (player.state().clone(), player.take_window_request())
     };
     match request {

@@ -250,7 +250,7 @@ fn main() -> Result<(), slint::PlatformError> {
         player.tick();
         ui.window().with_winit_window(|w| {
             keyboard.borrow_mut().sync(w, player.text_input());
-            if player.state().on_top && winit_input::wayland(w) {
+            if player.state().on_top && player_core::is_wayland(w) {
                 player.on_top_failed();
             }
         });

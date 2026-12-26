@@ -1,5 +1,12 @@
 use crate::Action;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::{Path, PathBuf};
+
+pub fn is_wayland(window: &(impl HasWindowHandle + ?Sized)) -> bool {
+    window
+        .window_handle()
+        .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
+}
 
 #[cfg(unix)]
 struct Instance {

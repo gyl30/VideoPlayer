@@ -3,16 +3,9 @@ use super::winit::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Ime, WindowEvent},
     keyboard::{Key, ModifiersState},
-    raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::Window,
 };
 use player_core::Action;
-
-pub fn wayland(window: &Window) -> bool {
-    window
-        .window_handle()
-        .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
-}
 
 #[derive(Default)]
 pub struct Keyboard {

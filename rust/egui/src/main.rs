@@ -137,7 +137,10 @@ impl Viewer {
         }
     }
 
-    fn window(&mut self, ctx: &egui::Context) {
+    fn window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.player.state().on_top && !self.on_top && player_core::is_wayland(frame) {
+            self.player.on_top_failed();
+        }
         let state = self.player.state();
         if self.fullscreen != state.fullscreen {
             self.fullscreen = state.fullscreen;
@@ -271,7 +274,7 @@ impl Viewer {
 }
 
 impl eframe::App for Viewer {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.input(ctx);
         self.player.tick();
         match self.player.take_window_request() {
@@ -284,7 +287,7 @@ impl eframe::App for Viewer {
             }
             None => {}
         }
-        self.window(ctx);
+        self.window(ctx, frame);
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 
@@ -300,6 +303,17 @@ impl eframe::App for Viewer {
                 let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
                 self.player
                     .resize(rect.width() as u32, rect.height() as u32);
+                if self.player.text_input() {
+                    let (x, y) = ui::layout::name_input_origin(rect.width().into());
+                    let origin = rect.min + egui::vec2(x as f32, y as f32);
+                    ui.ctx().output_mut(|out| {
+                        out.ime = Some(egui::output::IMEOutput {
+                            rect: egui::Rect::from_min_size(origin, egui::vec2(300., 28.)),
+                            cursor_rect: egui::Rect::from_min_size(origin, egui::vec2(1., 24.)),
+                            should_interrupt_composition: false,
+                        });
+                    });
+                }
                 if let Some(frame) = self.player.presentation() {
                     let (image, background) = match frame {
                         Presentation::Video {

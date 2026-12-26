@@ -40,6 +40,9 @@ fn app() -> Element {
                 let snapshot = {
                     let mut session = player.write();
                     session.tick();
+                    if session.state().on_top && player_core::is_wayland(window.window.as_ref()) {
+                        session.on_top_failed();
+                    }
                     match session.take_window_request() {
                         Some(player_core::WindowRequest::Raise) => {
                             window.set_minimized(false);

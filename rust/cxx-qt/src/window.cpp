@@ -70,7 +70,8 @@ class Window final : public QWidget
 
     void refresh()
     {
-        const auto state = controller.update_ui(video->width(), video->height());
+        static const bool wayland = QApplication::platformName().startsWith("wayland");
+        const auto state = controller.update_ui(video->width(), video->height(), wayland);
         if (state.quit)
         {
             close();

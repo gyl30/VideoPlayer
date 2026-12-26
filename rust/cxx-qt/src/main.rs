@@ -53,7 +53,12 @@ mod ffi {
     extern "RustQt" {
         #[qobject]
         type Controller = super::Session;
-        fn update_ui(self: Pin<&mut Controller>, width: u32, height: u32) -> Snapshot;
+        fn update_ui(
+            self: Pin<&mut Controller>,
+            width: u32,
+            height: u32,
+            wayland: bool,
+        ) -> Snapshot;
         fn activate(self: Pin<&mut Controller>, index: usize);
         fn dispatch(self: Pin<&mut Controller>, command: Command, x: f64, y: f64);
         fn files(self: Pin<&mut Controller>, paths: Vec<String>);
@@ -75,10 +80,13 @@ impl Default for Session {
 }
 
 impl ffi::Controller {
-    fn update_ui(self: Pin<&mut Self>, width: u32, height: u32) -> ffi::Snapshot {
+    fn update_ui(self: Pin<&mut Self>, width: u32, height: u32, wayland: bool) -> ffi::Snapshot {
         let Session(player, last) = self.rust_mut().get_mut();
         player.resize(width, height);
         player.tick();
+        if wayland && player.state().on_top {
+            player.on_top_failed();
+        }
         let request = player.take_window_request();
         let (width, height, pixels) = player
             .frame()

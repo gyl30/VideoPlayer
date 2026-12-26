@@ -9888,6 +9888,7 @@ dependencies = [
  "pangocairo",
  "player-ui",
  "rand 0.9.5",
+ "raw-window-handle 0.6.2",
  "rfd",
  "serde",
  "serde_json",

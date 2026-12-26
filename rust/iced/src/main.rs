@@ -15,11 +15,14 @@ struct Viewer {
     frame: Option<image::Handle>,
     size: Size,
     cursor: Point,
+    wayland: bool,
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    Opened(window::Id, Size),
+    Wayland(bool),
     Resize(Size),
     Cursor(Point),
     Click,
@@ -27,11 +30,10 @@ enum Message {
     Send(Action),
 }
 
-fn events(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+fn events(event: Event, _: event::Status, id: window::Id) -> Option<Message> {
     match event {
-        Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
-            Some(Message::Resize(size))
-        }
+        Event::Window(window::Event::Opened { size, .. }) => Some(Message::Opened(id, size)),
+        Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
         Event::Window(window::Event::FileDropped(path)) => {
             Some(Message::Send(Action::Files(vec![path])))
         }
@@ -78,6 +80,7 @@ impl Viewer {
             icons: Default::default(),
             size: Size::new(1000., 650.),
             cursor: Point::ORIGIN,
+            wayland: false,
         }
     }
 
@@ -118,6 +121,11 @@ impl Viewer {
                     ));
                 }
             }
+            Message::Opened(id, size) => {
+                self.size = size;
+                return window::run(id, |w| Message::Wayland(player_core::is_wayland(w)));
+            }
+            Message::Wayland(wayland) => self.wayland = wayland,
             Message::Resize(size) => self.size = size,
             Message::Cursor(pos) => {
                 self.cursor = pos;
@@ -134,6 +142,9 @@ impl Viewer {
             }
             Message::Key(key, _) => self.player.dispatch(Action::Key(key)),
             Message::Send(action) => self.player.dispatch(action),
+        }
+        if self.wayland && self.player.state().on_top {
+            self.player.on_top_failed();
         }
         let state = self.player.state();
         if was_full != state.fullscreen || was_top != state.on_top {

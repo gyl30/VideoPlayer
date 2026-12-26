@@ -171,7 +171,7 @@ impl AppDriver for Driver {
         let window = ctx.window(id).handle();
         let editing = input.editing;
         input.keyboard.sync(window, editing);
-        input.wayland = winit_input::wayland(window);
+        input.wayland = player_core::is_wayland(window);
         let size = window.inner_size();
         input.width = size.width as f64;
         input.height = size.height as f64;
