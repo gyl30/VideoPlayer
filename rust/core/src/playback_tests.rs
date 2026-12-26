@@ -263,7 +263,14 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
     p.dispatch(row(1));
     p.dispatch(row(1));
     p.dispatch(row(0));
-    assert!(p.session.is_none() && p.lib.list().files.is_empty());
+    assert!(p.lib.list().files.is_empty());
+    assert!(p.has_video() && p.state.paused);
+    assert!(!p.state.can_previous && !p.state.can_next);
+    p.dispatch(Action::Next);
+    assert_eq!(p.state.title, "b.webm");
+    p.dispatch(Action::Seek(0.98));
+    p.dispatch(Action::Toggle);
+    wait_for(&mut p, |p| !p.state.playing);
     assert!(paths.iter().all(|p| p.exists()));
 }
 
@@ -609,7 +616,7 @@ fn recent_uses_last_playlist_and_undo_restores_its_progress() {
         list.positions.insert(path.clone(), t);
     }
     lib.active = 1;
-    lib.record(&path);
+    lib.history.record(&path, lib.list().id);
     lib.active = 0;
     lib.save(dir.path()).unwrap();
     let mut p = Player::create("history_source", dir.path().into(), vec![]);
@@ -627,4 +634,76 @@ fn recent_uses_last_playlist_and_undo_restores_its_progress() {
     assert_eq!(p.lib.lists[0].positions[&path], 12);
     p.dispatch(Action::Subtitles);
     assert!(Library::load(dir.path()).hide_subs);
+}
+
+#[test]
+fn browsing_lists_keeps_navigation_progress_and_eos_with_the_playing_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.webm", "b.webm"].map(|f| dir.path().join(f));
+    fixture(&a, &RED.replace("buffers=120", "buffers=900"));
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("browse", dir.path().into(), vec![a.clone(), b.clone()]);
+    p.lib.set_order(Order::Sequential);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
+    p.dispatch(Action::Toggle);
+    p.seek(15.);
+    wait_for(&mut p, |p| (p.times().0 - 15.).abs() < 0.02);
+    keys(&mut p, &["Ctrl+P", "Home", "Enter", "Enter"]);
+    p.dispatch(Action::Text("浏览".into()));
+    keys(&mut p, &["Enter"]);
+    assert_eq!(p.lib.list().name, "浏览");
+    assert!(p.state.paused && p.has_video());
+    assert!(p.state.can_next && !p.state.can_previous);
+    // 浏览同一文件的另一份列表。切换和重排列表都不能改变正在播放的文件归属。
+    p.lib.list_mut().files.push(a.clone());
+    p.lib.list_mut().positions.insert(a.clone(), 26);
+    keys(&mut p, &["Home", "Enter", "Home", "Down", "Down", "Enter"]);
+    assert_eq!(p.lib.active, 0);
+    keys(
+        &mut p,
+        &["End", "Enter", "Home", "Enter", "End", "Up", "Enter"],
+    );
+    assert_eq!(p.lib.active, 0);
+    assert!(p.state.paused && p.has_video());
+    p.save();
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.lists[0].positions[&a], 26);
+    assert_eq!(saved.lists[1].positions[&a], 15);
+    assert_eq!(saved.recent_list(&a), Some(1));
+    p.dispatch(Action::Next);
+    wait_for(&mut p, |p| p.has_video() && p.state.title == "b.webm");
+    assert!(p.state.can_previous && !p.state.can_next);
+    p.dispatch(Action::Previous);
+    wait_for(&mut p, |p| p.has_video() && p.state.title == "a.webm");
+    p.dispatch(Action::Seek(0.998));
+    wait_for(&mut p, |p| p.has_video() && p.state.title == "b.webm");
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.lists[0].positions[&a], 26);
+    assert!(!saved.lists[1].positions.contains_key(&a));
+    assert_eq!(saved.recent_list(&b), Some(1));
+}
+
+#[test]
+fn deleting_the_playing_list_rebinds_to_an_existing_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.webm", "b.webm"].map(|f| dir.path().join(f));
+    fixture(&a, RED);
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("delete_list", dir.path().into(), vec![a.clone()]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Toggle);
+    let mut other = library::List::new("备份".into());
+    other.files = vec![b, a.clone()];
+    p.lib.lists.push(other);
+    keys(
+        &mut p,
+        &[
+            "Ctrl+P", "Home", "Enter", "End", "Up", "Up", "Enter", "Down", "Enter",
+        ],
+    );
+    assert_eq!(p.lib.lists.len(), 1);
+    assert_eq!(p.lib.list().files[p.lib.list().selected], a);
+    assert!(p.has_video() && p.state.paused && p.state.can_previous);
+    p.dispatch(Action::Previous);
+    wait_for(&mut p, |p| p.has_video() && p.state.title == "b.webm");
 }

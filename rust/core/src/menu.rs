@@ -253,7 +253,11 @@ impl Player {
                     .session
                     .as_ref()
                     .is_some_and(|s| s.chapter_at(s.position) == Some(*i)),
-                Play(i) => self.menu.panel == List && self.lib.list().selected == *i,
+                Play(i) => {
+                    self.menu.panel == List
+                        && self.lib.list().selected == *i
+                        && (self.session.is_none() || self.playing_list == Some(self.lib.list().id))
+                }
                 Mark(i) => self.menu.marked.contains(&self.lib.list().files[*i]),
                 Switch(i) => self.lib.active == *i,
                 _ => false,
@@ -570,10 +574,7 @@ impl Player {
                 if !p.is_file() {
                     return self.toast("文件已不存在");
                 }
-                if let Some(j) = self.lib.recent_list(&p)
-                    && j != self.lib.active
-                {
-                    self.stop();
+                if let Some(j) = self.lib.recent_list(&p) {
                     self.lib.active = j
                 }
                 self.dispatch(Action::Files(vec![p]))
@@ -634,11 +635,11 @@ impl Player {
                 };
                 let count = self.lib.transfer(target, &paths, op);
                 if op == Transfer::Move
+                    && self.playing_list == Some(self.lib.list().id)
                     && let Some(s) = &self.session
                     && paths.contains(&s.path)
-                    && let Some(to) = self.lib.index_of(target)
                 {
-                    self.lib.follow_playing(&s.path, to);
+                    self.playing_list = self.lib.follow_playing(&s.path, Some(target));
                 }
                 self.show(List);
                 self.save();
@@ -650,17 +651,20 @@ impl Player {
             External(p) => self.dispatch(Action::Files(vec![p])),
             Switch(i) => {
                 if self.lib.active != i {
-                    self.stop();
                     self.lib.active = i;
                     self.persist();
                 }
                 self.show(List)
             }
             DropList(i) => {
-                self.stop();
-                self.lib.lists.remove(i);
-                self.lib.active = 0;
-                self.persist();
+                let removed = self.lib.lists.remove(i);
+                self.lib.active = i.min(self.lib.lists.len() - 1);
+                if self.playing_list == Some(removed.id)
+                    && let Some(s) = &self.session
+                {
+                    self.playing_list = self.lib.follow_playing(&s.path, None);
+                }
+                self.save();
                 self.show(Manage)
             }
             ConfirmName => {
@@ -680,7 +684,6 @@ impl Player {
                     if let Some(i) = index {
                         self.lib.lists[i].name = name
                     } else {
-                        self.stop();
                         self.lib.lists.push(library::List::new(name));
                         self.lib.active = self.lib.lists.len() - 1
                     }
@@ -751,14 +754,13 @@ impl Player {
         }
     }
     fn remove_files(&mut self, paths: std::collections::HashSet<std::path::PathBuf>) {
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|s| paths.contains(&s.path))
-        {
-            self.stop()
-        }
         self.lib.list_mut().remove(&paths);
+        if self.playing_list == Some(self.lib.list().id)
+            && let Some(s) = &self.session
+            && paths.contains(&s.path)
+        {
+            self.playing_list = self.lib.follow_playing(&s.path, None);
+        }
         self.show(List);
         self.save();
     }

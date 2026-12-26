@@ -63,18 +63,23 @@ impl Library {
         self.lists.iter().position(|list| list.id == id)
     }
 
-    pub fn recent_list(&self, path: &Path) -> Option<usize> {
-        let contains = |list: &List| list.files.iter().any(|p| p == path);
-        self.history
-            .sources
-            .get(path)
-            .and_then(|id| self.index_of(*id))
-            .filter(|&i| contains(&self.lists[i]))
-            .or_else(|| self.lists.iter().position(contains))
+    fn locate(&self, path: &Path, preferred: Option<ListId>) -> Option<(usize, usize)> {
+        let find = |i: usize| {
+            self.lists[i]
+                .files
+                .iter()
+                .position(|p| p == path)
+                .map(|row| (i, row))
+        };
+        preferred
+            .and_then(|id| self.index_of(id))
+            .and_then(find)
+            .or_else(|| (0..self.lists.len()).find_map(find))
     }
 
-    pub fn record(&mut self, path: &Path) {
-        self.history.record(path, self.list().id);
+    pub fn recent_list(&self, path: &Path) -> Option<usize> {
+        self.locate(path, self.history.sources.get(path).copied())
+            .map(|(i, _)| i)
     }
 
     pub fn clear_history(&mut self, with_progress: bool) -> ClearedHistory {
@@ -102,16 +107,15 @@ impl Library {
     }
 
     // 只调整播放归属，保持现有解码会话和暂停状态。
-    pub fn follow_playing(&mut self, path: &Path, to: usize) {
-        if let Some(row) = self.lists[to].files.iter().position(|p| p == path) {
-            self.active = to;
-            self.lists[to].choose(row, self.order, false);
-            if self.history.paths.iter().any(|p| p == path) {
-                self.history
-                    .sources
-                    .insert(path.to_owned(), self.lists[to].id);
-            }
+    pub fn follow_playing(&mut self, path: &Path, target: Option<ListId>) -> Option<ListId> {
+        let (index, row) = self.locate(path, target)?;
+        let list = &mut self.lists[index];
+        self.active = index;
+        list.choose(row, self.order, false);
+        if self.history.paths.iter().any(|p| p == path) {
+            self.history.sources.insert(path.to_owned(), list.id);
         }
+        Some(list.id)
     }
 
     pub fn transfer(&mut self, target: ListId, marked: &HashSet<PathBuf>, op: Transfer) -> usize {
@@ -169,7 +173,7 @@ mod tests {
         assert_eq!(lib.history.paths, [path]);
         assert_eq!(lib.recent_list(path), Some(0));
         assert_eq!(lib.list().positions[path], 42);
-        lib.record(path);
+        lib.history.record(path, lib.list().id);
         let id = lib.list().id;
         lib.lists.swap(0, 1);
         lib.lists[0].name = "重命名".into();

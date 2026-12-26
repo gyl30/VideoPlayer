@@ -41,6 +41,8 @@ pub struct Player {
     pub(crate) state: State,
     pub(crate) lib: Library,
     pub(crate) session: Option<Session>,
+    // 浏览列表由 lib.active 指定。当前媒体被移出所有列表后，仍可继续播放。
+    pub(crate) playing_list: Option<library::ListId>,
     pub(crate) opts: Options,
     pub(crate) menu: crate::menu::Menu,
     pub(crate) info: bool,
@@ -85,6 +87,7 @@ impl Player {
             desktop,
             window_request: None,
             session: None,
+            playing_list: None,
             opts: Options::default(),
             menu: Default::default(),
             info: false,
@@ -140,20 +143,28 @@ impl Player {
             }
         }
     }
+    fn navigation_list(&self) -> Option<usize> {
+        if self.session.is_some() {
+            self.lib.index_of(self.playing_list?)
+        } else {
+            Some(self.lib.active)
+        }
+    }
     fn sync(&mut self) {
         let (pos, dur) = self.times();
         let paused = self.session.as_ref().is_some_and(|s| s.paused);
         let editing = self.text_input();
         let video = self.has_video();
-        let list = self.lib.list();
-        let count = list.files.len();
+        let list = self.navigation_list().map(|i| &self.lib.lists[i]);
         let state = &mut self.state;
         state.menu_open = self.menu.panel != Panel::Closed;
         state.muted = self.opts.muted;
         state.video = video;
-        state.can_play = count > 0 || self.session.is_some();
+        state.can_play = self.session.is_some() || !self.lib.list().files.is_empty();
         state.can_seek = dur > 0.;
-        (state.can_previous, state.can_next) = list.navigation(self.lib.order);
+        (state.can_previous, state.can_next) = list
+            .map(|list| list.navigation(self.lib.order))
+            .unwrap_or_default();
         state.compact = self.size.0 < player_ui::layout::COMPACT_WIDTH;
         state.playing = self.session.is_some();
         state.paused = paused;
@@ -192,13 +203,14 @@ impl Player {
         if let Some(s) = &self.session
             && s.ready
             && s.position >= 10.
+            && let Some(i) = self.navigation_list()
         {
             let pos = if s.duration > 1. && s.position >= s.duration - 30. {
                 0
             } else {
                 s.position as u64
             };
-            self.lib.list_mut().positions.insert(s.path.clone(), pos);
+            self.lib.lists[i].positions.insert(s.path.clone(), pos);
         }
         self.persist();
     }
@@ -234,6 +246,7 @@ impl Player {
         self.menu.rows_cache = None;
         self.save();
         self.session = None;
+        self.playing_list = None;
         self.ab = Loop::Off;
         self.preview.clear();
         self.state.title.clear();
@@ -245,15 +258,16 @@ impl Player {
         if index >= list.files.len() {
             return;
         }
-        list.choose(index, order, self.session.is_some());
-        self.play_selected(StartFrom::Resume);
+        list.choose(index, order, self.playing_list == Some(list.id));
+        self.play_selected(self.lib.active, StartFrom::Resume);
     }
-    fn play_selected(&mut self, start_at: StartFrom) {
-        let list = self.lib.list();
+    fn play_selected(&mut self, index: usize, start_at: StartFrom) {
+        let list = &self.lib.lists[index];
         let Some(path) = list.files.get(list.selected).cloned() else {
             return;
         };
         self.stop();
+        self.playing_list = Some(self.lib.lists[index].id);
         self.opts.sub_delay = 0;
         self.opts.audio_delay = 0;
         self.start_at = start_at;
@@ -287,16 +301,23 @@ impl Player {
                 self.session = Some(s);
             }
             Err(e) => {
+                self.playing_list = None;
                 self.state.title.clear();
                 self.toast(format!("打开失败  {e}"))
             }
         }
     }
     fn advance(&mut self, forward: bool, automatic: bool) {
-        let order = self.lib.order;
-        if let Some(i) = self.lib.list_mut().adjacent(order, forward, automatic) {
-            self.lib.list_mut().selected = i;
-            self.play_selected(StartFrom::Beginning)
+        let source = self.navigation_list();
+        if automatic {
+            // EOS 已清除断点，停止旧会话时不要再写回它的进度。
+            self.session = None;
+        }
+        if let Some(i) = source
+            && let Some(row) = self.lib.lists[i].adjacent(self.lib.order, forward, automatic)
+        {
+            self.lib.lists[i].selected = row;
+            self.play_selected(i, StartFrom::Beginning)
         } else if automatic {
             self.stop()
         }
@@ -304,18 +325,21 @@ impl Player {
     fn event(&mut self, event: Event) {
         self.menu.rows_cache = None;
         self.dirty = true;
+        let source = self.navigation_list();
         let Some(s) = &mut self.session else { return };
         match event {
             Event::Ready => {
                 self.failures = 0;
-                self.lib.record(&s.path);
+                if let Some(i) = source {
+                    self.lib.history.record(&s.path, self.lib.lists[i].id);
+                }
                 s.select_defaults(&self.lib);
                 let speed = SPEEDS[self.lib.speed];
                 let t = match std::mem::take(&mut self.start_at) {
                     StartFrom::Beginning => 0.,
                     StartFrom::Restore(position) => position,
-                    StartFrom::Resume => {
-                        let positions = &mut self.lib.list_mut().positions;
+                    StartFrom::Resume => source.map_or(0., |i| {
+                        let positions = &mut self.lib.lists[i].positions;
                         let t = *positions.get(&s.path).unwrap_or(&0) as f64;
                         if t < 10. || (s.duration > 1. && t >= s.duration - 30.) {
                             positions.remove(&s.path);
@@ -323,7 +347,7 @@ impl Player {
                         } else {
                             t
                         }
-                    }
+                    }),
                 };
                 if (t > 0. || speed != 1.)
                     && let Err(e) = s.seek(t, speed)
@@ -337,8 +361,9 @@ impl Player {
                     self.seek(a);
                     return;
                 }
-                self.lib.list_mut().positions.remove(&s.path);
-                self.session = None;
+                if let Some(i) = source {
+                    self.lib.lists[i].positions.remove(&s.path);
+                }
                 self.advance(true, true);
             }
             Event::Error(e) => {
@@ -360,12 +385,13 @@ impl Player {
                     return;
                 }
                 self.failures += 1;
-                self.stop();
                 self.toast(format!("播放失败  {e}"));
-                if self.failures < self.lib.list().files.len().min(20)
+                if source.is_some_and(|i| self.failures < self.lib.lists[i].files.len().min(20))
                     && self.lib.order != Order::One
                 {
                     self.advance(true, true)
+                } else {
+                    self.stop()
                 }
             }
         }
@@ -593,7 +619,7 @@ impl Player {
                 } else if self.lib.list().files.is_empty() {
                     self.choose(Picker::Files)
                 } else {
-                    self.play_selected(StartFrom::Resume)
+                    self.play_selected(self.lib.active, StartFrom::Resume)
                 }
             }
             Previous => self.advance(false, false),
