@@ -196,11 +196,15 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     wait_for(&mut p, |p| p.state.progress > 0.);
     p.dispatch(Action::Fullscreen);
     assert!(!p.state.fullscreen);
-    let s = p.session.as_ref().unwrap();
+    let s = p.session.as_mut().unwrap();
     assert_eq!(s.tracks("audio").len(), 2);
-    s.select("audio", 1);
+    s.request_track("audio", 1);
+    p.dispatch(Action::Toggle);
+    p.dispatch(Action::Seek(0.5));
     wait_for(&mut p, |p| {
-        p.session.as_ref().unwrap().selected("audio") == 1
+        p.state().paused
+            && (p.state().progress - 0.5).abs() < 0.02
+            && p.session.as_ref().unwrap().selected("audio") == 1
     });
     p.dispatch(Action::Key("Ctrl+]".into()));
     assert_eq!(p.opts.audio_delay, 100);

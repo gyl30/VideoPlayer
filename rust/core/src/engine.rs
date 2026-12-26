@@ -138,6 +138,12 @@ pub enum Event {
     End,
     Error { message: String, hardware: bool },
 }
+#[derive(Clone, Copy)]
+struct Tracks {
+    audio: i32,
+    text: i32,
+}
+
 pub struct Session {
     pipeline: gst::Element,
     bus: gst::Bus,
@@ -156,7 +162,7 @@ pub struct Session {
     timeline: timeline::Timeline,
     step_speed: f64,
     decode: Decode,
-    restore_tracks: Option<[i32; 2]>,
+    pending_tracks: Option<Tracks>,
 }
 
 fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
@@ -276,7 +282,7 @@ impl Session {
             timeline: timeline::Timeline::default(),
             step_speed: 1.,
             decode,
-            restore_tracks: None,
+            pending_tracks: None,
         };
         s.apply(lib, opts);
         s.pause(paused)?;
@@ -287,9 +293,7 @@ impl Session {
         if self.decode != Decode::PreferHardware {
             return Ok(false);
         }
-        let tracks = self
-            .ready
-            .then(|| [self.selected("audio"), self.selected("text")]);
+        let tracks = self.ready.then(|| self.requested_tracks());
         self.pipeline.set_state(gst::State::Null)?;
         *self = Self::start(
             self.path.clone(),
@@ -299,7 +303,7 @@ impl Session {
             self.paused,
             Decode::Software,
         )?;
-        self.restore_tracks = tracks;
+        self.pending_tracks = tracks;
         Ok(true)
     }
 
@@ -407,17 +411,41 @@ impl Session {
     pub fn selected(&self, kind: &str) -> i32 {
         self.pipeline.property::<i32>(&format!("current-{kind}"))
     }
-    pub fn select(&self, kind: &str, index: i32) {
+    fn requested_tracks(&self) -> Tracks {
+        self.pending_tracks.unwrap_or_else(|| Tracks {
+            audio: self.selected("audio"),
+            text: self.selected("text"),
+        })
+    }
+    // 同一轮输入可能还会暂停和跳转。先完成这些命令，再切轨，避免同时刷新选择器。
+    pub fn request_track(&mut self, kind: &str, index: i32) {
+        let mut tracks = self.requested_tracks();
+        match kind {
+            "audio" => tracks.audio = index,
+            "text" => tracks.text = index,
+            _ => return,
+        }
+        self.pending_tracks = Some(tracks);
+    }
+    fn select(&self, kind: &str, index: i32) {
         self.pipeline
             .set_property(&format!("current-{kind}"), index)
     }
-    pub fn select_defaults(&mut self, lib: &Library) {
-        if let Some(tracks) = self.restore_tracks.take() {
-            for (kind, index) in ["audio", "text"].into_iter().zip(tracks) {
-                if index >= 0 && index < self.pipeline.property::<i32>(&format!("n-{kind}")) {
+    fn apply_tracks(&mut self) {
+        if let Some(tracks) = self.pending_tracks.take() {
+            for (kind, index) in [("audio", tracks.audio), ("text", tracks.text)] {
+                if index >= 0
+                    && self.selected(kind) != index
+                    && index < self.pipeline.property::<i32>(&format!("n-{kind}"))
+                {
                     self.select(kind, index);
                 }
             }
+        }
+    }
+    pub fn select_defaults(&mut self, lib: &Library) {
+        if self.pending_tracks.is_some() {
+            self.apply_tracks();
             return;
         }
         for (kind, lang) in [("audio", &lib.audio_language), ("text", &lib.sub_language)] {
@@ -488,6 +516,7 @@ impl Session {
             }
         }
         if self.ready {
+            self.apply_tracks();
             self.update_position()
         }
         None

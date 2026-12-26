@@ -106,20 +106,17 @@ mod tests {
             }
         };
         wait(&mut p, true);
-        let session = p.session.as_ref().unwrap();
+        let session = p.session.as_mut().unwrap();
         let multi_audio = session.tracks("audio").len() > 1;
         if multi_audio {
-            session.select("audio", 1);
-            assert_eq!(session.selected("audio"), 1);
-            let start = std::time::Instant::now();
-            while p.times().0 < 0.25 {
-                p.tick();
-                assert!(start.elapsed().as_secs() < 5);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            session.request_track("audio", 1);
         }
         p.dispatch(Action::Toggle);
         p.dispatch(Action::Seek(0.5));
+        p.tick();
+        if multi_audio {
+            assert_eq!(p.session.as_ref().unwrap().selected("audio"), 1);
+        }
         let (before, duration) = p.times();
         assert!(duration > 0. && (before - duration / 2.).abs() < 0.1);
         // 模拟硬解器在播放中报告错误。后续会话仍须真实解码同一文件。

@@ -611,7 +611,8 @@ impl Player {
             Style(id) => self.lib.theme = id.into(),
             Chapter(i) => self.go_to_chapter(i),
             Track(k, i, lang) => {
-                if let Some(s) = &self.session {
+                if let Some(s) = &mut self.session {
+                    s.request_track(k, i);
                     if k == "audio" {
                         self.lib.audio_language = lang
                     } else {
@@ -619,7 +620,6 @@ impl Player {
                         self.lib.sub_language = lang;
                         self.apply()
                     }
-                    s.select(k, i)
                 }
             }
             Delay(a, n) => {
