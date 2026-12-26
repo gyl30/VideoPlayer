@@ -4,6 +4,7 @@
 从仓库根目录运行 python3 scripts/compare-players.py。需要 Xvfb、xdotool、
 python3-dbus、python3-xlib、pulseaudio、pulseaudio-utils 和 GStreamer 的
 VP8/Vorbis 插件。可用 VP_CPP_PLAYER 和 VP_RUST_PLAYER 指定其他构建产物。
+设置 VP_COMPARE_HDR=1 可单独验证 PQ 和 HLG 输出，需要 ffmpeg 生成测试片。
 每次运行在一个临时目录保留媒体、日志和逐次采样。CPU 秒和末次 RSS 仅供
 排查异常，受构建模式、软件渲染和系统负载影响。
 """
@@ -193,6 +194,36 @@ def compare_one(base, name, exe, service, bus, screen):
         check(app.wait(timeout=5) == 0, f"{name} 异常退出")
 
 
+def compare_hdr(base, players, screen):
+    # 与 C++ render_tests::color 共用测试电平，在同一画面中检查三条灰阶。
+    for transfer, levels, reference in [
+        ("smpte2084", (377, 466, 723), (89, 148, 255)),
+        ("arib-std-b67", (64, 721, 940), (0, 214, 255)),
+    ]:
+        a, b, c = levels
+        path = base / f"{transfer}.mkv"
+        source = (
+            "color=black:s=384x216:r=10:d=6,format=yuv420p10le,"
+            f"geq=lum='if(lt(X,W/3),{a},if(lt(X,2*W/3),{b},{c}))':cb=512:cr=512,"
+            f"setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc={transfer}"
+        )
+        sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-c:v", "ffv1",
+                "-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+                "-color_trc", transfer, path], check=True, timeout=20)
+        for name, exe, _ in players:
+            with child(base / f"{name}-{transfer}.log", exe, path) as app:
+                window = window_for(app.pid, screen)
+
+                def patches():
+                    return [tuple(window.get_image(x, 325, 1, 1, X.ZPixmap, 0xffffff).data[2::-1])
+                            for x in (220, 500, 780)]
+
+                values = await_value(patches, lambda rgb: rgb[0] != rgb[1] and min(rgb[2]) > 200)
+                print(name, transfer, values, flush=True)
+                check(all(abs(channel - target) <= 3 for triplet, target in zip(values, reference)
+                          for channel in triplet), f"{name} {transfer} 灰阶不符，预期 {reference}")
+
+
 def compare(base):
     socket = base / "pulse"
     os.environ.update(
@@ -204,6 +235,12 @@ def compare(base):
         path = base / key
         path.mkdir(mode=0o700)
         os.environ[key] = str(path)
+    players = [
+        ("cpp", os.getenv("VP_CPP_PLAYER", "build/VideoPlayer"), SERVICE),
+        ("gtk4", os.getenv("VP_RUST_PLAYER", "target/debug/player-gtk4"), SERVICE + "_gtk4"),
+    ]
+    if os.getenv("VP_COMPARE_HDR") == "1":
+        return compare_hdr(base, players, display.Display())
     fixture(base / TRACK)
     with child(base / "pulse.log", "pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no",
                "--exit-idle-time=-1", f"--load=module-native-protocol-unix socket={socket}",
@@ -216,10 +253,7 @@ def compare(base):
             bus = dbus.SessionBus()
             screen = display.Display()
             print("player\taction\ttarget_ms\tobserved_ms\tcolor", flush=True)
-            for name, exe, service in [
-                ("cpp", os.getenv("VP_CPP_PLAYER", "build/VideoPlayer"), SERVICE),
-                ("gtk4", os.getenv("VP_RUST_PLAYER", "target/debug/player-gtk4"), SERVICE + "_gtk4"),
-            ]:
+            for name, exe, service in players:
                 compare_one(base, name, exe, service, bus, screen)
 
 
