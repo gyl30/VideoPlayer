@@ -118,7 +118,7 @@ fn playback_seeks_switches_and_stops() {
     });
     p.dispatch(Action::Stop);
     assert!(!p.state().playing);
-    assert_eq!(Library::load(tmp.path()).history.first(), Some(&a));
+    assert_eq!(Library::load(tmp.path()).history.paths.first(), Some(&a));
 }
 #[test]
 fn controls_and_lists_persist() {
@@ -340,7 +340,7 @@ fn history_confirmation_preserves_all_resume_positions() {
     let mut p = Player::create("history_check", dir.path().into(), vec![]);
     let file = dir.path().join("● test.webm");
     std::fs::write(&file, []).unwrap();
-    p.lib.history.push(file.clone());
+    p.lib.history.paths.push(file.clone());
     p.lib.list_mut().positions.insert(file.clone(), 18);
     let mut other = library::List::new("其他".into());
     other.positions.insert(dir.path().join("other.mkv"), 35);
@@ -351,23 +351,23 @@ fn history_confirmation_preserves_all_resume_positions() {
         p.key(key);
     }
     assert_eq!(p.menu.panel, Panel::History);
-    assert_eq!(p.lib.history.len(), 1);
+    assert_eq!(p.lib.history.paths.len(), 1);
     for key in ["Enter", "Down", "Enter"] {
         p.key(key);
     }
     let lib = Library::load(dir.path());
-    assert!(lib.history.is_empty());
+    assert!(lib.history.paths.is_empty());
     assert_eq!(lib.lists[0].positions[&file], 18);
     assert_eq!(lib.lists[1].positions.values().next(), Some(&35));
     assert_eq!(p.menu.panel, Panel::Cleared);
     p.key("Down");
     p.key("Enter");
-    assert_eq!(Library::load(dir.path()).history, vec![file]);
+    assert_eq!(Library::load(dir.path()).history.paths, vec![file]);
     for key in ["End", "Enter", "Down", "Enter", "Escape"] {
         p.key(key);
     }
-    assert!(p.menu.cleared_history.is_empty());
-    assert!(Library::load(dir.path()).history.is_empty());
+    assert!(p.menu.cleared_history.history.paths.is_empty());
+    assert!(Library::load(dir.path()).history.paths.is_empty());
 }
 
 #[test]
@@ -493,4 +493,138 @@ fn shuffle_does_not_count_a_restored_selection_as_played() {
     assert!(!p.state().can_previous);
     p.dispatch(Action::Previous);
     assert_eq!(p.state().title, "b.webm");
+}
+
+fn keys(p: &mut Player, sequence: &[&str]) {
+    for key in sequence {
+        p.dispatch(Action::Key((*key).into()));
+    }
+}
+
+#[test]
+fn append_targets_the_original_list_while_playing() {
+    use crate::menu::Choice;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("playing.webm");
+    fixture(&file, RED);
+    let mut p = Player::create("append", dir.into(), vec![file.clone()]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Toggle);
+    let position = p.times().0;
+    p.lib.lists.push(library::List::new("目标".into()));
+    let target = p.lib.lists[1].id;
+    keys(&mut p, &["Ctrl+P", "Home", "Enter", "End", "Right"]);
+    assert_eq!(p.menu.panel, Panel::ListActions(1));
+    let rows = p.rows();
+    let Choice::Pick(folder @ Picker::AppendFolder(_)) = rows[1].choice else {
+        panic!()
+    };
+    let Choice::Pick(files @ Picker::AppendFiles(_)) = rows[0].choice else {
+        panic!()
+    };
+    keys(&mut p, &["Escape", "Escape", "Escape"]);
+    let media = dir.join("videos");
+    std::fs::create_dir_all(media.join("sub")).unwrap();
+    let a = media.join("sub/a.webm");
+    let b = media.join("b.webm");
+    for path in [&a, &b, &media.join("other.txt")] {
+        std::fs::write(path, []).unwrap();
+    }
+    let deliver = |p: &mut Player, picker: Picker, paths| {
+        let (tx, rx) = mpsc::channel();
+        p.dialog = Some(rx);
+        tx.send(picker.collect(paths)).unwrap();
+        p.tick();
+    };
+    p.lib.lists[1].name = "改名".into();
+    p.lib.lists.swap(0, 1);
+    p.lib.active = 1;
+    deliver(&mut p, folder, vec![media]);
+    deliver(&mut p, files, vec![b.clone(), file.clone()]);
+    let saved = Library::load(dir);
+    assert_eq!(saved.lists[0].id, target);
+    assert_eq!(saved.lists[0].files, [a, b, file.clone()]);
+    assert_eq!(saved.list().files, [file]);
+    assert_eq!(saved.lists[0].selected, 0);
+    p.lib.lists[0] = library::List::new("改名".into());
+    deliver(&mut p, files, vec![dir.join("playing.webm")]);
+    assert!(p.lib.lists[0].files.is_empty());
+    assert!(p.state.paused && p.has_video());
+    assert_eq!(p.state.title, "playing.webm");
+    assert!((p.times().0 - position).abs() < 0.15);
+}
+
+#[test]
+fn copy_then_move_preserves_playback_and_tracks_the_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [a, b, c] = ["a", "b", "c"].map(|name| tmp.path().join(format!("{name}.webm")));
+    fixture(&a, RED);
+    for path in [&b, &c] {
+        std::fs::copy(&a, path).unwrap();
+    }
+    let mut p = Player::create(
+        "transfer",
+        tmp.path().into(),
+        vec![a.clone(), b.clone(), c.clone()],
+    );
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Toggle);
+    p.seek(3.);
+    wait_for(&mut p, |p| (p.times().0 - 3.).abs() < 0.01);
+    p.lib.lists.push(library::List::new("目标".into()));
+    keys(
+        &mut p,
+        &["Ctrl+P", "Right", "Home", "Down", "Down", "Enter", "Enter"],
+    );
+    assert_eq!(p.lib.lists[1].files, std::slice::from_ref(&a));
+    assert_eq!(p.lib.list().files.len(), 3);
+    assert_eq!(p.lib.active, 0);
+    keys(
+        &mut p,
+        &[
+            "Home", "Down", "Enter", "End", "Enter", "Up", "Up", "Enter", "Home", "Down", "Down",
+            "Down", "Enter", "Enter",
+        ],
+    );
+    assert_eq!(p.lib.active, 1);
+    assert_eq!(p.lib.lists[0].files, [b]);
+    assert_eq!(p.lib.list().files, [a.clone(), c]);
+    assert_eq!(p.lib.list().selected, 0);
+    assert!(p.state.paused && p.has_video());
+    assert!((p.times().0 - 3.).abs() < 0.01);
+    assert_eq!(p.state.title, "a.webm");
+    assert_eq!(Library::load(tmp.path()).recent_list(&a), Some(1));
+}
+
+#[test]
+fn recent_uses_last_playlist_and_undo_restores_its_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.webm");
+    fixture(&path, &RED.replace("buffers=120", "buffers=900"));
+    let mut lib = Library::default();
+    lib.lists.push(library::List::new("另一列表".into()));
+    for (list, t) in lib.lists.iter_mut().zip([12, 23]) {
+        list.files.push(path.clone());
+        list.positions.insert(path.clone(), t);
+    }
+    lib.active = 1;
+    lib.record(&path);
+    lib.active = 0;
+    lib.save(dir.path()).unwrap();
+    let mut p = Player::create("history_source", dir.path().into(), vec![]);
+    keys(&mut p, &["Ctrl+H"]);
+    assert!(p.rows()[0].label.contains("00:00:23"));
+    keys(&mut p, &["End", "Enter", "End", "Enter"]);
+    let saved = Library::load(dir.path());
+    assert!(saved.history.paths.is_empty());
+    assert!(saved.lists.iter().all(|l| l.positions.is_empty()));
+    keys(&mut p, &["Down", "Enter", "Home", "Enter"]);
+    wait_for(&mut p, |p| {
+        p.has_video() && (23.0..24.).contains(&p.times().0)
+    });
+    assert_eq!(p.lib.active, 1);
+    assert_eq!(p.lib.lists[0].positions[&path], 12);
+    p.dispatch(Action::Subtitles);
+    assert!(Library::load(dir.path()).hide_subs);
 }

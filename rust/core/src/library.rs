@@ -1,3 +1,5 @@
+mod playlists;
+pub use playlists::{ClearedHistory, History, ListId, Transfer};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -131,6 +133,8 @@ impl Order {
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct List {
+    #[serde(default)]
+    pub id: ListId,
     pub name: String,
     pub files: Vec<PathBuf>,
     pub selected: usize,
@@ -275,13 +279,15 @@ impl List {
 pub struct Library {
     pub lists: Vec<List>,
     pub active: usize,
-    pub history: Vec<PathBuf>,
+    #[serde(flatten)]
+    pub history: History,
     pub order: Order,
     pub theme: String,
     pub volume: u32,
     pub playlist_width: u32,
     pub speed: usize,
     pub hardware: bool,
+    pub hide_subs: bool,
     pub deinterlace: bool,
     pub audio_language: String,
     pub sub_language: String,
@@ -291,13 +297,14 @@ impl Default for Library {
         Self {
             lists: vec![List::new("默认播放列表".into())],
             active: 0,
-            history: Vec::new(),
+            history: History::default(),
             order: Order::Once,
             theme: "dark".into(),
             volume: 80,
             playlist_width: 260,
             speed: 2,
             hardware: true,
+            hide_subs: false,
             deinterlace: true,
             audio_language: String::new(),
             sub_language: String::new(),
@@ -326,7 +333,11 @@ impl Library {
         lib.speed = lib.speed.min(5);
         lib.volume = lib.volume.min(150);
         lib.playlist_width = lib.playlist_width.clamp(220, 480);
+        let mut ids = HashSet::new();
         for list in &mut lib.lists {
+            while !ids.insert(list.id) {
+                list.id = ListId::default();
+            }
             list.selected = list.selected.min(list.files.len().saturating_sub(1))
         }
         lib
@@ -344,11 +355,6 @@ impl Library {
     }
     pub fn list_mut(&mut self) -> &mut List {
         &mut self.lists[self.active]
-    }
-    pub fn record(&mut self, path: &Path) {
-        self.history.retain(|p| p != path);
-        self.history.insert(0, path.to_owned());
-        self.history.truncate(100);
     }
 }
 

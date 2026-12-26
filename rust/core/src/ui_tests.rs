@@ -70,7 +70,7 @@ fn fuzz_history_and_help() {
     for seed in crate::test_seeds() {
         let mut rng = StdRng::seed_from_u64(seed);
         let history = &files[..rng.random_range(1..=files.len())];
-        p.lib.history = history.to_vec();
+        p.lib.history.paths = history.to_vec();
         p.save();
         p.resize(640, 318);
         p.dispatch(Action::Help);
@@ -102,13 +102,13 @@ fn fuzz_history_and_help() {
             p.dispatch(Action::Key((*key).into()));
             if p.menu.panel == Panel::Cleared {
                 assert!(
-                    Library::load(dir.path()).history.is_empty(),
+                    Library::load(dir.path()).history.paths.is_empty(),
                     "VP_UI_SEED={seed}"
                 );
             }
         }
         let saved = Library::load(dir.path());
-        assert_eq!(saved.history, expected, "VP_UI_SEED={seed}");
+        assert_eq!(saved.history.paths, expected, "VP_UI_SEED={seed}");
         assert_eq!(
             saved.lists[0].positions.get(&files[0]),
             Some(&18),

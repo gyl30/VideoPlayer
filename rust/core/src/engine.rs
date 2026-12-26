@@ -126,7 +126,6 @@ impl Picture {
 #[derive(Default)]
 pub struct Options {
     pub audio_only: bool,
-    pub hide_subs: bool,
     pub muted: bool,
     pub sub_delay: i32,
     pub audio_delay: i32,
@@ -151,6 +150,7 @@ pub struct Session {
     pub chapters: Vec<(f64, String)>,
     pub details: Vec<String>,
     fps: f64,
+    shown_start: Option<f64>,
     timeline: timeline::Timeline,
     step_speed: f64,
     preview: bool,
@@ -250,6 +250,7 @@ impl Session {
             chapters: vec![],
             details: vec![],
             fps: 25.,
+            shown_start: None,
             timeline: timeline::Timeline::default(),
             step_speed: 1.,
             preview,
@@ -267,7 +268,7 @@ impl Session {
             .set_property("av-offset", i64::from(opts.audio_delay) * 1_000_000);
         self.pipeline
             .set_property("text-offset", i64::from(opts.sub_delay) * 1_000_000);
-        set_flag(&self.pipeline, "text", !self.preview && !opts.hide_subs);
+        set_flag(&self.pipeline, "text", !self.preview && !lib.hide_subs);
         set_flag(&self.pipeline, "deinterlace", lib.deinterlace);
     }
     pub fn pause(&mut self, paused: bool) -> Result<()> {
@@ -298,20 +299,26 @@ impl Session {
             gst::SeekType::None,
             ClockTime::NONE,
         )?;
+        self.shown_start = None;
         self.position = t;
         Ok(())
     }
     pub fn step(&mut self, forward: bool, speed: f64) -> Result<()> {
         self.pause(true)?;
         if !forward {
-            if self.position <= 0. {
+            let cursor = self.shown_start.unwrap_or(self.position);
+            if cursor <= 0. {
                 return Ok(());
             }
-            if let Some(t) = self.timeline.previous(self.position) {
+            if let Some(t) = self.timeline.previous(cursor) {
                 return self.seek(t, speed);
             }
+            // 若无法读出相邻帧，和 C++ 一样跳到当前画面起点之前。
+            let fallback = self
+                .shown_start
+                .map_or(cursor - 1. / self.fps, |t| t - 0.002);
             self.step_speed = speed;
-            self.timeline.request(&self.path, self.position);
+            self.timeline.request(&self.path, cursor, fallback);
             return Ok(());
         }
         self.timeline.cancel();
@@ -367,15 +374,10 @@ impl Session {
         }
     }
     pub fn poll(&mut self) -> Option<Event> {
-        if self.timeline.poll() {
-            // 缺少可用时间戳的解码器退回标称帧间隔。
-            let t = self
-                .timeline
-                .previous(self.position)
-                .unwrap_or(self.position - 1. / self.fps);
-            if let Err(e) = self.seek(t, self.step_speed) {
-                return Some(Event::Error(e.to_string()));
-            }
+        if let Some(t) = self.timeline.poll()
+            && let Err(e) = self.seek(t, self.step_speed)
+        {
+            return Some(Event::Error(e.to_string()));
         }
         while let Some(m) = self.bus.pop() {
             match m.view() {
@@ -454,6 +456,7 @@ impl Session {
         if let Some(sample) = sample
             && let Some(pic) = self.picture_from(&sample)
         {
+            self.shown_start = timeline::stream_time(&sample);
             self.picture = Some(pic);
             return true;
         }

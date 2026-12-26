@@ -18,9 +18,12 @@ impl Layout {
     pub fn new(p: &Player) -> Self {
         let (width, height) = (p.size.0 as f64, p.size.1 as f64);
         let w = width.min(match p.menu.panel {
-            Panel::List | Panel::Batch | Panel::Manage | Panel::Item(_) => {
-                p.lib.playlist_width as f64
-            }
+            Panel::List
+            | Panel::Batch
+            | Panel::Manage
+            | Panel::Item(_)
+            | Panel::ListActions(_)
+            | Panel::TransferTo(..) => p.lib.playlist_width as f64,
             _ => 340.,
         });
         let row = if height >= 540. { 32. } else { 27. };
@@ -267,7 +270,10 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
             Panel::Speed => "播放速度",
             Panel::List => &p.lib.list().name,
             Panel::Manage => "管理播放列表",
-            Panel::Batch => "批量移除文件",
+            Panel::Batch => "批量管理文件",
+            Panel::ListActions(i) => &p.lib.lists[i].name,
+            Panel::TransferTo(crate::library::Transfer::Copy, _) => "复制到播放列表",
+            Panel::TransferTo(crate::library::Transfer::Move, _) => "移动到播放列表",
             Panel::Delete(_) => "删除播放列表",
             Panel::Name(_) => "播放列表名称",
             Panel::History => "最近播放",
@@ -300,7 +306,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
             let focused = p.menu.focus == Some(i + p.menu.scroll) && row.enabled;
             let destructive = matches!(
                 row.choice,
-                crate::menu::Choice::Clear
+                crate::menu::Choice::Clear { .. }
                     | crate::menu::Choice::DropList(_)
                     | crate::menu::Choice::Show(Panel::ConfirmClear)
             );
@@ -317,13 +323,12 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
                 c.text("✓", l.x + 14., y + l.row / 2., 20., 14., accent);
             }
             let indent = if selected { 36. } else { 16. };
-            let file =
-                p.menu.panel == Panel::List && matches!(row.choice, crate::menu::Choice::Play(_));
+            let has_context = row.choice.context(p.menu.panel).is_some();
             c.text(
                 &row.label,
                 l.x + indent,
                 y + l.row / 2.,
-                l.w - indent - if file { 54. } else { 16. },
+                l.w - indent - if has_context { 54. } else { 16. },
                 14.,
                 if !row.enabled && !matches!(row.choice, crate::menu::Choice::Note) {
                     colors.disabled
@@ -335,7 +340,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
                     fg
                 },
             );
-            if file {
+            if has_context {
                 c.text("•••", w - 38., y + l.row / 2., 32., 15., fg)
             }
         }

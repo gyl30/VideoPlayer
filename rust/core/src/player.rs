@@ -1,3 +1,4 @@
+mod picker;
 use crate::{
     Action, Frame, State,
     desktop::Desktop,
@@ -7,6 +8,7 @@ use crate::{
     preview::Preview,
     view,
 };
+pub(crate) use picker::Picker;
 use std::{
     path::PathBuf,
     sync::mpsc,
@@ -51,7 +53,7 @@ pub struct Player {
     pub(crate) dir: PathBuf,
     pub(crate) desktop: Desktop,
     pub(crate) window_request: Option<crate::WindowRequest>,
-    dialog: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    dialog: Option<mpsc::Receiver<picker::Selection>>,
     last_motion: Instant,
     last_save: Instant,
     start_at: StartFrom,
@@ -198,6 +200,9 @@ impl Player {
             };
             self.lib.list_mut().positions.insert(s.path.clone(), pos);
         }
+        self.persist();
+    }
+    pub(crate) fn persist(&mut self) {
         if let Err(e) = self.lib.save(&self.dir) {
             eprintln!("保存失败 {e}")
         }
@@ -211,7 +216,7 @@ impl Player {
             if let Some(path) = paths[0].canonicalize().ok().filter(|p| p.is_file())
                 && self.session.is_some()
             {
-                self.opts.hide_subs = false;
+                self.lib.hide_subs = false;
                 self.reload(Some(path));
             } else {
                 self.toast("请先打开视频，再载入字幕")
@@ -354,16 +359,7 @@ impl Player {
         }
     }
     pub fn tick(&mut self) {
-        if let Some(rx) = &self.dialog {
-            match rx.try_recv() {
-                Ok(paths) => {
-                    self.dialog = None;
-                    self.open_files(paths)
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.dialog = None,
-                _ => {}
-            }
-        }
+        self.poll_picker();
         for action in self.desktop.drain() {
             self.window_request
                 .get_or_insert(crate::WindowRequest::Raise);
@@ -416,30 +412,6 @@ impl Player {
                 self.dirty = true
             }
         }
-    }
-    pub(crate) fn choose(&mut self, folder: bool, sub: bool) {
-        if self.dialog.is_some() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.dialog = Some(rx);
-        std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new();
-            let files = if folder {
-                dialog.pick_folder().map(|p| vec![p])
-            } else if sub {
-                dialog
-                    .add_filter("字幕", library::SUBS)
-                    .pick_file()
-                    .map(|p| vec![p])
-            } else {
-                dialog
-                    .add_filter("媒体文件", library::MEDIA)
-                    .add_filter("所有文件", &["*"])
-                    .pick_files()
-            };
-            let _ = tx.send(files.unwrap_or_default());
-        });
     }
     pub(crate) fn mark(&mut self) {
         if self.session.is_none() {
@@ -583,9 +555,10 @@ impl Player {
                 self.dirty = true;
             }
             Subtitles => {
-                self.opts.hide_subs = !self.opts.hide_subs;
+                self.lib.hide_subs = !self.lib.hide_subs;
                 self.apply();
-                self.toast(if self.opts.hide_subs {
+                self.persist();
+                self.toast(if self.lib.hide_subs {
                     "字幕已隐藏"
                 } else {
                     "字幕已开启"
@@ -595,8 +568,8 @@ impl Player {
             Step(forward) => self.step(forward),
             LoopMark => self.mark(),
             Screenshot => self.screenshot(),
-            Open => self.choose(false, false),
-            Folder => self.choose(true, false),
+            Open => self.choose(Picker::Files),
+            Folder => self.choose(Picker::Folder),
             Files(p) => self.open_files(p),
             Toggle => {
                 if let Some(s) = &mut self.session {
@@ -606,7 +579,7 @@ impl Player {
                         self.save()
                     }
                 } else if self.lib.list().files.is_empty() {
-                    self.choose(false, false)
+                    self.choose(Picker::Files)
                 } else {
                     self.play_selected(StartFrom::Resume)
                 }

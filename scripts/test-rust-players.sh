@@ -86,7 +86,10 @@ for id in "$@"; do
     pid=$!
     expect_property PlaybackStatus Playing
     expect_color r
-    xdotool key space
+    # 首帧可能先于窗口管理器分配焦点。把暂停键发给已经激活的播放器。
+    window=$(xdotool search --onlyvisible --name 'VideoPlayer' | tail -1)
+    timeout 5 xdotool windowactivate --sync "$window" windowfocus --sync "$window"
+    xdotool key --clearmodifiers space
     expect_property PlaybackStatus Paused
     # 开头快退时，总线信号和实际位置都应为零。
     signals="$tmp/$id.signals"

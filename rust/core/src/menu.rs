@@ -1,7 +1,8 @@
 mod navigation;
 use crate::{
     Action, Player, library,
-    player::{SPEEDS, clock},
+    library::{ListId, Transfer},
+    player::{Picker, SPEEDS, clock},
     view,
 };
 pub(crate) use navigation::Menu;
@@ -26,6 +27,8 @@ pub enum Panel {
     Theme,
     Help,
     Manage,
+    ListActions(usize),
+    TransferTo(Transfer, Option<usize>),
     Batch,
     Delete(usize),
     Item(usize),
@@ -41,7 +44,7 @@ pub enum Choice {
     Rate(usize),
     Play(usize),
     Recent(usize),
-    Clear,
+    Clear { with_progress: bool },
     UndoClear,
     ToggleAudio,
     Hardware,
@@ -52,7 +55,8 @@ pub enum Choice {
     Chapter(usize),
     Track(&'static str, i32, String),
     Delay(bool, i32),
-    Subtitle,
+    Pick(Picker),
+    SendTo(ListId),
     External(std::path::PathBuf),
     Switch(usize),
     Remove(usize),
@@ -65,6 +69,16 @@ pub enum Choice {
     Move(usize, bool),
     MoveList(usize, bool),
 }
+impl Choice {
+    pub fn context(&self, panel: Panel) -> Option<Panel> {
+        match (panel, self) {
+            (List, Self::Play(i)) => Some(Item(*i)),
+            (Manage, Self::Switch(i)) => Some(ListActions(*i)),
+            _ => None,
+        }
+    }
+}
+
 pub struct Row {
     pub label: String,
     pub choice: Choice,
@@ -131,7 +145,7 @@ impl Player {
     pub(crate) fn click(&mut self, x: f64, y: f64) {
         if self.menu.panel == Closed {
             if self.session.is_none() {
-                self.choose(false, false)
+                self.choose(Picker::Files)
             }
             return;
         }
@@ -157,11 +171,10 @@ impl Player {
                 .filter(|r| r.enabled)
             {
                 self.menu.focus = Some(index);
-                if self.menu.panel == List
-                    && x > 1. - 48. / self.size.0 as f64
-                    && let Choice::Play(j) = row.choice
+                if x > 1. - 48. / self.size.0 as f64
+                    && let Some(panel) = row.choice.context(self.menu.panel)
                 {
-                    self.push_panel(Item(j))
+                    self.push_panel(panel)
                 } else {
                     self.pick(row.choice.clone())
                 }
@@ -253,7 +266,7 @@ impl Player {
                     .is_some_and(|s| !s.chapters.is_empty()),
                 Show(Sub) | Do(Action::Screenshot | Action::Step(_)) => self.has_video(),
                 Show(Audio) | Do(Action::Info | Action::LoopMark) => self.session.is_some(),
-                RemoveMarked => !self.menu.marked.is_empty(),
+                RemoveMarked | Show(TransferTo(_, None)) => !self.menu.marked.is_empty(),
                 Move(i, down) => {
                     if *down {
                         *i + 1 < self.lib.list().files.len()
@@ -284,12 +297,22 @@ impl Player {
                 add("打开文件夹…", Do(Action::Folder));
             }
             ConfirmClear => {
-                add("只清除历史记录，保留所有续播进度", Note);
                 add("取消", Back);
-                add("确认清空播放历史", Clear);
+                add(
+                    "仅清空历史，保留续播进度",
+                    Clear {
+                        with_progress: false,
+                    },
+                );
+                add(
+                    "清空历史及对应的续播进度",
+                    Clear {
+                        with_progress: true,
+                    },
+                );
             }
             Cleared => {
-                add("历史已清空，续播进度已保留", Note);
+                add("播放历史已清空", Note);
                 add("完成", Show(Closed));
                 add("撤销清空", UndoClear);
             }
@@ -358,9 +381,9 @@ impl Player {
                 let audio = self.menu.panel == Audio;
                 let kind = if audio { "audio" } else { "text" };
                 if !audio {
-                    add("载入字幕文件…", Subtitle);
+                    add("载入字幕文件…", Pick(Picker::Subtitle));
                     add(
-                        if self.opts.hide_subs {
+                        if self.lib.hide_subs {
                             "显示字幕"
                         } else {
                             "隐藏字幕"
@@ -397,28 +420,41 @@ impl Player {
                 }
             }
             History => {
+                let mut any = false;
                 for (i, path) in self
                     .lib
                     .history
+                    .paths
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| p.is_file())
                     .take(20)
                 {
-                    add(
-                        &path.file_name().unwrap_or_default().to_string_lossy(),
-                        Recent(i),
-                    )
+                    any = true;
+                    let mut title = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    if let Some(seconds) = self
+                        .lib
+                        .recent_list(path)
+                        .and_then(|i| self.lib.lists[i].positions.get(path))
+                        .filter(|&&t| t > 0)
+                    {
+                        title.push_str(&format!("  ·  {}", clock(*seconds as f64)));
+                    }
+                    add(&title, Recent(i));
                 }
-                if self.lib.history.is_empty() {
-                    add("暂无播放历史", Note)
-                } else {
+                if any {
                     add("清空播放历史…", Show(ConfirmClear))
+                } else {
+                    add("暂无播放历史", Note)
                 }
             }
             List => {
                 add("管理播放列表", Show(Manage));
-                add("批量移除文件…", Show(Batch));
+                add("批量管理文件…", Show(Batch));
                 add("打开媒体", Show(OpenMedia));
                 for (i, path) in self.lib.list().files.iter().enumerate() {
                     add(
@@ -433,6 +469,10 @@ impl Player {
                     RemoveMarked,
                 );
                 add("全选 / 取消全选", MarkAll);
+                if self.lib.lists.len() > 1 {
+                    add("复制所选到…", Show(TransferTo(Transfer::Copy, None)));
+                    add("移动所选到…", Show(TransferTo(Transfer::Move, None)));
+                }
                 add("返回列表", Back);
                 for (i, path) in self.lib.list().files.iter().enumerate() {
                     add(
@@ -445,8 +485,27 @@ impl Player {
                 add("播放", Play(i));
                 add("上移", Move(i, false));
                 add("下移", Move(i, true));
+                if self.lib.lists.len() > 1 {
+                    add("复制到…", Show(TransferTo(Transfer::Copy, Some(i))));
+                    add("移动到…", Show(TransferTo(Transfer::Move, Some(i))));
+                }
                 add("从列表移除", Remove(i));
                 add("返回列表", Back);
+            }
+            ListActions(i) => {
+                let id = self.lib.lists[i].id;
+                add("添加文件…", Pick(Picker::AppendFiles(id)));
+                add("添加文件夹…", Pick(Picker::AppendFolder(id)));
+                add("重命名播放列表", Show(Name(Some(i))));
+                add("返回列表管理", Back);
+            }
+            TransferTo(_, _) => {
+                for list in &self.lib.lists {
+                    if list.id != self.lib.list().id {
+                        add(&list.name, SendTo(list.id));
+                    }
+                }
+                add("取消", Back);
             }
             Manage => {
                 let i = self.lib.active;
@@ -507,29 +566,28 @@ impl Player {
                 }
             }
             Recent(i) => {
-                let p = self.lib.history[i].clone();
-                if let Some(j) = self.lib.lists.iter().position(|l| l.files.contains(&p)) {
+                let p = self.lib.history.paths[i].clone();
+                if !p.is_file() {
+                    return self.toast("文件已不存在");
+                }
+                if let Some(j) = self.lib.recent_list(&p)
+                    && j != self.lib.active
+                {
                     self.stop();
                     self.lib.active = j
                 }
                 self.dispatch(Action::Files(vec![p]))
             }
-            Clear => {
-                // 仅在结果面板中保留一次撤销机会，关闭后不再持有已清除的路径。
-                let history = std::mem::take(&mut self.lib.history);
-                self.save();
+            Clear { with_progress } => {
+                let cleared = self.lib.clear_history(with_progress);
+                self.persist();
                 self.show(Cleared);
-                self.menu.cleared_history = history;
+                self.menu.cleared_history = cleared;
             }
             UndoClear => {
-                let recent = std::mem::replace(
-                    &mut self.lib.history,
-                    std::mem::take(&mut self.menu.cleared_history),
-                );
-                for path in recent.iter().rev() {
-                    self.lib.record(path);
-                }
-                self.save();
+                self.lib
+                    .undo_clear(std::mem::take(&mut self.menu.cleared_history));
+                self.persist();
                 self.show(History);
             }
             Hardware => {
@@ -556,7 +614,7 @@ impl Player {
                     if k == "audio" {
                         self.lib.audio_language = lang
                     } else {
-                        self.opts.hide_subs = false;
+                        self.lib.hide_subs = false;
                         self.lib.sub_language = lang;
                         self.apply()
                     }
@@ -567,12 +625,34 @@ impl Player {
                 self.shift(a, n);
                 self.menu.panel = from
             }
-            Subtitle => self.choose(false, true),
+            Pick(picker) => self.choose(picker),
+            SendTo(target) => {
+                let TransferTo(op, index) = from else { return };
+                let paths = match index {
+                    Some(i) => [self.lib.list().files[i].clone()].into(),
+                    None => std::mem::take(&mut self.menu.marked),
+                };
+                let count = self.lib.transfer(target, &paths, op);
+                if op == Transfer::Move
+                    && let Some(s) = &self.session
+                    && paths.contains(&s.path)
+                    && let Some(to) = self.lib.index_of(target)
+                {
+                    self.lib.follow_playing(&s.path, to);
+                }
+                self.show(List);
+                self.save();
+                self.toast(match op {
+                    Transfer::Copy => format!("已复制 {count} 项"),
+                    Transfer::Move => format!("已移动 {count} 项"),
+                });
+            }
             External(p) => self.dispatch(Action::Files(vec![p])),
             Switch(i) => {
                 if self.lib.active != i {
                     self.stop();
-                    self.lib.active = i
+                    self.lib.active = i;
+                    self.persist();
                 }
                 self.show(List)
             }
@@ -580,6 +660,7 @@ impl Player {
                 self.stop();
                 self.lib.lists.remove(i);
                 self.lib.active = 0;
+                self.persist();
                 self.show(Manage)
             }
             ConfirmName => {
@@ -603,6 +684,7 @@ impl Player {
                         self.lib.lists.push(library::List::new(name));
                         self.lib.active = self.lib.lists.len() - 1
                     }
+                    self.persist();
                     self.show(List)
                 }
             }
@@ -614,6 +696,7 @@ impl Player {
                 };
                 self.lib.lists.swap(i, j);
                 self.lib.active = j;
+                self.persist();
                 self.show(Manage);
             }
             Move(i, down) => {
@@ -629,6 +712,7 @@ impl Player {
                 } else if l.selected == j {
                     l.selected = i
                 }
+                self.persist();
                 self.show(List)
             }
             Width(delta) => {

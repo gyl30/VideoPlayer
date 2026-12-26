@@ -9,7 +9,7 @@ pub(crate) struct Menu {
     pub scroll: usize,
     pub focus: Option<usize>,
     pub draft: String,
-    pub cleared_history: Vec<PathBuf>,
+    pub cleared_history: crate::library::ClearedHistory,
     pub marked: HashSet<PathBuf>,
     stack: Vec<(Panel, usize, Option<usize>)>,
 }
@@ -180,13 +180,10 @@ impl Player {
                     .filter(|r| r.enabled)
                     .map(|r| r.choice.clone())
                 {
-                    match (&choice, key) {
-                        (Choice::Play(i), "right") if m.panel == Panel::List => {
-                            self.push_panel(Panel::Item(*i))
-                        }
-                        (Choice::Show(_), _) => self.pick(choice),
-                        (_, "right") => {}
-                        _ => self.pick(choice),
+                    if key != "right" || matches!(choice, Choice::Show(_)) {
+                        self.pick(choice)
+                    } else if let Some(panel) = choice.context(m.panel) {
+                        self.push_panel(panel)
                     }
                 }
             }
