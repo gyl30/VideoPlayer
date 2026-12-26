@@ -36,16 +36,19 @@ class media_packet
         avcodec_parameters_free(&codec_par_);
     }
 
-    static std::shared_ptr<media_packet> create_flush(std::optional<double> seek_target = std::nullopt)
+    static std::shared_ptr<media_packet> create_flush(std::optional<double> seek_target = std::nullopt, double audio_shift = 0.0)
     {
         auto pkt = std::make_shared<media_packet>();
         pkt->flush_ = true;
         pkt->seek_target_ = seek_target;
+        pkt->audio_shift_ = audio_shift;
         return pkt;
     }
 
     [[nodiscard]] bool flush() const { return flush_; }
     [[nodiscard]] std::optional<double> seek_target() const { return seek_target_; }
+    // 声音包的时间戳已推后的秒数。
+    [[nodiscard]] double audio_shift() const { return audio_shift_; }
 
     media_packet(const media_packet &) = delete;
     media_packet &operator=(const media_packet &) = delete;
@@ -67,6 +70,7 @@ class media_packet
    private:
     bool flush_ = false;
     std::optional<double> seek_target_;
+    double audio_shift_ = 0.0;
     int serial_ = 0;
     AVPacket *pkt_ = nullptr;
     AVCodecParameters *codec_par_ = nullptr;

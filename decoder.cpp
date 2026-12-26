@@ -1,5 +1,6 @@
 #include "decoder.h"
 #include "log.h"
+#include <algorithm>
 #include <thread>
 #include <chrono>
 
@@ -253,22 +254,52 @@ int64_t decoder::discard_target(std::optional<double> seconds) const
     return av_rescale_q(static_cast<int64_t>(*seconds * AV_TIME_BASE), AV_TIME_BASE_Q, time_base_);
 }
 
-bool decoder::precedes_target(media_frame &frame, int64_t target) const
+// 断裂前的声音全被丢弃时，音频输出看不到断裂，会当作真实空洞一直静音，因此在这里接上。
+// 画面从断裂处或目标处接着播放，两者取后，声音再加上推后的时间才能与它对齐。
+int64_t decoder::bridge_time_break(int64_t timestamp, int64_t target)
 {
-    const int64_t timestamp = frame.timestamp();
-    if (timestamp == AV_NOPTS_VALUE || timestamp >= target)
+    timestamp -= break_offset_;
+    if (discarded_end_ == AV_NOPTS_VALUE)
+    {
+        return timestamp;
+    }
+    const auto ticks = [this](double seconds) { return static_cast<int64_t>(seconds / av_q2d(time_base_)); };
+    const int64_t resumed = target + audio_shift_;
+    const bool forward = timestamp > target + ticks(k_max_gap_seconds);
+    const bool backward = timestamp < discarded_end_ - ticks(k_max_overlap_seconds) && resumed <= discarded_end_;
+    if (!forward && !backward)
+    {
+        return timestamp;
+    }
+    const int64_t position = std::max(discarded_end_, resumed);
+    break_offset_ += timestamp - position;
+    return position;
+}
+
+bool decoder::precedes_target(media_frame &frame, int64_t target)
+{
+    int64_t timestamp = frame.timestamp();
+    const int sample_rate = frame.raw()->sample_rate;
+    if (timestamp == AV_NOPTS_VALUE)
     {
         return false;
     }
-    const int sample_rate = frame.raw()->sample_rate;
     if (video_decoder_ || sample_rate <= 0)
     {
-        return true;
+        return timestamp < target;
     }
 
-    const int64_t skipped_samples = av_rescale_q(target - timestamp, time_base_, AVRational{1, sample_rate});
+    timestamp = bridge_time_break(timestamp, target);
+    frame.set_timestamp(timestamp);
+    if (timestamp >= target)
+    {
+        return false;
+    }
+    const AVRational sample_time{1, sample_rate};
+    const int64_t skipped_samples = av_rescale_q(target - timestamp, time_base_, sample_time);
     if (skipped_samples >= frame.raw()->nb_samples)
     {
+        discarded_end_ = timestamp + av_rescale_q(frame.raw()->nb_samples, sample_time, time_base_);
         return true;
     }
     trim_audio_start(frame, target, static_cast<int>(skipped_samples));
@@ -368,6 +399,9 @@ void decoder::run()
             }
             held_frame.reset();
             discard_until = discard_target(pkt->seek_target());
+            audio_shift_ = discard_until != AV_NOPTS_VALUE ? static_cast<int64_t>(pkt->audio_shift() / av_q2d(time_base_)) : 0;
+            discarded_end_ = AV_NOPTS_VALUE;
+            break_offset_ = 0;
             if (discard_until == AV_NOPTS_VALUE)
             {
                 reached_serial_.store(current_serial);

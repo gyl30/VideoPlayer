@@ -433,7 +433,7 @@ void demuxer::run()
                     }
                     queue->clear();
                     queue->reset();
-                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt);
+                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt, audio_shift_);
                     pkt->set_serial(queue->serial());
                     // 连续跳转会清掉尚未处理的清空包，所以换过流之后每次都附带解码参数。
                     if (queue == audio_queue_ && audio_switched_ && !pkt->set_stream(stream(audio_index_)))

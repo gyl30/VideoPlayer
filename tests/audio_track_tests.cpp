@@ -39,6 +39,8 @@ class audio_track_tests : public QObject
     void delay_moves_sound_data();
     void delay_moves_sound();
     void delay_from_menu();
+    void sound_survives_time_break_data();
+    void sound_survives_time_break();
     void language_is_remembered();
 
    private:
@@ -375,6 +377,36 @@ void audio_track_tests::delay_from_menu()
     action("恢复声音时间")->trigger();
     QVERIFY(!action("恢复声音时间")->isEnabled());
     QTRY_VERIFY(std::abs(offset()) < 0.2);
+}
+
+void audio_track_tests::sound_survives_time_break_data()
+{
+    QTest::addColumn<double>("delay");
+    QTest::addColumn<double>("target");
+    // 目标处应听到的内容在原片中的时刻，断裂发生在第 3 秒。
+    QTest::addColumn<double>("content");
+    QTest::newRow("提前后断裂前的声音全被跳过") << -2.0 << 2.0 << 4.0;
+    QTest::newRow("跳到断开的空白处") << 0.0 << 100.0 << 3.0;
+    QTest::newRow("提前并跳到空白处") << -2.0 << 100.0 << 5.0;
+}
+
+void audio_track_tests::sound_survives_time_break()
+{
+    QFETCH(double, delay);
+    QFETCH(double, target);
+    QFETCH(double, content);
+    const QString media = path("break.nut");
+    const QString shift = "setpts='if(gte(T,3),PTS+1000/TB,PTS)'";
+    make_media({"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=8," + shift, "-f", "lavfi", "-i",
+                "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=8,a" + shift, "-vsync", "passthrough", "-c:v", "mpeg4", "-bf", "0", "-c:a",
+                "pcm_s16le", "-f", "nut", media});
+    playback_session session;
+    QVERIFY(session.open(media.toStdString(), {false, 1.0, 100}));
+    session.set_audio_delay(delay);
+    session.seek(target);
+    QTRY_VERIFY(session.position() > target + 1.0 && session.position() < target + 2.0);
+    const double expected = rising_frequency(content + session.position() - target - 0.1);
+    QVERIFY2(std::abs(heard_frequency() - expected) < 40.0, qPrintable(QString("%1 %2").arg(heard_frequency()).arg(expected)));
 }
 
 void audio_track_tests::language_is_remembered()

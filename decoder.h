@@ -42,7 +42,8 @@ class decoder
     void switch_stream(const media_packet &packet);
     void close_codec_context();
     [[nodiscard]] int64_t discard_target(std::optional<double> seconds) const;
-    [[nodiscard]] bool precedes_target(media_frame &frame, int64_t target) const;
+    [[nodiscard]] bool precedes_target(media_frame &frame, int64_t target);
+    [[nodiscard]] int64_t bridge_time_break(int64_t timestamp, int64_t target);
     [[nodiscard]] std::shared_ptr<media_frame> to_software_frame(const std::shared_ptr<media_frame> &frame) const;
     void wait_for_video(int serial) const;
 
@@ -57,6 +58,10 @@ class decoder
     AVRational time_base_{0, 1};
     // 换流后所用的流，未换过时为 -1。
     int stream_index_ = -1;
+    // 以下三项仅用于跳转后丢弃目标之前的声音，单位为 time_base_。
+    int64_t audio_shift_ = 0;
+    int64_t discarded_end_ = AV_NOPTS_VALUE;
+    int64_t break_offset_ = 0;
     const decoder *video_ = nullptr;
     std::atomic<int> reached_serial_{0};
     bool video_decoder_ = false;
