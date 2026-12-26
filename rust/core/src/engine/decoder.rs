@@ -1,0 +1,123 @@
+use gst::{ElementFactory, ElementFactoryType as Type, glib::ValueArray, prelude::*};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Decode {
+    PreferHardware,
+    Software,
+    Preview,
+}
+
+fn video(factory: &ElementFactory) -> bool {
+    factory.has_type(Type::DECODER | Type::MEDIA_VIDEO)
+}
+
+// 只替换解码器所在的槽位，保持解析器、解复用器及同类解码器的原始优先级。
+fn prefer_hardware(factories: &mut ValueArray) {
+    let (slots, mut decoders): (Vec<_>, Vec<_>) = factories
+        .iter()
+        .enumerate()
+        .filter_map(|(i, value)| {
+            let factory = value.get::<ElementFactory>().ok()?;
+            video(&factory).then_some((i, factory))
+        })
+        .unzip();
+    decoders.sort_by_key(|f| !f.has_type(Type::HARDWARE));
+    for (i, decoder) in slots.into_iter().zip(decoders) {
+        factories[i] = decoder.to_value();
+    }
+}
+
+pub(super) fn configure(pipeline: &gst::Element, mode: Decode) {
+    super::set_flag(
+        pipeline,
+        "force-sw-decoders",
+        mode != Decode::PreferHardware,
+    );
+    if mode != Decode::PreferHardware {
+        return;
+    }
+    pipeline.connect("element-setup", false, |args| {
+        let element = args[1].get::<gst::Element>().ok()?;
+        if element.factory().is_some_and(|f| f.name() == "decodebin") {
+            element.connect("autoplug-sort", false, |args| {
+                let mut factories = args[3]
+                    .get::<ValueArray>()
+                    .expect("autoplug-sort factories");
+                prefer_hardware(&mut factories);
+                Some(factories.into())
+            });
+        }
+        None
+    });
+}
+
+pub(super) fn active(pipeline: &gst::Element) -> Option<ElementFactory> {
+    let bin = pipeline.downcast_ref::<gst::Bin>()?;
+    bin.iterate_recurse()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.factory())
+        .find(video)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Action, Player};
+
+    #[test]
+    #[ignore = "需要 VP_HW_VIDEO 和可用的硬件解码器"]
+    fn hardware_then_software() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::env::var_os("VP_HW_VIDEO").unwrap().into();
+        let mut p = Player::create("decoder_check", dir.path().into(), vec![path]);
+        let wait = |p: &mut Player, hardware: bool| {
+            let start = std::time::Instant::now();
+            loop {
+                p.tick();
+                let s = p.session.as_ref().unwrap();
+                if s.ready
+                    && let Some(pic) = &s.picture
+                    && let Some(decoder) = active(&s.pipeline)
+                    && decoder.has_type(Type::HARDWARE) == hardware
+                {
+                    eprintln!(
+                        "decoder={} frame={}x{} position={}",
+                        decoder.name(),
+                        pic.width,
+                        pic.height,
+                        s.position
+                    );
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 10, "{:?}", s.details);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        wait(&mut p, true);
+        p.dispatch(Action::Toggle);
+        p.dispatch(Action::Seek(0.5));
+        let (before, duration) = p.times();
+        assert!(duration > 0. && (before - duration / 2.).abs() < 0.1);
+        // 模拟硬解器在播放中报告错误。后续会话仍须真实解码同一文件。
+        p.session
+            .as_ref()
+            .unwrap()
+            .bus
+            .post(gst::message::Error::new(
+                gst::StreamError::Decode,
+                "test decode failure",
+            ))
+            .unwrap();
+        wait(&mut p, false);
+        assert!(p.state().paused && p.lib.hardware);
+        assert!((p.times().0 - before).abs() < 0.1);
+        assert!(
+            !p.session
+                .as_mut()
+                .unwrap()
+                .retry_software(&p.lib, &p.opts)
+                .unwrap()
+        );
+    }
+}

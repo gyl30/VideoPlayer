@@ -342,6 +342,18 @@ impl Player {
                 self.advance(true, true);
             }
             Event::Error(e) => {
+                let restore = s.ready.then_some(s.position);
+                match s.retry_software(&self.lib, &self.opts) {
+                    Ok(true) => {
+                        if let Some(position) = restore {
+                            self.start_at = StartFrom::Restore(position);
+                        }
+                        self.toast("硬件解码失败，正在改用软件解码");
+                        return;
+                    }
+                    Err(error) => eprintln!("软件解码重试失败  {error}"),
+                    Ok(false) => {}
+                }
                 if s.sub.is_some() && !s.ready {
                     self.reload(None);
                     self.toast(format!("字幕载入失败，已尝试仅打开媒体  {e}"));

@@ -1,6 +1,8 @@
+mod decoder;
 mod timeline;
 use crate::{hdr::ToneMap, library::Library};
 use anyhow::{Context, Result, ensure};
+use decoder::Decode;
 use gst::{ClockTime, MessageView, prelude::*};
 use gst_video::{VideoFormat, VideoOrientationMethod as Orientation, prelude::*};
 use std::{
@@ -153,7 +155,7 @@ pub struct Session {
     shown_start: Option<f64>,
     timeline: timeline::Timeline,
     step_speed: f64,
-    preview: bool,
+    decode: Decode,
 }
 
 fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
@@ -201,6 +203,25 @@ impl Session {
         paused: bool,
         preview: bool,
     ) -> Result<Self> {
+        let mode = if preview {
+            Decode::Preview
+        } else if lib.hardware {
+            Decode::PreferHardware
+        } else {
+            Decode::Software
+        };
+        Self::start(path, sub, lib, opts, paused, mode)
+    }
+
+    fn start(
+        path: PathBuf,
+        sub: Option<crate::subtitle::ExternalSubtitle>,
+        lib: &Library,
+        opts: &Options,
+        paused: bool,
+        decode: Decode,
+    ) -> Result<Self> {
+        let preview = decode == Decode::Preview;
         gst::init()?;
         let pipeline = gst::ElementFactory::make("playbin")
             .property("uri", uri(&path)?)
@@ -221,7 +242,7 @@ impl Session {
         set_flag(&pipeline, "video", true);
         set_flag(&pipeline, "audio", !preview);
         set_flag(&pipeline, "deinterlace", lib.deinterlace);
-        set_flag(&pipeline, "force-sw-decoders", !lib.hardware || preview);
+        decoder::configure(&pipeline, decode);
         if let Some(s) = &sub {
             pipeline.set_property("suburi", uri(s.path())?)
         }
@@ -253,11 +274,30 @@ impl Session {
             shown_start: None,
             timeline: timeline::Timeline::default(),
             step_speed: 1.,
-            preview,
+            decode,
         };
         s.apply(lib, opts);
         s.pause(paused)?;
         Ok(s)
+    }
+
+    pub fn retry_software(&mut self, lib: &Library, opts: &Options) -> Result<bool> {
+        if self.decode != Decode::PreferHardware
+            || !decoder::active(&self.pipeline)
+                .is_some_and(|f| f.has_type(gst::ElementFactoryType::HARDWARE))
+        {
+            return Ok(false);
+        }
+        self.pipeline.set_state(gst::State::Null)?;
+        *self = Self::start(
+            self.path.clone(),
+            self.sub.take(),
+            lib,
+            opts,
+            self.paused,
+            Decode::Software,
+        )?;
+        Ok(true)
     }
 
     pub fn apply(&self, lib: &Library, opts: &Options) {
@@ -268,7 +308,11 @@ impl Session {
             .set_property("av-offset", i64::from(opts.audio_delay) * 1_000_000);
         self.pipeline
             .set_property("text-offset", i64::from(opts.sub_delay) * 1_000_000);
-        set_flag(&self.pipeline, "text", !self.preview && !lib.hide_subs);
+        set_flag(
+            &self.pipeline,
+            "text",
+            self.decode != Decode::Preview && !lib.hide_subs,
+        );
         set_flag(&self.pipeline, "deinterlace", lib.deinterlace);
     }
     pub fn pause(&mut self, paused: bool) -> Result<()> {
@@ -407,6 +451,15 @@ impl Session {
                     }
                 }
                 MessageView::AsyncDone(..) if !self.ready => {
+                    if let Some(factory) = decoder::active(&self.pipeline) {
+                        let kind = if factory.has_type(gst::ElementFactoryType::HARDWARE) {
+                            "硬件"
+                        } else {
+                            "软件"
+                        };
+                        self.details
+                            .insert(0, format!("视频解码  {kind} · {}", factory.name()));
+                    }
                     self.ready = true;
                     self.update_position();
                     return Some(Event::Ready);
