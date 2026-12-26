@@ -93,7 +93,20 @@ impl Canvas {
         };
         if tw + 0.5 < w || th + 0.5 < h {
             let bg = crate::ambient::background(pic);
+            // 整像素内区由不透明视频覆盖。边缘仍绘制背景，保留亚像素混合。
+            self.cr.save()?;
+            // 预览图可能落在半像素位置，沿用完整背景，避免二次裁剪。
+            if self.cr.matrix() == cairo::Matrix::identity() {
+                let x = ((w - tw) * 0.5).ceil();
+                let y = ((h - th) * 0.5).ceil();
+                self.cr.rectangle(0., 0., w, h);
+                self.cr
+                    .rectangle(x, y, (w - 2. * x).max(0.), (h - 2. * y).max(0.));
+                self.cr.set_fill_rule(cairo::FillRule::EvenOdd);
+                self.cr.clip();
+            }
             self.paint(&bg, w, h, w, h)?;
+            self.cr.restore()?;
         }
         self.paint(pic, w, h, tw, th)
     }
@@ -115,7 +128,7 @@ impl Canvas {
 }
 fn surface(p: &Picture) -> Result<ImageSurface> {
     Ok(ImageSurface::create_for_data(
-        p.bgra.clone(),
+        p.bgra.to_vec(),
         Format::Rgb24,
         p.width,
         p.height,
@@ -142,7 +155,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         && let Some(pic) = p.session.as_ref().and_then(|s| s.picture.as_ref())
         && (pic.width as u32, pic.height as u32) == (width, height)
     {
-        return Ok(frame(width, height, pic.bgra.clone()));
+        return Ok(frame(width, height, &pic.bgra));
     }
     let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
     let cr = Context::new(&canvas)?;
@@ -353,17 +366,39 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         c.text(msg, 26., h - 41., width - 26., 15., 0xffffff);
     }
     drop(c);
-    Ok(frame(width, height, canvas.data()?.to_vec()))
+    Ok(frame(width, height, &canvas.data()?))
 }
 
-fn frame(width: u32, height: u32, mut rgba: Vec<u8>) -> Frame {
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        pixel[3] = 255
-    }
+fn frame(width: u32, height: u32, bgra: &[u8]) -> Frame {
+    let rgba = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[b, g, r, _]| [r, g, b, 255])
+        .collect::<Vec<_>>()
+        .into_flattened();
     Frame {
         width,
         height,
         rgba,
+    }
+}
+
+#[test]
+fn frame_preserves_rgb_and_forces_opaque_alpha() {
+    for width in 1..=65 {
+        let pixels: Vec<_> = (0..width * 7)
+            .flat_map(|i| [i as u8, (i * 7) as u8, (255 - i) as u8, (i * 3) as u8])
+            .collect();
+        let out = frame(width as u32, 7, &pixels);
+        assert_eq!(out.rgba.len(), pixels.len());
+        for (a, b) in pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(out.rgba.as_chunks::<4>().0)
+        {
+            assert_eq!(*b, [a[2], a[1], a[0], 255]);
+        }
     }
 }

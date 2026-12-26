@@ -8,7 +8,6 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QMimeData>
-#include <QProcess>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -21,6 +20,7 @@
 #include <cstring>
 #include <memory>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "playlist_store.h"
 
@@ -86,11 +86,7 @@ class playlist_ui_tests : public QObject
 
 void playlist_ui_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
     short_path_ = directory_.filePath("short.wav");
@@ -104,10 +100,7 @@ void playlist_ui_tests::initTestCase()
     };
     for (const QStringList &command : commands)
     {
-        QProcess ffmpeg;
-        ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + command);
-        QVERIFY(ffmpeg.waitForFinished());
-        QCOMPARE(ffmpeg.exitCode(), 0);
+        media_fixture::run_ffmpeg(command);
     }
     QVERIFY(QFile::copy(long_path_, other_path_));
 

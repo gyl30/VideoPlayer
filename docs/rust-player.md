@@ -119,3 +119,22 @@ VP_UI_CASES=4096 cargo test --locked -p player-core ui_tests
 - 共享菜单和列表采用画面浮层。列表通过菜单调宽和批量选择，标题栏、控件外观、输入法和无障碍支持随框架而异。Floem 切换全屏和置顶时会重建窗口并保留播放会话。
 - 视频帧经过 CPU 转换和合成。HDR 映射到 SDR。高分辨率播放的性能与 C++ OpenGL 路径尚未做对比。时间戳不可用或无法建立局部时间轴时，后退一帧按标称帧率估算。ASS 排版、图形字幕和硬件解码取决于系统插件。
 - 主要验证环境是 Linux X11。原生 Wayland 下部分窗口操作受合成器和工具包限制。其他操作系统、真实音频设备、硬件解码及所有输入法组合尚未验证。
+
+## 离线解码与渲染基准
+
+下列命令生成 180 帧无音轨的 1080p VP8 测试视频。需要安装 GStreamer 工具和 VP8 编码插件。
+
+```sh
+export VP_BENCH_VIDEO="$(mktemp -d)/movie.webm"
+export VP_BENCH_FRAMES=180
+gst-launch-1.0 -q videotestsrc num-buffers=180 pattern=ball ! \
+    video/x-raw,width=1920,height=1080,framerate=30/1 ! \
+    vp8enc threads=4 deadline=1 ! webmmux ! filesink location="$VP_BENCH_VIDEO"
+for size in 960x540 1280x800 1920x1080; do
+    VP_BENCH_SIZE="$size" cargo test --locked -p player-core engine::decode_and_render -- --ignored --nocapture
+done
+```
+
+计时从打开会话开始，包含解复用、解码、像素转换、按需缩放与环境光、输出 RGBA。测试关闭视频时钟同步并禁止丢帧，帧数不符会失败。只用无音轨视频，避免时钟同步限制吞吐量。测试不含窗口合成和显示，不能据此推算真实播放帧率。
+
+另行设置 `VP_BENCH_VERIFY=1` 可对所有输出帧的 RGBA 字节按顺序累计校验。使用同一个视频文件、同一 Rust 工具链和插件版本比较。校验会额外耗时，应和计时分开。测试结果和验证范围见[播放性能与不变量](invariants.md)。

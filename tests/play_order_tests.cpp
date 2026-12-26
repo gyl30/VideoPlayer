@@ -77,16 +77,31 @@ void play_order_tests::shuffle_plays_each_file_once()
 
 void play_order_tests::shuffle_goes_back_the_same_way()
 {
-    const QStringList paths = {"a", "b", "c", "d", "e", "f"};
-    play_navigator navigator;
-    navigator.set_order(play_order::shuffle);
-    const int first = 0;
-    QCOMPARE(navigator.previous_row(paths, first), -1);
-    const int second = navigator.next_row(paths, first);
-    const int third = navigator.next_row(paths, second);
-    QCOMPARE(navigator.previous_row(paths, third), second);
-    QCOMPARE(navigator.previous_row(paths, second), first);
-    QCOMPARE(navigator.next_row(paths, first), second);
+    QStringList paths;
+    for (int size = 1; size <= 16; ++size)
+    {
+        paths.append(QString::number(size));
+        for (int start = 0; start < size; ++start)
+        {
+            play_navigator navigator;
+            navigator.set_order(play_order::shuffle);
+            QList<int> history = {start};
+            QCOMPARE(navigator.previous_row(paths, start), -1);
+            while (history.size() < size)
+            {
+                const int row = navigator.next_row(paths, history.last());
+                QVERIFY(row >= 0 && row < size && !history.contains(row));
+                history.append(row);
+            }
+            while (history.size() > 1)
+            {
+                const int row = history.takeLast();
+                QVERIFY(navigator.has_next(paths, row));
+                QCOMPARE(navigator.previous_row(paths, row), history.last());
+                QCOMPARE(navigator.next_row(paths, history.last()), row);
+            }
+        }
+    }
 }
 
 void play_order_tests::shuffle_continues_after_chosen_file()
@@ -113,6 +128,13 @@ void play_order_tests::shuffle_continues_after_chosen_file()
 void play_order_tests::shuffle_adapts_to_list_changes()
 {
     play_navigator navigator;
+    navigator.set_order(play_order::shuffle);
+    // 旧配置中可能有同一路径的多份记录，随机播放按文件去重。
+    const QStringList duplicates = {"a", "a"};
+    QVERIFY(!navigator.has_next(duplicates, 0));
+    QCOMPARE(navigator.next_row(duplicates, 0), -1);
+    QCOMPARE(navigator.previous_row(duplicates, 0), -1);
+    QCOMPARE(navigator.next_row({"a", "a", "b"}, 0), 2);
     navigator.set_order(play_order::shuffle);
     QStringList paths = {"a", "b", "c"};
     int row = navigator.next_row(paths, 0);

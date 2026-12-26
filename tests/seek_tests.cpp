@@ -1,6 +1,5 @@
 #include <QApplication>
 #include <QLabel>
-#include <QProcess>
 #include <QSettings>
 #include <QSlider>
 #include <QTemporaryDir>
@@ -9,6 +8,7 @@
 #include <cmath>
 #include <thread>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "playback_session.h"
 #include "playlist_store.h"
@@ -54,14 +54,6 @@ constexpr double k_last_level = 242.0;
 constexpr int k_frame_count = 120;
 constexpr int k_duration = 12;
 
-void run_ffmpeg(const QStringList &arguments)
-{
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-v", "error", "-y"} + arguments);
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
-}
-
 int label_seconds(main_window &window)
 {
     const QString text = window.findChild<QLabel *>("timeLabel")->text().left(8);
@@ -71,11 +63,7 @@ int label_seconds(main_window &window)
 
 void seek_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
     media_path_ = directory_.filePath("media.mkv");
@@ -88,12 +76,35 @@ void seek_tests::initTestCase()
     const QStringList video = {"-f", "lavfi", "-i", "color=black:size=64x48:rate=10:duration=12,format=yuv420p,geq=lum='16+1.75*N':cb=128:cr=128"};
     const QStringList audio = {"-f", "lavfi", "-i", "sine=duration=12"};
     const QStringList encode = {"-c:v", "mpeg4", "-q:v", "1", "-g", "100", "-bf", "2", "-sc_threshold", "1000000000"};
-    run_ffmpeg(video + audio + encode + QStringList{"-c:a", "aac", media_path_});
-    run_ffmpeg({"-i", media_path_, "-c", "copy", "-an", video_only_path_});
-    run_ffmpeg(video + audio + encode + QStringList{"-c:a", "mp2", "-output_ts_offset", "100", offset_path_});
-    run_ffmpeg({"-f", "lavfi", "-i", "color=black:size=64x48:rate=1:duration=30,format=yuv420p,geq=lum='16+7*N':cb=128:cr=128",
-                "-f", "lavfi", "-i", "sine=duration=30", "-c:v", "mpeg4", "-q:v", "1", "-c:a", "aac", low_rate_path_});
-    run_ffmpeg({"-f", "lavfi", "-i", "aevalsrc=t/20:sample_rate=44100:duration=10", "-c:a", "flac", "-sample_fmt", "s16", "-frame_size", "4096", ramp_path_});
+    media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "aac", media_path_});
+    media_fixture::run_ffmpeg({"-i", media_path_, "-c", "copy", "-an", video_only_path_});
+    media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "mp2", "-output_ts_offset", "100", offset_path_});
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "color=black:size=64x48:rate=1:duration=30,format=yuv420p,geq=lum='16+7*N':cb=128:cr=128",
+                               "-f",
+                               "lavfi",
+                               "-i",
+                               "sine=duration=30",
+                               "-c:v",
+                               "mpeg4",
+                               "-q:v",
+                               "1",
+                               "-c:a",
+                               "aac",
+                               low_rate_path_});
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "aevalsrc=t/20:sample_rate=44100:duration=10",
+                               "-c:a",
+                               "flac",
+                               "-sample_fmt",
+                               "s16",
+                               "-frame_size",
+                               "4096",
+                               ramp_path_});
 }
 
 void seek_tests::set_media(const QString &path)

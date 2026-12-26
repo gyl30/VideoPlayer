@@ -2847,7 +2847,7 @@ void main_window::update_playlist_buttons()
     const auto [playlist_id, row] = current_playlist_position();
     const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id);
     btn_backward_->setEnabled(entry != nullptr && navigator_.previous_row(entry->paths, row) >= 0);
-    btn_forward_->setEnabled(entry != nullptr && navigator_.next_row(entry->paths, row) >= 0);
+    btn_forward_->setEnabled(entry != nullptr && navigator_.has_next(entry->paths, row));
     status_timer_->start();
 
     const bool open = is_playlist_open();

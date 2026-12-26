@@ -170,6 +170,22 @@ impl List {
         self.positions.retain(|path, _| !paths.contains(path));
         self.selected = before.min(self.files.len().saturating_sub(1));
     }
+    pub fn navigation(&self, order: Order) -> (bool, bool) {
+        if self.files.len() < 2 {
+            return (false, false);
+        }
+        match order {
+            Order::All => (true, true),
+            Order::Shuffle => {
+                let current = &self.files[self.selected];
+                (
+                    self.shuffled.first().is_some_and(|p| p != current),
+                    self.files.iter().any(|p| p != current),
+                )
+            }
+            _ => (self.selected > 0, self.selected + 1 < self.files.len()),
+        }
+    }
     pub fn adjacent(&mut self, order: Order, forward: bool, automatic: bool) -> Option<usize> {
         let current = self.files.get(self.selected)?;
         let n = self.files.len();
@@ -185,13 +201,11 @@ impl List {
             return None;
         }
         if order == Order::Shuffle {
-            let available: HashSet<_> = self.files.iter().collect();
-            self.shuffled.retain(|p| available.contains(p));
-            let known: HashSet<_> = self.shuffled.iter().collect();
+            let mut known: HashSet<_> = self.shuffled.iter().collect();
             let mut new: Vec<_> = self
                 .files
                 .iter()
-                .filter(|p| !known.contains(p) && p != &current)
+                .filter(|p| p != &current && known.insert(*p))
                 .cloned()
                 .collect();
             new.shuffle(&mut rand::rng());
@@ -200,7 +214,11 @@ impl List {
             }
             self.shuffled.extend(new);
             let index = self.shuffled.iter().position(|p| p == current)?;
-            if forward && index + 1 == n {
+            // 读取到重复路径时，随机序列可能比列表短。
+            if self.shuffled.len() < 2 {
+                return automatic.then_some(self.selected);
+            }
+            if forward && index + 1 == self.shuffled.len() {
                 self.shuffled.rotate_right(1);
                 self.shuffled[1..].shuffle(&mut rand::rng());
                 return self.files.iter().position(|p| p == &self.shuffled[1]);
@@ -326,7 +344,51 @@ mod tests {
         assert!(argument("https://example.invalid/movie.mp4").is_none());
     }
     #[test]
+    fn removal_preserves_surviving_files_and_positions() {
+        let paths: Vec<_> = (0..7).map(|i| PathBuf::from(i.to_string())).collect();
+        for mask in 0..1 << paths.len() {
+            let (removed, kept): (Vec<_>, Vec<_>) = paths
+                .iter()
+                .enumerate()
+                .partition(|(i, _)| mask & (1 << i) != 0);
+            let removed: HashSet<_> = removed.into_iter().map(|(_, p)| p.clone()).collect();
+            for selected in 0..paths.len() {
+                let mut list = List::default();
+                list.add([paths.clone(), paths.clone()].concat());
+                list.selected = selected;
+                list.positions = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (p.clone(), i as u64))
+                    .collect();
+                list.adjacent(Order::Shuffle, true, false);
+                list.remove(&removed);
+                let target = kept
+                    .iter()
+                    .find(|(i, _)| *i >= selected)
+                    .or_else(|| kept.last());
+                assert_eq!(list.files.get(list.selected), target.map(|(_, p)| *p));
+                assert!(list.files.iter().eq(kept.iter().map(|(_, p)| *p)));
+                assert_eq!(list.positions.len(), kept.len());
+                for &(i, path) in &kept {
+                    assert_eq!(list.positions[path], i as u64);
+                }
+                assert!(list.shuffled.iter().all(|p| list.files.contains(p)));
+            }
+        }
+    }
+
+    #[test]
     fn order_distinguishes_manual_and_automatic() {
+        let mut duplicates = List {
+            files: vec!["a".into(), "a".into()],
+            ..List::default()
+        };
+        assert_eq!(duplicates.navigation(Order::Shuffle), (false, false));
+        assert_eq!(duplicates.adjacent(Order::Shuffle, true, false), None);
+        duplicates.files.push("b".into());
+        assert_eq!(duplicates.adjacent(Order::Shuffle, true, false), Some(2));
+
         let mut l = List::default();
         l.add(["a", "b", "c", "b"].map(PathBuf::from).into());
         assert_eq!(l.files.len(), 3);

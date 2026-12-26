@@ -35,22 +35,39 @@ void play_navigator::set_order(play_order order)
     position_ = 0;
 }
 
-int play_navigator::next_row(const QStringList &paths, int row)
+bool play_navigator::has_next(const QStringList &paths, int row) const
 {
-    if (!is_valid_row(paths, row))
+    if (!is_valid_row(paths, row) || paths.size() < 2)
     {
-        return -1;
+        return false;
     }
     if (order_ == play_order::shuffle)
     {
-        sync_shuffled(paths, paths[row]);
-        return shuffled_.size() > 1 ? static_cast<int>(paths.indexOf(shuffled_[position_ + 1])) : -1;
+        return std::any_of(paths.cbegin(), paths.cend(), [&](const QString &path) { return path != paths[row]; });
     }
-    if (row + 1 < paths.size())
+    return order_ == play_order::repeat_all || row + 1 < paths.size();
+}
+
+int play_navigator::next_row(const QStringList &paths, int row)
+{
+    if (!has_next(paths, row))
     {
-        return row + 1;
+        return -1;
     }
-    return order_ == play_order::repeat_all && paths.size() > 1 ? 0 : -1;
+    if (order_ != play_order::shuffle)
+    {
+        return row + 1 < paths.size() ? row + 1 : 0;
+    }
+    sync_shuffled(paths, paths[row]);
+    // 只有实际跨轮前进才重排。查询按钮状态或后退不能丢失上一项。
+    if (position_ + 1 == shuffled_.size())
+    {
+        shuffled_.removeLast();
+        shuffle_paths(shuffled_);
+        shuffled_.prepend(paths[row]);
+        position_ = 0;
+    }
+    return static_cast<int>(paths.indexOf(shuffled_[position_ + 1]));
 }
 
 int play_navigator::previous_row(const QStringList &paths, int row)
@@ -89,6 +106,15 @@ int play_navigator::following_row(const QStringList &paths, int row)
 void play_navigator::sync_shuffled(const QStringList &paths, const QString &current)
 {
     const path_set available(paths.cbegin(), paths.cend());
+    if (shuffled_.isEmpty())
+    {
+        shuffled_ = QStringList(available.cbegin(), available.cend());
+        shuffled_.removeOne(current);
+        shuffle_paths(shuffled_);
+        shuffled_.prepend(current);
+        position_ = 0;
+        return;
+    }
     for (qsizetype index = shuffled_.size() - 1; index >= 0; --index)
     {
         if (available.count(shuffled_[index]) == 0)
@@ -129,14 +155,5 @@ void play_navigator::sync_shuffled(const QStringList &paths, const QString &curr
         {
             shuffled_.insert(position_ + 1 + QRandomGenerator::global()->bounded(shuffled_.size() - position_), path);
         }
-    }
-
-    // 一轮播完后重新打乱，当前文件不会紧接着重复。
-    if (position_ + 1 == shuffled_.size() && shuffled_.size() > 1)
-    {
-        shuffled_.removeAt(position_);
-        shuffle_paths(shuffled_);
-        shuffled_.prepend(current);
-        position_ = 0;
     }
 }

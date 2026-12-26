@@ -4,6 +4,7 @@
 #include <QSlider>
 #include <QTemporaryDir>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "thumbnail_reader.h"
 
@@ -24,7 +25,6 @@ class preview_tests : public QObject
     void sound_has_no_picture();
 
    private:
-    void make_media(const QStringList &arguments) const;
     [[nodiscard]] QString path(const QString &name) const { return directory_.filePath(name); }
     void hover(double ratio) const;
     [[nodiscard]] QLabel *preview() const { return slider()->window()->findChild<QLabel *>("seekPreview"); }
@@ -36,30 +36,33 @@ class preview_tests : public QObject
     QSlider *slider_ = nullptr;
 };
 
-void preview_tests::make_media(const QStringList &arguments) const
-{
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
-}
-
 void preview_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("off");
 
     // 前 10 秒红色，后 10 秒蓝色。
-    make_media({"-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=10[a];color=blue:s=320x180:r=25:d=10[b];[a][b]concat", "-f", "lavfi", "-i",
-                "sine=duration=20", "-c:v", "mpeg4", "-g", "25", "-q:v", "2", "-c:a", "aac", path("color.mkv")});
-    make_media({"-i", path("color.mkv"), "-c:v", "mpeg2video", "-g", "25", "-q:v", "2", "-c:a", "mp2", path("color.ts")});
-    make_media({"-i", path("color.mkv"), "-c", "copy", path("color.mp4")});
-    make_media({"-i", path("color.mkv"), "-vf", "setsar=2/1", "-c:v", "mpeg4", "-an", path("wide.mkv")});
-    make_media({"-i", path("color.mkv"), "-vn", "-c", "copy", path("sound.mka")});
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "color=red:s=320x180:r=25:d=10[a];color=blue:s=320x180:r=25:d=10[b];[a][b]concat",
+                               "-f",
+                               "lavfi",
+                               "-i",
+                               "sine=duration=20",
+                               "-c:v",
+                               "mpeg4",
+                               "-g",
+                               "25",
+                               "-q:v",
+                               "2",
+                               "-c:a",
+                               "aac",
+                               path("color.mkv")});
+    media_fixture::run_ffmpeg({"-i", path("color.mkv"), "-c:v", "mpeg2video", "-g", "25", "-q:v", "2", "-c:a", "mp2", path("color.ts")});
+    media_fixture::run_ffmpeg({"-i", path("color.mkv"), "-c", "copy", path("color.mp4")});
+    media_fixture::run_ffmpeg({"-i", path("color.mkv"), "-vf", "setsar=2/1", "-c:v", "mpeg4", "-an", path("wide.mkv")});
+    media_fixture::run_ffmpeg({"-i", path("color.mkv"), "-vn", "-c", "copy", path("sound.mka")});
 }
 
 void preview_tests::shows_requested_picture_data()

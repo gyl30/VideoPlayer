@@ -70,7 +70,7 @@ impl Player {
             .collect();
         Self::create(id, dir, paths)
     }
-    fn create(id: &str, dir: PathBuf, paths: Vec<PathBuf>) -> Self {
+    pub(crate) fn create(id: &str, dir: PathBuf, paths: Vec<PathBuf>) -> Self {
         let desktop = Desktop::new(id, &dir, &paths);
         let lib = Library::load(&dir);
         let mut p = Self {
@@ -145,15 +145,13 @@ impl Player {
         let video = self.has_video();
         let list = self.lib.list();
         let count = list.files.len();
-        let wrap = count > 1 && matches!(self.lib.order, Order::All | Order::Shuffle);
         let state = &mut self.state;
         state.menu_open = self.menu.panel != Panel::Closed;
         state.muted = self.opts.muted;
         state.video = video;
         state.can_play = count > 0 || self.session.is_some();
         state.can_seek = dur > 0.;
-        state.can_previous = wrap || list.selected > 0;
-        state.can_next = wrap || list.selected + 1 < count;
+        (state.can_previous, state.can_next) = list.navigation(self.lib.order);
         state.compact = self.size.0 < player_ui::layout::COMPACT_WIDTH;
         state.playing = self.session.is_some();
         state.paused = paused;
@@ -408,8 +406,8 @@ impl Player {
                 self.toast(e.to_string())
             } else {
                 #[cfg(target_os = "linux")]
-                if let Some(s) = &self.desktop.service {
-                    s.seeked(t)
+                if let Some(service) = &self.desktop.service {
+                    service.seeked(s.position)
                 }
                 self.dirty = true
             }

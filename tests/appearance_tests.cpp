@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 #include "icon_loader.h"
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "message_dialog.h"
 #include "theme.h"
@@ -72,11 +73,7 @@ int brightest_pixel(QWidget *widget)
 
 void appearance_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 }
 
@@ -114,6 +111,14 @@ void appearance_tests::mute_button_restores_volume()
     QVERIFY(mute->grab().toImage() != audible);
     mute->click();
     QCOMPARE(volume()->value(), 35);
+    for (int level = 1; level <= 150; ++level)
+    {
+        volume()->change_value(level);
+        mute->click();
+        QCOMPARE(volume()->value(), 0);
+        mute->click();
+        QCOMPARE(volume()->value(), level);
+    }
 }
 
 void appearance_tests::low_volume_is_visible()
@@ -436,17 +441,24 @@ void appearance_tests::control_bar_is_stable()
 {
     QFETCH(QString, theme_name);
     choose_theme(theme_name);
-    window_->resize(window_->minimumSize());
-    QCoreApplication::processEvents();
     const auto *play = window_->findChild<QPushButton *>("playButton");
-    const int center = play->mapTo(window_.get(), play->rect().center()).x();
-    QVERIFY2(std::abs(center - window_->rect().center().x()) <= 1, qPrintable(QString::number(center)));
+    const int minimum = window_->minimumWidth();
+    for (const int width : {minimum, minimum + 1, minimum + 37, 1080, 1601})
+    {
+        window_->resize(width, window_->minimumHeight());
+        QCoreApplication::processEvents();
+        const int center = play->mapTo(window_.get(), play->rect().center()).x();
+        QVERIFY2(std::abs(center - window_->rect().center().x()) <= 1, qPrintable(QString::number(center)));
 
-    // 倍速文字长短不同，不应推动旁边的控件。
-    const int volume_left = volume()->mapTo(window_.get(), QPoint()).x();
-    choose_theme("1.25x");
-    QCoreApplication::processEvents();
-    QCOMPARE(volume()->mapTo(window_.get(), QPoint()).x(), volume_left);
+        // 文案切换不应推动相邻控件。
+        const int left = volume()->mapTo(window_.get(), QPoint()).x();
+        for (const auto *rate : {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"})
+        {
+            choose_theme(rate);
+            QCoreApplication::processEvents();
+            QCOMPARE(volume()->mapTo(window_.get(), QPoint()).x(), left);
+        }
+    }
 }
 
 QTEST_MAIN(appearance_tests)

@@ -13,6 +13,7 @@
 #include <vector>
 #include "launch_request.h"
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "media_files.h"
 #include "playback_session.h"
@@ -57,21 +58,13 @@ class launch_tests : public QObject
 
 void launch_tests::initTestCase()
 {
-    QVERIFY(media_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, media_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, media_.path());
-    QSettings settings("gyl30", "VideoPlayer");
-    QVERIFY(settings.fileName().startsWith(media_.path()));
+    QVERIFY(media_fixture::isolate_settings(media_));
     set_level("warn");
 
     QVERIFY(QDir(media_.path()).mkpath("影片 目录/sub"));
     first_path_ = media_.filePath("影片 目录/第一 100%#1.wav");
     second_path_ = media_.filePath("second.wav");
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", {"-v", "error", "-f", "lavfi", "-i", "sine=duration=60", "-y", second_path_});
-    QVERIFY(ffmpeg.waitForFinished());
-    QCOMPARE(ffmpeg.exitCode(), 0);
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "sine=duration=60", second_path_});
     QVERIFY(QFile::copy(second_path_, first_path_));
     QVERIFY(QFile::copy(second_path_, media_.filePath("影片 目录/sub/nested.wav")));
     QFile text(media_.filePath("影片 目录/note.txt"));
@@ -364,11 +357,8 @@ void launch_tests::finds_recorded_video()
         const QString path = directory.filePath(name);
         const QString codec = name.endsWith("wmv") ? "wmv2" : (name.endsWith("m4v") ? "mpeg4" : "mpeg2video");
         const QStringList container = name.endsWith("m4v") ? QStringList{"-f", "mp4"} : QStringList();
-        QProcess ffmpeg;
-        const QStringList source{"-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1", "-c:v", codec};
-        ffmpeg.start("ffmpeg", source + container + QStringList{path});
-        QVERIFY(ffmpeg.waitForFinished());
-        QCOMPARE(ffmpeg.exitCode(), 0);
+        const QStringList source{"-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1", "-c:v", codec};
+        media_fixture::run_ffmpeg(source + container + QStringList{path});
         playback_session session;
         QVERIFY2(session.open(path.toStdString(), {}), qPrintable(name));
         QVERIFY(session.has_video());

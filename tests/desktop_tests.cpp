@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "mpris_service.h"
 #include "playlist_store.h"
@@ -90,11 +91,7 @@ class desktop_tests : public QObject
 
 void desktop_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
     // 使用私有的会话总线，不影响正在使用的桌面。
@@ -114,10 +111,7 @@ void desktop_tests::initTestCase()
     for (const QStringList &command : {QStringList{"testsrc2=size=64x48:rate=10:duration=60", "-c:v", "mpeg4", video_path_},
                                        QStringList{"sine=duration=30", audio_path_}})
     {
-        QProcess ffmpeg;
-        ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"} + command);
-        QVERIFY(ffmpeg.waitForFinished());
-        QCOMPARE(ffmpeg.exitCode(), 0);
+        media_fixture::run_ffmpeg(QStringList{"-f", "lavfi", "-i"} + command);
     }
 }
 

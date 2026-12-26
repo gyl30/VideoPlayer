@@ -5,6 +5,7 @@
 #include <QSlider>
 #include <QTemporaryDir>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "media_files.h"
 #include "playback_session.h"
@@ -116,7 +117,6 @@ class subtitle_tests : public QObject
 
    private:
     QString write_file(const QString &name, const QByteArray &content) const;
-    void run_ffmpeg(const QStringList &arguments) const;
     void open_window(const QString &media_path);
     [[nodiscard]] bool drop(const QString &path) const;
     [[nodiscard]] QWidget *overlay() const;
@@ -139,45 +139,50 @@ QString subtitle_tests::write_file(const QString &name, const QByteArray &conten
     return path;
 }
 
-void subtitle_tests::run_ffmpeg(const QStringList &arguments) const
-{
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
-}
-
 void subtitle_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
-    run_ffmpeg({"-f", "lavfi", "-i", "color=c=gray:size=640x360:rate=10:duration=30", "-c:v", "mpeg4", "-g", "10", directory_.filePath("plain.mkv")});
+    media_fixture::run_ffmpeg(
+        {"-f", "lavfi", "-i", "color=c=gray:size=640x360:rate=10:duration=30", "-c:v", "mpeg4", "-g", "10", directory_.filePath("plain.mkv")});
     const QString first = write_file("first.txt", "1\n00:00:00,000 --> 00:00:10,000\nfirst early\n\n2\n00:00:20,000 --> 00:00:29,000\nfirst late\n");
     const QString second = write_file("second.txt", "1\n00:00:00,000 --> 00:00:29,000\nsecond\n");
     const QStringList inputs{"-i", directory_.filePath("plain.mkv"), "-f", "srt", "-i", first, "-f", "srt", "-i", second};
     const QStringList maps{
         "-map", "0:v", "-map", "1", "-map", "2", "-c:v", "copy", "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=chi"};
-    run_ffmpeg(inputs + maps + QStringList{"-disposition:s:0", "0", "-disposition:s:1", "default", "-c:s", "srt", directory_.filePath("srt.mkv")});
-    run_ffmpeg(inputs + maps + QStringList{"-c:s", "ass", directory_.filePath("ass.mkv")});
-    run_ffmpeg(inputs + maps + QStringList{"-c:s", "mov_text", directory_.filePath("text.mp4")});
+    media_fixture::run_ffmpeg(inputs + maps +
+                              QStringList{"-disposition:s:0", "0", "-disposition:s:1", "default", "-c:s", "srt", directory_.filePath("srt.mkv")});
+    media_fixture::run_ffmpeg(inputs + maps + QStringList{"-c:s", "ass", directory_.filePath("ass.mkv")});
+    media_fixture::run_ffmpeg(inputs + maps + QStringList{"-c:s", "mov_text", directory_.filePath("text.mp4")});
 
     const QSize canvas(1920, 1080);
     const QString pictures = write_file(
         "pictures.sup", pgs_event(0.0, canvas, {760, 980, 400, 60}) + pgs_event(6.0, canvas, {}) + pgs_event(8.0, canvas, {0, 0, 100, 50}));
-    run_ffmpeg({"-i", directory_.filePath("plain.mkv"), "-i", pictures, "-f", "srt", "-i", second,
-                "-map", "0:v", "-map", "1", "-map", "2", "-c", "copy", directory_.filePath("pictures.mkv")});
+    media_fixture::run_ffmpeg({"-i",
+                               directory_.filePath("plain.mkv"),
+                               "-i",
+                               pictures,
+                               "-f",
+                               "srt",
+                               "-i",
+                               second,
+                               "-map",
+                               "0:v",
+                               "-map",
+                               "1",
+                               "-map",
+                               "2",
+                               "-c",
+                               "copy",
+                               directory_.filePath("pictures.mkv")});
 
     const QSize small(720, 480);
     const QString converted = write_file("converted.sup", pgs_event(0.0, small, {200, 400, 200, 40}) + pgs_event(2.0, small, {}) +
                                                               pgs_event(4.0, small, {0, 0, 100, 50}) + pgs_event(5.0, small, {}));
     const QStringList convert{"-i", directory_.filePath("plain.mkv"), "-fix_sub_duration", "-i", converted, "-map", "0:v", "-map", "1", "-c:v", "copy"};
-    run_ffmpeg(convert + QStringList{"-c:s", "dvdsub", "-s:s", "720x480", directory_.filePath("dvd.mkv")});
-    run_ffmpeg(convert + QStringList{"-c:s", "dvbsub", directory_.filePath("dvb.mkv")});
+    media_fixture::run_ffmpeg(convert + QStringList{"-c:s", "dvdsub", "-s:s", "720x480", directory_.filePath("dvd.mkv")});
+    media_fixture::run_ffmpeg(convert + QStringList{"-c:s", "dvbsub", directory_.filePath("dvb.mkv")});
 }
 
 void subtitle_tests::cleanup()

@@ -4,12 +4,12 @@
 #include <QLabel>
 #include <QSlider>
 #include <QTemporaryDir>
-#include <QProcess>
 #include <QtTest>
 #include <QMessageBox>
 #include "playlist_store.h"
 #include "main_window.h"
 #include "log.h"
+#include "media_fixture.h"
 #include "playback_session.h"
 #include "video_widget.h"
 
@@ -83,17 +83,6 @@ SDL_AudioDeviceID __wrap_SDL_OpenAudioDevice(const char *device, int capture, co
 }
 }
 #endif
-
-namespace
-{
-void run_ffmpeg(const QStringList &arguments)
-{
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-v", "error", "-y"} + arguments);
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
-}
-}    // namespace
 
 class player_tests : public QObject
 {
@@ -174,36 +163,31 @@ void player_tests::sync_stop()
 
 void player_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QSettings settings("gyl30", "VideoPlayer");
-    QVERIFY(settings.fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("warn");
 
     audio_path_ = directory_.filePath("audio.wav");
     video_path_ = directory_.filePath("video.mkv");
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", {"-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-                            "-y", audio_path_});
-    QVERIFY(ffmpeg.waitForFinished());
-    QCOMPARE(ffmpeg.exitCode(), 0);
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "sine=frequency=440:duration=4", audio_path_});
     other_audio_path_ = directory_.filePath("other.wav");
     QVERIFY(QFile::copy(audio_path_, other_audio_path_));
-    ffmpeg.start("ffmpeg", {"-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=1",
-                            "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "mpeg4", "-c:a", "pcm_s16le",
-                            "-y", video_path_});
-    QVERIFY(ffmpeg.waitForFinished());
-    QCOMPARE(ffmpeg.exitCode(), 0);
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "testsrc2=size=64x48:rate=10:duration=1",
+                               "-f",
+                               "lavfi",
+                               "-i",
+                               "sine=duration=1",
+                               "-c:v",
+                               "mpeg4",
+                               "-c:a",
+                               "pcm_s16le",
+                               video_path_});
     unknown_duration_path_ = directory_.filePath("unknown.mkv");
-    ffmpeg.start("ffmpeg", {"-v", "error", "-i", video_path_, "-c:v", "copy", "-c:a", "aac", "-live", "1", "-y", unknown_duration_path_});
-    QVERIFY(ffmpeg.waitForFinished());
-    QCOMPARE(ffmpeg.exitCode(), 0);
+    media_fixture::run_ffmpeg({"-i", video_path_, "-c:v", "copy", "-c:a", "aac", "-live", "1", unknown_duration_path_});
     video_only_path_ = directory_.filePath("video-only.mkv");
-    ffmpeg.start("ffmpeg", {"-v", "error", "-i", video_path_, "-c:v", "copy", "-an", "-y", video_only_path_});
-    QVERIFY(ffmpeg.waitForFinished());
-    QCOMPARE(ffmpeg.exitCode(), 0);
+    media_fixture::run_ffmpeg({"-i", video_path_, "-c:v", "copy", "-an", video_only_path_});
 }
 
 void player_tests::init()
@@ -340,7 +324,7 @@ void player_tests::seek_after_eof()
 void player_tests::very_low_sample_rate()
 {
     const QString path = directory_.filePath("low-rate.wav");
-    run_ffmpeg({"-f", "lavfi", "-i", "sine=duration=1:sample_rate=1", "-c:a", "pcm_s16le", path});
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "sine=duration=1:sample_rate=1", "-c:a", "pcm_s16le", path});
     playback_session session;
     QVERIFY(session.open(path.toStdString(), {}));
     QTRY_VERIFY_WITH_TIMEOUT(session.finished(), 4000);
@@ -382,7 +366,7 @@ void player_tests::broken_timestamps()
         {
             arguments += {"-f", "lavfi", "-i", "sine=duration=1.4", "-c:a", "mp2"};
         }
-        run_ffmpeg(arguments + QStringList{"-c:v", "mpeg2video", "-output_ts_offset", QString::number(offset), segment_path});
+        media_fixture::run_ffmpeg(arguments + QStringList{"-c:v", "mpeg2video", "-output_ts_offset", QString::number(offset), segment_path});
         QFile segment(segment_path);
         QVERIFY(segment.open(QIODevice::ReadOnly));
         joined.write(segment.readAll());
@@ -440,7 +424,7 @@ void player_tests::declared_long_frame()
 void player_tests::absurd_duration()
 {
     const QString path = directory_.filePath("absurd.avi");
-    run_ffmpeg({"-i", video_path_, "-c", "copy", path});
+    media_fixture::run_ffmpeg({"-i", video_path_, "-c", "copy", path});
     QFile media(path);
     QVERIFY(media.open(QIODevice::ReadWrite));
     // 视频流头中的 dwScale，改成每帧约 21 亿秒。
@@ -463,7 +447,7 @@ void player_tests::no_playable_stream()
     subtitle.write("1\n00:00:00,000 --> 00:00:01,000\ntext\n");
     subtitle.close();
     const QString path = directory_.filePath("subtitle-only.mkv");
-    run_ffmpeg({"-i", subtitle_path, path});
+    media_fixture::run_ffmpeg({"-i", subtitle_path, path});
     playback_session session;
     QVERIFY(!session.open(path.toStdString(), {}));
 }
@@ -600,7 +584,7 @@ void player_tests::stale_seek()
 void player_tests::unsupported_audio_track()
 {
     const QString path = directory_.filePath("two-tracks.mkv");
-    run_ffmpeg({"-i", video_path_, "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy", path});
+    media_fixture::run_ffmpeg({"-i", video_path_, "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy", path});
     playback_session session;
     QVERIFY(session.open(path.toStdString(), {}));
     fail_codec_type.store(AVMEDIA_TYPE_AUDIO);
@@ -759,6 +743,24 @@ void player_tests::remove_rows()
                 expected_current = remaining.back();
             }
 
+            QVERIFY(!store.move_rows("test", rows, "missing"));
+            QCOMPARE(store.playlist_by_id("test")->paths, paths);
+            QCOMPARE(store.current_row("test"), current);
+
+            playlist_store moved = store;
+            const QString target = moved.create_playlist("target");
+            moved.add_paths(target, {paths.first()});
+            QCOMPARE(moved.move_rows("test", rows, target), mask != 0);
+            QCOMPARE(moved.playlist_by_id("test")->paths, remaining);
+            QStringList transferred = {paths.first()};
+            for (const auto &path : paths)
+            {
+                if (path != paths.first() && !remaining.contains(path))
+                {
+                    transferred.append(path);
+                }
+            }
+            QCOMPARE(moved.playlist_by_id(target)->paths, transferred);
             QCOMPARE(store.remove_rows("test", rows), mask != 0);
             const auto *entry = store.playlist_by_id("test");
             QCOMPARE(entry->paths, remaining);

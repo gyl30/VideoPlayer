@@ -414,3 +414,33 @@ fn resize_and_wheel_keep_keyboard_focus_visible() {
     p.key("Enter");
     assert_eq!(p.menu.panel, Panel::Speed);
 }
+
+#[test]
+fn navigation_buttons_match_manual_actions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Player::create("navigation", tmp.path().into(), vec![]);
+    for n in 0..=12 {
+        for order in Order::ALL {
+            p.lib.order = order;
+            let list = p.lib.list_mut();
+            *list = library::List::default();
+            list.add((0..n).map(|i| PathBuf::from(i.to_string())).collect());
+            for _ in 0..=n {
+                p.sync();
+                let list = p.lib.list_mut();
+                let previous = list.adjacent(order, false, false);
+                let next = list.adjacent(order, true, false);
+                assert_eq!(
+                    (p.state.can_previous, p.state.can_next),
+                    (previous.is_some(), next.is_some()),
+                    "{order:?} n={n} selected={}",
+                    list.selected
+                );
+                if let Some(i) = next {
+                    assert!(i < n && i != list.selected);
+                    list.selected = i;
+                }
+            }
+        }
+    }
+}

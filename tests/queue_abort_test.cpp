@@ -27,17 +27,25 @@ extern "C" int pthread_cond_wait(pthread_cond_t *condition, pthread_mutex_t *mut
     return real_wait(condition, mutex);
 }
 
-int main()
+bool abort_wakes_waiter(int capacity, bool producer)
 {
-    real_wait = reinterpret_cast<wait_function>(dlvsym(RTLD_NEXT, "pthread_cond_wait", "GLIBC_2.3.2"));
-    safe_queue<int> queue;
-    std::atomic<bool> popped{false};
+    safe_queue<int> queue(static_cast<size_t>(capacity));
+    if (producer)
+    {
+        for (int i = 0; i < capacity; ++i)
+        {
+            queue.push(i);
+        }
+    }
+    gate.store(true);
+    entering_wait.store(false);
+    release_wait.store(false);
+    std::atomic<bool> cancelled{false};
     std::atomic<bool> aborted{false};
-    std::thread consumer([&]()
+    std::thread waiter([&]()
     {
         int value = 0;
-        (void)queue.pop(value);
-        popped.store(true);
+        cancelled.store(producer ? !queue.push(0) : !queue.pop(value));
     });
     while (!entering_wait.load())
     {
@@ -55,12 +63,28 @@ int main()
     }
     release_wait.store(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const bool woke = popped.load();
+    const bool woke = cancelled.load();
     queue.abort();
     canceller.join();
-    consumer.join();
-    std::printf("abort 唤醒空队列等待线程: %s\n", woke ? "通过" : "失败（通知丢失）");
-    return woke ? 0 : 1;
+    waiter.join();
+    return woke && queue.size() == (producer ? static_cast<size_t>(capacity) : 0);
+}
+
+int main()
+{
+    real_wait = reinterpret_cast<wait_function>(dlvsym(RTLD_NEXT, "pthread_cond_wait", "GLIBC_2.3.2"));
+    for (int capacity : {1, 3, 100})
+    {
+        for (bool producer : {false, true})
+        {
+            if (!abort_wakes_waiter(capacity, producer))
+            {
+                std::printf("取消未唤醒等待线程，容量 %d，操作 %s\n", capacity, producer ? "push" : "pop");
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 #else

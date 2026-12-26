@@ -1,13 +1,13 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QLabel>
-#include <QProcess>
 #include <QSettings>
 #include <QSlider>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cmath>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "video_widget.h"
 
@@ -49,11 +49,7 @@ class navigation_tests : public QObject
 
 void navigation_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
     media_path_ = directory_.filePath("media.mkv");
@@ -79,16 +75,13 @@ void navigation_tests::initTestCase()
         video + audio + encode + QStringList{"-c:a", "flac", media_path_},
         QStringList{"-i", media_path_, "-c", "copy", "-an", video_only_path_},
         // 奇数帧之后的间隔是偶数帧之后的三倍。
-        video + encode + QStringList{"-vf", "setpts='(floor(N/2)*0.4+mod(N\\,2)*0.1)/TB'", "-vsync", "vfr", variable_path_},
+        video + encode + QStringList{"-vf", "setpts='4*floor(N/2)+mod(N\\,2)'", "-vsync", "vfr", variable_path_},
         video + audio + encode + QStringList{"-c:a", "mp2", "-output_ts_offset", "100", offset_path_},
         QStringList{"-i", media_path_, "-i", metadata_path, "-map", "0", "-map_chapters", "1", "-c", "copy", chapter_path_},
     };
     for (const QStringList &command : commands)
     {
-        QProcess ffmpeg;
-        ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + command);
-        QVERIFY(ffmpeg.waitForFinished());
-        QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
+        media_fixture::run_ffmpeg(command);
     }
 }
 

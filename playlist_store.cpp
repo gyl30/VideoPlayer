@@ -27,15 +27,8 @@ QList<int> normalize_rows(const QList<int> &rows, int max_size)
     std::sort(normalized.begin(), normalized.end());
     normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
 
-    QList<int> valid_rows;
-    for (int row : normalized)
-    {
-        if (row >= 0 && row < max_size)
-        {
-            valid_rows.append(row);
-        }
-    }
-    return valid_rows;
+    normalized.removeIf([max_size](int row) { return row < 0 || row >= max_size; });
+    return normalized;
 }
 }  // namespace
 
@@ -263,53 +256,28 @@ bool playlist_store::add_paths(const QString &id, const QStringList &paths)
 
 bool playlist_store::copy_rows(const QString &source_id, const QList<int> &rows, const QString &target_id)
 {
-    if (source_id == target_id)
+    const auto *source = playlist_by_id(source_id);
+    if (source == nullptr || source_id == target_id)
     {
         return false;
     }
-
-    const int source_index = find_index_by_id(source_id);
-    const int target_index = find_index_by_id(target_id);
-    if (source_index < 0 || target_index < 0)
+    QStringList paths;
+    for (int row : normalize_rows(rows, static_cast<int>(source->paths.size())))
     {
-        return false;
+        paths.append(source->paths[row]);
     }
-
-    const QList<int> valid_rows = normalize_rows(rows, static_cast<int>(playlists_[source_index].paths.size()));
-    if (valid_rows.isEmpty())
-    {
-        return false;
-    }
-
-    bool changed = false;
-    for (int row : valid_rows)
-    {
-        const QString &path = playlists_[source_index].paths[row];
-        if (!playlists_[target_index].paths.contains(path))
-        {
-            playlists_[target_index].paths.append(path);
-            changed = true;
-        }
-    }
-
-    if (changed && playlists_[target_index].current_row < 0)
-    {
-        playlists_[target_index].current_row = 0;
-    }
-
-    return changed;
+    return add_paths(target_id, paths);
 }
 
 bool playlist_store::move_rows(const QString &source_id, const QList<int> &rows, const QString &target_id)
 {
-    if (source_id == target_id)
+    if (source_id == target_id || playlist_by_id(target_id) == nullptr)
     {
         return false;
     }
-
-    const bool copied = copy_rows(source_id, rows, target_id);
-    const bool removed = remove_rows(source_id, rows);
-    return copied || removed;
+    // 目标可能已包含全部所选文件，此时仍需从源列表中移除。
+    copy_rows(source_id, rows, target_id);
+    return remove_rows(source_id, rows);
 }
 
 bool playlist_store::remove_rows(const QString &id, const QList<int> &rows)
@@ -319,39 +287,33 @@ bool playlist_store::remove_rows(const QString &id, const QList<int> &rows)
     {
         return false;
     }
-
-    const QList<int> valid_rows = normalize_rows(rows, static_cast<int>(playlists_[index].paths.size()));
-    if (valid_rows.isEmpty())
+    auto &entry = playlists_[index];
+    const auto valid = normalize_rows(rows, static_cast<int>(entry.paths.size()));
+    if (valid.isEmpty())
     {
         return false;
     }
 
-    const int original_current_row = playlists_[index].current_row;
-    int removed_before_current_row = 0;
-    for (auto it = valid_rows.crbegin(); it != valid_rows.crend(); ++it)
+    // 单次压缩，保留当前项或它的下一项。删到末尾时回退到最后一项。
+    int kept = 0;
+    int before = 0;
+    auto next = valid.cbegin();
+    for (int row = 0; row < entry.paths.size(); ++row)
     {
-        const int row = *it;
-        if (row < original_current_row)
+        if (next != valid.cend() && row == *next)
         {
-            ++removed_before_current_row;
+            ++next;
+            continue;
         }
-        playlists_[index].paths.removeAt(row);
+        if (kept != row)
+        {
+            entry.paths[kept] = std::move(entry.paths[row]);
+        }
+        before += row < entry.current_row;
+        ++kept;
     }
-
-    if (playlists_[index].paths.isEmpty())
-    {
-        playlists_[index].current_row = -1;
-    }
-    else if (original_current_row < 0)
-    {
-        playlists_[index].current_row = 0;
-    }
-    else
-    {
-        const int next_row = original_current_row - removed_before_current_row;
-        playlists_[index].current_row = std::clamp(next_row, 0, static_cast<int>(playlists_[index].paths.size() - 1));
-    }
-
+    entry.paths.resize(kept);
+    entry.current_row = std::min(before, kept - 1);
     return true;
 }
 

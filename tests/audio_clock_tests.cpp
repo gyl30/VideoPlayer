@@ -1,5 +1,4 @@
 #include <QMessageBox>
-#include <QProcess>
 #include <QSettings>
 #include <QSlider>
 #include <QTemporaryDir>
@@ -10,6 +9,7 @@
 #include <thread>
 #include <vector>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "playback_session.h"
 #include "video_widget.h"
@@ -148,6 +148,7 @@ class audio_clock_tests : public QObject
     void initTestCase();
     void init();
     void clock_does_not_go_back();
+    void clock_preserves_serial_floor();
     void unmapped_channels_are_audible();
     void unsupported_format_plays_silence();
     void gap_keeps_sync();
@@ -173,10 +174,7 @@ class audio_clock_tests : public QObject
 
 void audio_clock_tests::make_media(const QString &name, const QStringList &arguments)
 {
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-v", "error"} + arguments + QStringList{"-y", path(name)});
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
+    media_fixture::run_ffmpeg(arguments + QStringList{path(name)});
 }
 
 std::vector<int16_t> audio_clock_tests::captured(int channel) const
@@ -198,11 +196,7 @@ std::vector<int16_t> audio_clock_tests::captured(int channel) const
 
 void audio_clock_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
     // 每帧 12 个采样，仅最后一个声道有声。
@@ -215,7 +209,7 @@ void audio_clock_tests::initTestCase()
     }
     raw.write(reinterpret_cast<const char *>(samples.data()), static_cast<qint64>(samples.size() * sizeof(int16_t)));
     raw.close();
-    make_media("channels.wav", {"-f", "s16le", "-ar", "44100", "-ac", "12", "-i", raw.fileName()});
+    make_media("channels.wav", {"-f", "s16le", "-ar", "44100", "-ac", "12", "-guess_layout_max", "0", "-i", raw.fileName()});
 
     const QStringList mkv = {"-c:v", "mpeg4", "-c:a", "pcm_s16le"};
     // 空洞内的 200 个视频包足以占满视频队列并堵住解复用线程。
@@ -261,6 +255,33 @@ void audio_clock_tests::init()
     QFile::remove(path("output.pcm"));
     qputenv("SDL_AUDIODRIVER", "disk");
     qputenv("SDL_DISKAUDIOFILE", path("output.pcm").toUtf8());
+}
+
+void audio_clock_tests::clock_preserves_serial_floor()
+{
+    av_clock clock;
+    for (int serial = 0; serial < 16; ++serial)
+    {
+        clock.pause();
+        clock.advance(0, serial);
+        double expected = 0;
+        for (int i = 0; i < 64; ++i)
+        {
+            const double pts = ((17 * i + serial) % 31) * 0.25;
+            clock.set_rate(0.5 + 0.25 * (i % 7));
+            clock.advance(pts, serial);
+            expected = std::max(expected, pts);
+            QCOMPARE(clock.get(), expected);
+            QCOMPARE(clock.serial(), serial);
+        }
+        clock.set(0, serial);
+        QCOMPARE(clock.get(), 0.);
+        clock.resume();
+        QTest::qSleep(2);
+        const double before = clock.get();
+        clock.resume();
+        QVERIFY(clock.get() >= before);
+    }
 }
 
 void audio_clock_tests::clock_does_not_go_back()

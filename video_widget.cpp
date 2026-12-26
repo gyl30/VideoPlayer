@@ -142,40 +142,23 @@ video_widget::~video_widget()
 
 void video_widget::cleanup_gl_resources()
 {
-    if (context() == nullptr)
+    const bool has_context = context() != nullptr && program_ != nullptr;
+    if (has_context)
     {
-        if (program_ != nullptr)
-        {
-            delete program_;
-            program_ = nullptr;
-        }
-        program_ = nullptr;
-        texture_inited_ = false;
-        tex_width_ = 0;
-        tex_height_ = 0;
-        return;
-    }
-
-    makeCurrent();
-
-    if (program_ != nullptr)
-    {
-        delete program_;
-        program_ = nullptr;
-    }
-
-    if (texture_inited_)
-    {
+        makeCurrent();
         glDeleteTextures(3, textures_);
         glDeleteTextures(3, ambient_textures_);
-        std::fill(std::begin(textures_), std::end(textures_), 0);
-        std::fill(std::begin(ambient_textures_), std::end(ambient_textures_), 0);
-        texture_inited_ = false;
     }
-
-    tex_width_ = 0;
-    tex_height_ = 0;
-    doneCurrent();
+    delete program_;
+    program_ = nullptr;
+    frame_uploaded_ = ambient_uploaded_ = false;
+    std::fill(std::begin(textures_), std::end(textures_), 0);
+    std::fill(std::begin(ambient_textures_), std::end(ambient_textures_), 0);
+    tex_width_ = tex_height_ = 0;
+    if (has_context)
+    {
+        doneCurrent();
+    }
 }
 
 void video_widget::clear()
@@ -247,6 +230,7 @@ void video_widget::on_frame_ready(std::shared_ptr<media_frame> frame)
         return;
     }
 
+    frame_uploaded_ = ambient_uploaded_ = false;
     current_frame_ = std::move(frame);
     update();
 }
@@ -261,7 +245,7 @@ void video_widget::initializeGL()
         connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, &video_widget::cleanup_gl_resources, Qt::UniqueConnection);
     }
 
-    if (program_ != nullptr || texture_inited_)
+    if (program_ != nullptr)
     {
         cleanup_gl_resources();
         makeCurrent();
@@ -310,7 +294,18 @@ void video_widget::initializeGL()
     glGenTextures(3, ambient_textures_);
     tex_width_ = 0;
     tex_height_ = 0;
-    texture_inited_ = false;
+    frame_uploaded_ = ambient_uploaded_ = false;
+    for (const auto *planes : {textures_, ambient_textures_})
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            glBindTexture(GL_TEXTURE_2D, planes[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+    }
 }
 
 void video_widget::resizeGL(int w, int h) { glViewport(0, 0, w, h); }
@@ -332,50 +327,12 @@ void video_widget::paintGL()
     }
 
     auto *raw = current_frame_->raw();
-    const int chroma_width = (raw->width + 1) / 2;
-    const int chroma_height = (raw->height + 1) / 2;
-
-    const bool high_depth = is_high_depth(raw);
-    const GLenum sample_type = high_depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-    const int sample_size = high_depth ? 2 : 1;
-    if (raw->width != tex_width_ || raw->height != tex_height_ || high_depth != tex_high_depth_)
+    // 暂停、窗口缩放和切换比例会重绘同一帧。新帧或新上下文才需重新上传。
+    if (!frame_uploaded_)
     {
-        tex_high_depth_ = high_depth;
-        tex_width_ = raw->width;
-        tex_height_ = raw->height;
-        LOG_INFO("video widget texture resize to {}x{}", tex_width_, tex_height_);
-
-        for (int i = 0; i < 3; i++)
-        {
-            glBindTexture(GL_TEXTURE_2D, textures_[i]);
-            const int w = (i == 0) ? tex_width_ : chroma_width;
-            const int h = (i == 0) ? tex_height_ : chroma_height;
-            glTexImage2D(GL_TEXTURE_2D, 0, high_depth ? GL_R16 : GL_RED, w, h, 0, GL_RED, sample_type, nullptr);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        }
-        texture_inited_ = true;
+        upload_frame(raw);
+        frame_uploaded_ = true;
     }
-
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, textures_[0]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[0] / sample_size);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_width_, tex_height_, GL_RED, sample_type, raw->data[0]);
-
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, textures_[1]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[1] / sample_size);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, sample_type, raw->data[1]);
-
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, textures_[2]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, raw->linesize[2] / sample_size);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, chroma_width, chroma_height, GL_RED, sample_type, raw->data[2]);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     program_->setUniformValue("texY", 0);
     program_->setUniformValue("texU", 1);
     program_->setUniformValue("texV", 2);
@@ -395,12 +352,35 @@ void video_widget::paintGL()
     const auto y_scale = static_cast<GLfloat>(scale.height());
     if (x_scale < 1.0F || y_scale < 1.0F)
     {
-        upload_ambient_light(raw);
+        if (!ambient_uploaded_)
+        {
+            upload_ambient_light(raw);
+            ambient_uploaded_ = true;
+        }
         program_->setUniformValue("sampleScale", 1.0F);
-        draw_picture(ambient_textures_, 1.0F, 1.0F, k_ambient_brightness);
+        // 着色器只需处理留边。按实际帧缓冲像素向上取整，覆盖边界像素。
+        const auto draw = [this] { draw_picture(ambient_textures_, 1.0F, 1.0F, k_ambient_brightness); };
+        if (glIsEnabled(GL_SCISSOR_TEST))
+        {
+            draw();
+        }
+        else
+        {
+            GLint viewport[4];
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            const auto [x, y, w, h] = viewport;
+            const bool sides = x_scale < 1.0F;
+            const int margin = static_cast<int>(std::ceil((sides ? w * (1.0 - x_scale) : h * (1.0 - y_scale)) / 2));
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(x, y, sides ? margin : w, sides ? h : margin);
+            draw();
+            glScissor(sides ? x + w - margin : x, sides ? y : y + h - margin, sides ? margin : w, sides ? h : margin);
+            draw();
+            glDisable(GL_SCISSOR_TEST);
+        }
     }
     // 10 位数据存放在 16 位纹理的低位，折算成与 8 位相同的刻度。
-    program_->setUniformValue("sampleScale", high_depth ? 65535.0F / 1020.0F : 1.0F);
+    program_->setUniformValue("sampleScale", is_high_depth(raw) ? 65535.0F / 1020.0F : 1.0F);
     draw_picture(textures_, x_scale, y_scale, 1.0F);
     program_->release();
 }
@@ -444,6 +424,30 @@ QSize video_widget::picture_size() const
     return rotation_ % 180 != 0 ? size.transposed() : size;
 }
 
+void video_widget::upload_frame(const AVFrame *frame)
+{
+    const bool high_depth = is_high_depth(frame);
+    const GLenum type = high_depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+    const bool resize = frame->width != tex_width_ || frame->height != tex_height_ || high_depth != tex_high_depth_;
+    tex_width_ = frame->width;
+    tex_height_ = frame->height;
+    tex_high_depth_ = high_depth;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (int i = 0; i < 3; ++i)
+    {
+        const int w = i == 0 ? tex_width_ : (tex_width_ + 1) / 2;
+        const int h = i == 0 ? tex_height_ : (tex_height_ + 1) / 2;
+        glBindTexture(GL_TEXTURE_2D, textures_[i]);
+        if (resize)
+        {
+            glTexImage2D(GL_TEXTURE_2D, 0, high_depth ? GL_R16 : GL_RED, w, h, 0, GL_RED, type, nullptr);
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame->linesize[i] / (high_depth ? 2 : 1));
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, type, frame->data[i]);
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
 void video_widget::upload_ambient_light(const AVFrame *frame)
 {
     for (int i = 0; i < 3; ++i)
@@ -454,10 +458,6 @@ void video_widget::upload_ambient_light(const AVFrame *frame)
                                                          : create_ambient_plane<uint8_t>(frame->data[i], frame->linesize[i], width, height);
         glBindTexture(GL_TEXTURE_2D, ambient_textures_[i]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, k_ambient_size, k_ambient_size, 0, GL_RED, GL_UNSIGNED_BYTE, plane.data());
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 }
 

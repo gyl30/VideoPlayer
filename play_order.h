@@ -27,6 +27,7 @@ class play_navigator
     void set_order(play_order order);
 
     // 用户主动切换时的前后文件。
+    [[nodiscard]] bool has_next(const QStringList &paths, int row) const;
     [[nodiscard]] int next_row(const QStringList &paths, int row);
     [[nodiscard]] int previous_row(const QStringList &paths, int row);
     // 当前文件播完后接着播放的文件，可能仍是它自己。

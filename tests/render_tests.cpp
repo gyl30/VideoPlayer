@@ -3,13 +3,13 @@
 #include <QFileDialog>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtEndian>
 #include <QtTest>
 #include "deinterlacer.h"
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "video_scaler.h"
 #include "video_widget.h"
@@ -106,7 +106,6 @@ class render_tests : public QObject
     void picture_fit_changes_screen();
 
    private:
-    void run_ffmpeg(const QStringList &arguments);
     void make_quadrants(const QString &path, const QStringList &output_options);
     void set_playlist(const QString &path);
     void play(main_window &window);
@@ -116,12 +115,7 @@ class render_tests : public QObject
 
 void render_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QSettings settings("gyl30", "VideoPlayer");
-    QVERIFY(settings.fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("warn");
 }
 
@@ -162,31 +156,41 @@ void render_tests::display_frame_shares_pixels()
 
 void render_tests::display_frame_flips_inverted_source()
 {
-    media_frame source;
-    AVFrame *src = source.raw();
-    src->format = AV_PIX_FMT_YUV420P;
-    src->width = 64;
-    src->height = 48;
-    QCOMPARE(av_frame_get_buffer(src, 32), 0);
-    for (int plane = 0; plane < 3; ++plane)
-    {
-        const int rows = plane == 0 ? 48 : 24;
-        for (int y = 0; y < rows; ++y)
-        {
-            std::memset(src->data[plane] + y * src->linesize[plane], 40 + y, plane == 0 ? 64 : 32);
-        }
-        src->data[plane] += (rows - 1) * src->linesize[plane];
-        src->linesize[plane] = -src->linesize[plane];
-    }
-
     video_scaler scaler;
-    const auto shown = scaler.to_display_frame(src);
-    QVERIFY(shown != nullptr);
-    const AVFrame *raw = shown->raw();
-    QVERIFY(raw->linesize[0] > 0);
-    QCOMPARE(int(raw->data[0][0]), 40 + 47);
-    QCOMPARE(int(raw->data[0][47 * raw->linesize[0]]), 40);
-    QCOMPARE(int(raw->data[1][0]), 40 + 23);
+    for (int width = 31; width <= 67; ++width)
+    {
+        media_frame source;
+        AVFrame *src = source.raw();
+        src->format = AV_PIX_FMT_YUV420P;
+        src->width = width;
+        src->height = 48 + width % 2;
+        QCOMPARE(av_frame_get_buffer(src, 32), 0);
+        const int rows[] = {src->height, (src->height + 1) / 2, (src->height + 1) / 2};
+        const int cols[] = {width, (width + 1) / 2, (width + 1) / 2};
+        for (int plane = 0; plane < 3; ++plane)
+        {
+            for (int y = 0; y < rows[plane]; ++y)
+            {
+                std::memset(src->data[plane] + y * src->linesize[plane], 40 + y, cols[plane]);
+            }
+            src->data[plane] += (rows[plane] - 1) * src->linesize[plane];
+            src->linesize[plane] = -src->linesize[plane];
+        }
+
+        const auto shown = scaler.to_display_frame(src);
+        QVERIFY(shown != nullptr);
+        const AVFrame *raw = shown->raw();
+        for (int plane = 0; plane < 3; ++plane)
+        {
+            QVERIFY(raw->linesize[plane] >= cols[plane]);
+            for (int y = 0; y < rows[plane]; ++y)
+            {
+                const auto *row = raw->data[plane] + y * raw->linesize[plane];
+                QCOMPARE(int(row[0]), 40 + rows[plane] - 1 - y);
+                QCOMPARE(row[cols[plane] - 1], row[0]);
+            }
+        }
+    }
 }
 
 namespace
@@ -258,20 +262,13 @@ void render_tests::deinterlace_leaves_progressive_frame()
     QVERIFY(filter.process(frame) == frame);
 }
 
-void render_tests::run_ffmpeg(const QStringList &arguments)
-{
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-v", "error", "-y"} + arguments);
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
-}
-
 void render_tests::make_quadrants(const QString &path, const QStringList &output_options)
 {
-    run_ffmpeg(QStringList{"-filter_complex",
-                           "color=red:160x120:r=10:d=3[a];color=lime:160x120:r=10:d=3[b];color=blue:160x120:r=10:d=3[c];"
-                           "color=white:160x120:r=10:d=3[d];[a][b]hstack[top];[c][d]hstack[bottom];[top][bottom]vstack,format=yuv420p"} +
-               output_options + QStringList{path});
+    media_fixture::run_ffmpeg(
+        QStringList{"-filter_complex",
+                    "color=red:160x120:r=10:d=3[a];color=lime:160x120:r=10:d=3[b];color=blue:160x120:r=10:d=3[c];"
+                    "color=white:160x120:r=10:d=3[d];[a][b]hstack[top];[c][d]hstack[bottom];[top][bottom]vstack,format=yuv420p"} +
+        output_options + QStringList{path});
 }
 
 void render_tests::set_playlist(const QString &path)
@@ -318,17 +315,19 @@ void render_tests::color_data()
     QTest::newRow("JPEG 全范围灰") << QString("color=0x404040:s=320x240:r=10:d=3") << QStringList{"-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "2"}
                                    << QColor(64, 64, 64);
     // 期望值按 PQ 和 HLG 的标准公式另行算出：较暗部分按原亮度显示，影片最亮处为白色。
-    const QString hdr = "color=black:s=320x240:r=10:d=3,format=yuv420p10le,geq=lum=%1:cb=512:cr=512";
+    const QString hdr =
+        "color=black:s=320x240:r=10:d=3,format=yuv420p10le,geq=lum=%1:cb=512:cr=512,"
+        "setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=%2";
     const auto hdr_options = [](const QString &transfer)
     {
         return QStringList{"-c:v", "ffv1", "-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", transfer};
     };
-    QTest::newRow("HDR10 黑") << hdr.arg(64) << hdr_options("smpte2084") << QColor(0, 0, 0);
-    QTest::newRow("HDR10 20 尼特") << hdr.arg(377) << hdr_options("smpte2084") << QColor(89, 89, 89);
-    QTest::newRow("HDR10 61 尼特") << hdr.arg(466) << hdr_options("smpte2084") << QColor(148, 148, 148);
-    QTest::newRow("HDR10 1000 尼特") << hdr.arg(723) << hdr_options("smpte2084") << QColor(255, 255, 255);
-    QTest::newRow("HLG 75%") << hdr.arg(721) << hdr_options("arib-std-b67") << QColor(214, 214, 214);
-    QTest::newRow("HLG 100%") << hdr.arg(940) << hdr_options("arib-std-b67") << QColor(255, 255, 255);
+    QTest::newRow("HDR10 黑") << hdr.arg(64).arg("smpte2084") << hdr_options("smpte2084") << QColor(0, 0, 0);
+    QTest::newRow("HDR10 20 尼特") << hdr.arg(377).arg("smpte2084") << hdr_options("smpte2084") << QColor(89, 89, 89);
+    QTest::newRow("HDR10 61 尼特") << hdr.arg(466).arg("smpte2084") << hdr_options("smpte2084") << QColor(148, 148, 148);
+    QTest::newRow("HDR10 1000 尼特") << hdr.arg(723).arg("smpte2084") << hdr_options("smpte2084") << QColor(255, 255, 255);
+    QTest::newRow("HLG 75%") << hdr.arg(721).arg("arib-std-b67") << hdr_options("arib-std-b67") << QColor(214, 214, 214);
+    QTest::newRow("HLG 100%") << hdr.arg(940).arg("arib-std-b67") << hdr_options("arib-std-b67") << QColor(255, 255, 255);
     QTest::newRow("高清 RGB 源纯红") << QString("color=red:s=1280x720:r=10:d=3,format=bgr0") << QStringList{"-pix_fmt", "bgr0", "-c:v", "ffv1"}
                                      << QColor(255, 0, 0);
 }
@@ -339,7 +338,7 @@ void render_tests::color()
     QFETCH(QStringList, options);
     QFETCH(QColor, expected);
     const QString path = directory_.filePath("color.mkv");
-    run_ffmpeg(QStringList{"-f", "lavfi", "-i", source} + options + QStringList{path});
+    media_fixture::run_ffmpeg(QStringList{"-f", "lavfi", "-i", source} + options + QStringList{path});
     set_playlist(path);
     main_window window;
     if (QGuiApplication::platformName() != "offscreen")
@@ -376,7 +375,7 @@ void render_tests::rotation()
     QVERIFY(write_display_rotation(path, clockwise));
     // ffmpeg 命令行会按显示矩阵自动转正，作为独立的参照。
     const QString reference_path = directory_.filePath("reference.png");
-    run_ffmpeg({"-i", path, "-frames:v", "1", reference_path});
+    media_fixture::run_ffmpeg({"-i", path, "-frames:v", "1", reference_path});
     const QImage reference(reference_path);
     QCOMPARE(reference.size(), clockwise % 180 == 0 ? QSize(320, 240) : QSize(240, 320));
 
@@ -420,7 +419,7 @@ void render_tests::display_ratio()
     {
         const QString square_path = path;
         path = directory_.filePath("wide." + container);
-        run_ffmpeg({"-i", square_path, "-c", "copy", "-aspect", container_aspect, path});
+        media_fixture::run_ffmpeg({"-i", square_path, "-c", "copy", "-aspect", container_aspect, path});
     }
     if (clockwise != 0)
     {
@@ -435,11 +434,8 @@ void render_tests::display_ratio()
 void render_tests::screenshot_moment()
 {
     const QString path = directory_.filePath("change.mkv");
-    run_ffmpeg({"-filter_complex",
-                "color=red:320x240:r=10:d=1[a];color=blue:320x240:r=10:d=4[b];[a][b]concat,format=yuv420p",
-                "-c:v",
-                "ffv1",
-                path});
+    media_fixture::run_ffmpeg(
+        {"-filter_complex", "color=red:320x240:r=10:d=1[a];color=blue:320x240:r=10:d=4[b];[a][b]concat,format=yuv420p", "-c:v", "ffv1", path});
     set_playlist(path);
     main_window window;
     play(window);
@@ -487,7 +483,7 @@ void render_tests::screenshot_overwrite()
     QFETCH(bool, existing);
     QFETCH(bool, confirm);
     const QString media = directory_.filePath("still.mkv");
-    run_ffmpeg({"-f", "lavfi", "-i", "color=red:320x240:r=10:d=3", "-c:v", "ffv1", "-pix_fmt", "yuv420p", media});
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "color=red:320x240:r=10:d=3", "-c:v", "ffv1", "-pix_fmt", "yuv420p", media});
     const QTemporaryDir output;
     const QString target_path = output.filePath(target);
     if (existing)
@@ -541,8 +537,17 @@ void render_tests::screen_color_after_fullscreen()
         QSKIP("此项需要 OpenGL 显示环境，使用 xvfb-run 和 xcb 执行");
     }
     const QString path = directory_.filePath("fullscreen.mkv");
-    run_ffmpeg({"-f", "lavfi", "-i", "color=black:s=1280x720:r=10:d=5,format=yuv420p,geq=lum=63:cb=102:cr=240", "-c:v", "ffv1",
-                "-color_range", "tv", "-colorspace", "bt709", path});
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "color=black:s=1280x720:r=10:d=5,format=yuv420p,geq=lum=63:cb=102:cr=240,setparams=range=tv:colorspace=bt709",
+                               "-c:v",
+                               "ffv1",
+                               "-color_range",
+                               "tv",
+                               "-colorspace",
+                               "bt709",
+                               path});
     set_playlist(path);
     main_window window;
     window.show();
@@ -590,7 +595,7 @@ void render_tests::screen_geometry()
     const QString square_path = directory_.filePath("screen-square.mp4");
     const QString path = directory_.filePath("screen.mp4");
     make_quadrants(square_path, {"-c:v", "mpeg4", "-q:v", "2"});
-    run_ffmpeg({"-i", square_path, "-c", "copy", "-aspect", aspect, path});
+    media_fixture::run_ffmpeg({"-i", square_path, "-c", "copy", "-aspect", aspect, path});
     QVERIFY(write_display_rotation(path, clockwise));
     set_playlist(path);
     main_window window;
@@ -615,11 +620,8 @@ void render_tests::margins_follow_picture_color()
     }
     const QString path = directory_.filePath("margins.mkv");
     // 左红右蓝的竖长画面，左右两侧留白应分别偏红、偏蓝，且比画面暗。
-    run_ffmpeg({"-filter_complex",
-                "color=red:120x480:r=10:d=5[a];color=blue:120x480:r=10:d=5[b];[a][b]hstack,format=yuv420p",
-                "-c:v",
-                "ffv1",
-                path});
+    media_fixture::run_ffmpeg(
+        {"-filter_complex", "color=red:120x480:r=10:d=5[a];color=blue:120x480:r=10:d=5[b];[a][b]hstack,format=yuv420p", "-c:v", "ffv1", path});
     set_playlist(path);
     main_window window;
     window.show();
@@ -669,6 +671,7 @@ void render_tests::picture_fit_changes_screen()
     auto *surface = window.findChild<video_widget *>("videoSurface");
     surface->set_picture_fit(static_cast<picture_fit>(fit));
     const QImage screen = surface->grabFramebuffer();
+    QCOMPARE(surface->grabFramebuffer(), screen);
     const QRect content = content_rect(screen);
     if (ratio == 0.0)
     {

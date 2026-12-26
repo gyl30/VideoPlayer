@@ -8,17 +8,32 @@ use std::{
     time::Duration,
 };
 
+// 紧密排列的 SDR 帧沿用 GStreamer 的只读映射。旋转、去填充或色调映射才分配像素。
+pub enum Pixels {
+    Mapped(Box<gst_video::VideoFrame<gst_video::video_frame::Readable>>),
+    Owned(Vec<u8>),
+}
+impl std::ops::Deref for Pixels {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(frame) => frame.plane_data(0).expect("映射时已检查 BGRA 平面"),
+            Self::Owned(data) => data,
+        }
+    }
+}
+
 pub struct Picture {
     pub width: i32,
     pub height: i32,
-    pub bgra: Vec<u8>,
+    pub bgra: Pixels,
 }
 impl Picture {
-    fn from_sample(sample: &gst::Sample) -> Option<Self> {
+    fn from_sample(sample: &gst::Sample) -> Option<(Self, gst::Fraction)> {
         let caps = sample.caps()?;
         let info = gst_video::VideoInfo::from_caps(caps).ok()?;
         let frame =
-            gst_video::VideoFrameRef::from_buffer_ref_readable(sample.buffer()?, &info).ok()?;
+            gst_video::VideoFrame::from_buffer_readable(sample.buffer_owned()?, &info).ok()?;
         let width = info.width() as usize;
         let height = info.height() as usize;
         let stride = usize::try_from(frame.plane_stride()[0]).ok()?;
@@ -37,32 +52,44 @@ impl Picture {
         }
         let data = frame.plane_data(0).ok()?;
         let hdr = ToneMap::new(caps, info.colorimetry());
-        let mut bgra = Vec::with_capacity(width * height * 4);
-        for y in 0..height {
-            let row = data.get(y.checked_mul(stride)?..)?.get(..row_size)?;
-            if pixel_size == 8 {
-                for &[r0, r1, g0, g1, b0, b1, _, _] in row.as_chunks::<8>().0 {
-                    let pixel = match &hdr {
-                        Some(map) => {
-                            map.bgra([[r0, r1], [g0, g1], [b0, b1]].map(u16::from_le_bytes))
-                        }
-                        None => [b1, g1, r1, 255],
-                    };
-                    bgra.extend_from_slice(&pixel);
+        let bgra = if pixel_size == 4
+            && hdr.is_none()
+            && stride == row_size
+            && data.len() == row_size * height
+        {
+            Pixels::Mapped(Box::new(frame))
+        } else {
+            let mut bgra = Vec::with_capacity(width * height * 4);
+            for y in 0..height {
+                let row = data.get(y.checked_mul(stride)?..)?.get(..row_size)?;
+                if pixel_size == 8 {
+                    for &[r0, r1, g0, g1, b0, b1, _, _] in row.as_chunks::<8>().0 {
+                        let pixel = match &hdr {
+                            Some(map) => {
+                                map.bgra([[r0, r1], [g0, g1], [b0, b1]].map(u16::from_le_bytes))
+                            }
+                            None => [b1, g1, r1, 255],
+                        };
+                        bgra.extend_from_slice(&pixel);
+                    }
+                } else if let Some(map) = &hdr {
+                    for &[b, g, r, _] in row.as_chunks::<4>().0 {
+                        bgra.extend_from_slice(&map.bgra([r, g, b].map(|v| u16::from(v) * 257)));
+                    }
+                } else {
+                    bgra.extend_from_slice(row);
                 }
-            } else if let Some(map) = &hdr {
-                for &[b, g, r, _] in row.as_chunks::<4>().0 {
-                    bgra.extend_from_slice(&map.bgra([r, g, b].map(|v| u16::from(v) * 257)));
-                }
-            } else {
-                bgra.extend_from_slice(row);
             }
-        }
-        Some(Self {
-            width: width as i32,
-            height: height as i32,
-            bgra,
-        })
+            Pixels::Owned(bgra)
+        };
+        Some((
+            Self {
+                width: width as i32,
+                height: height as i32,
+                bgra,
+            },
+            info.fps(),
+        ))
     }
     // GStreamer 1.20 的 videoflip 会把 10 位 YUV 降为 8 位。色调映射后再处理方向。
     fn orient(&mut self, orientation: Orientation) {
@@ -92,7 +119,7 @@ impl Picture {
         if transpose {
             std::mem::swap(&mut self.width, &mut self.height);
         }
-        self.bgra = out;
+        self.bgra = Pixels::Owned(out);
     }
 }
 
@@ -400,8 +427,11 @@ impl Session {
             self.duration = d.nseconds() as f64 / 1e9
         }
     }
-    fn picture_from(&self, sample: &gst::Sample) -> Option<Picture> {
-        let mut picture = Picture::from_sample(sample)?;
+    fn picture_from(&mut self, sample: &gst::Sample) -> Option<Picture> {
+        let (mut picture, fps) = Picture::from_sample(sample)?;
+        if fps.numer() > 0 {
+            self.fps = fps.numer() as f64 / fps.denom() as f64;
+        }
         if let Some(pad) = self.sink.static_pad("sink") {
             let mut index = 0;
             while let Some(tags) = pad.sticky_event::<gst::event::Tag>(index) {
@@ -424,15 +454,6 @@ impl Session {
         if let Some(sample) = sample
             && let Some(pic) = self.picture_from(&sample)
         {
-            if let Some(info) = sample
-                .caps()
-                .and_then(|c| gst_video::VideoInfo::from_caps(c).ok())
-            {
-                let f = info.fps();
-                if f.numer() > 0 {
-                    self.fps = f.numer() as f64 / f.denom() as f64
-                }
-            }
             self.picture = Some(pic);
             return true;
         }
@@ -487,13 +508,45 @@ mod tests {
                     .to_vec(),
             );
             let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
-            let pic = Picture::from_sample(&sample).unwrap();
+            let (pic, _) = Picture::from_sample(&sample).unwrap();
             assert!(
                 pic.bgra[..3].iter().all(|&v| v.abs_diff(expected) <= 1),
                 "{color} Y={y} {:?}",
-                pic.bgra
+                &*pic.bgra
             );
             assert_eq!(pic.bgra[3], 255);
+        }
+    }
+
+    #[test]
+    fn mapped_pixels_survive_sample_drop_and_orientation_roundtrips() {
+        use Orientation::*;
+        gst::init().unwrap();
+        for width in 1..=9 {
+            for height in 1..=7 {
+                let caps = gst::Caps::builder("video/x-raw")
+                    .field("format", "BGRA")
+                    .field("width", width)
+                    .field("height", height)
+                    .build();
+                let bytes: Vec<_> = (0..width * height).flat_map(i32::to_le_bytes).collect();
+                let buffer = gst::Buffer::from_mut_slice(bytes.clone());
+                let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+                let (mut pic, _) = Picture::from_sample(&sample).unwrap();
+                assert!(matches!(pic.bgra, Pixels::Mapped(_)));
+                drop((sample, buffer));
+                assert_eq!(&*pic.bgra, bytes);
+                for method in [Identity, Horiz, Vert, _180, _90r, _90l, UlLr, UrLl] {
+                    pic.orient(method);
+                    pic.orient(match method {
+                        _90r => _90l,
+                        _90l => _90r,
+                        other => other,
+                    });
+                    assert_eq!((pic.width, pic.height), (width, height));
+                    assert_eq!(&*pic.bgra, bytes, "{width}×{height} {method:?}");
+                }
+            }
         }
     }
 
@@ -502,9 +555,9 @@ mod tests {
         let mut picture = Picture {
             width: 3,
             height: 2,
-            bgra: (0..6).flat_map(|x| [x, 0, 0, 255]).collect(),
+            bgra: Pixels::Owned((0..6).flat_map(|x| [x, 0, 0, 255]).collect()),
         };
-        let original = picture.bgra.clone();
+        let original = picture.bgra.to_vec();
         picture.orient(Orientation::_90r);
         assert_eq!((picture.width, picture.height), (2, 3));
         assert_eq!(
@@ -512,6 +565,70 @@ mod tests {
             [3, 0, 4, 1, 5, 2]
         );
         picture.orient(Orientation::_90l);
-        assert_eq!(picture.bgra, original);
+        assert_eq!(&*picture.bgra, original);
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "需要 VP_BENCH_VIDEO 和 VP_BENCH_FRAMES，详见 docs/rust-player.md"]
+fn decode_and_render() -> Result<()> {
+    use std::{
+        env,
+        hash::{DefaultHasher, Hasher},
+        time::Instant,
+    };
+    let dir = tempfile::tempdir()?;
+    let mut player = crate::Player::create("benchmark", dir.path().into(), vec![]);
+    let expected = env::var("VP_BENCH_FRAMES")?.parse::<usize>()?;
+    if let Ok(size) = env::var("VP_BENCH_SIZE") {
+        let (w, h) = size.split_once('x').context("尺寸应为 宽x高")?;
+        let size = (w.parse()?, h.parse()?);
+        player.resize(size.0, size.1);
+        ensure!(player.size == size, "输出尺寸超出播放器范围");
+    }
+    let verify = env::var_os("VP_BENCH_VERIFY").is_some();
+    let mut hash = DefaultHasher::new();
+    let mut frames = 0;
+    let start = Instant::now();
+    let mut session = Session::open(
+        env::var("VP_BENCH_VIDEO")?.into(),
+        None,
+        &player.lib,
+        &player.opts,
+        true,
+        false,
+    )?;
+    // 离线测吞吐量，保留每一帧，禁止靠丢帧提高成绩。
+    session.sink.set_sync(false);
+    session.sink.set_drop(false);
+    session.sink.set_wait_on_eos(true);
+    session.pause(false)?;
+    player.session = Some(session);
+    loop {
+        ensure!(start.elapsed() < Duration::from_secs(60), "解码超时");
+        let session = player.session.as_mut().unwrap();
+        if session.update_picture() {
+            let frame = crate::view::draw(&mut player)?;
+            if verify {
+                hash.write(&frame.rgba);
+            }
+            std::hint::black_box(frame);
+            frames += 1;
+        } else if session.sink.is_eos() {
+            break;
+        } else {
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+    ensure!(
+        frames == expected && frames > 0,
+        "得到 {frames} 帧，期望 {expected} 帧"
+    );
+    println!(
+        "frames={frames} ms={} verify={verify} hash={:x}",
+        start.elapsed().as_millis(),
+        hash.finish()
+    );
+    Ok(())
 }

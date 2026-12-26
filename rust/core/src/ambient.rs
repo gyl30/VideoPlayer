@@ -6,6 +6,7 @@ const N: usize = 32;
 const SAMPLES: usize = 4;
 
 pub fn background(pic: &Picture) -> Picture {
+    let pixels = &*pic.bgra;
     let mut grid = [[0f32; 3]; N * N];
     let point = |i, size: i32| (2 * i + 1) * size as usize / (2 * N * SAMPLES);
     for y in 0..N * SAMPLES {
@@ -13,7 +14,7 @@ pub fn background(pic: &Picture) -> Picture {
         for x in 0..N * SAMPLES {
             let i = (start + point(x, pic.width)) * 4;
             let cell = &mut grid[(y / SAMPLES) * N + x / SAMPLES];
-            for (sum, value) in cell.iter_mut().zip(&pic.bgra[i..i + 3]) {
+            for (sum, value) in cell.iter_mut().zip(&pixels[i..i + 3]) {
                 *sum += f32::from(*value);
             }
         }
@@ -45,6 +46,6 @@ pub fn background(pic: &Picture) -> Picture {
     Picture {
         width: N as i32,
         height: N as i32,
-        bgra,
+        bgra: crate::engine::Pixels::Owned(bgra),
     }
 }

@@ -71,8 +71,11 @@ void av_clock::pause()
 void av_clock::resume()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    last_updated_ = now_seconds();
-    paused_ = false;
+    if (paused_)
+    {
+        last_updated_ = now_seconds();
+        paused_ = false;
+    }
 }
 
 double av_clock::extrapolated() const

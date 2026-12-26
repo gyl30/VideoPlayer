@@ -29,7 +29,9 @@ fi
 "${window_manager[@]}" >"$tmp/wm.log" 2>&1 &
 wm=$!
 pid=
+monitor=
 cleanup() {
+    if [[ -n $monitor ]]; then kill "$monitor" 2>/dev/null || true; fi
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
     kill "$wm" 2>/dev/null || true
 }
@@ -86,6 +88,24 @@ for id in "$@"; do
     expect_color r
     xdotool key space
     expect_property PlaybackStatus Paused
+    # 开头快退时，总线信号和实际位置都应为零。
+    signals="$tmp/$id.signals"
+    gdbus monitor --session --dest "$name" --object-path /org/mpris/MediaPlayer2 >"$signals" &
+    monitor=$!
+    for _ in {1..30}; do
+        if grep -q "$name" "$signals"; then break; fi
+        sleep .05
+    done
+    xdotool key Left
+    expect_property Position 'int64 0>'
+    for _ in {1..30}; do
+        if grep -q 'Seeked (int64 0,)' "$signals"; then break; fi
+        sleep .05
+    done
+    kill "$monitor"
+    wait "$monitor" || true
+    monitor=
+    grep -q 'Seeked (int64 0,)' "$signals" || { echo "$id 快退信号错误，见 $signals" >&2; exit 1; }
     call "$interface.Seek" 5000000 >/dev/null
     expect_property Position 'int64 [5-9][0-9]\{6\}'
     call "$interface.Play" >/dev/null

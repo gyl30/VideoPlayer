@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <cmath>
 #include "log.h"
+#include "media_fixture.h"
 #include "main_window.h"
 #include "playback_session.h"
 #include "playlist_store.h"
@@ -44,7 +45,6 @@ class audio_track_tests : public QObject
     void language_is_remembered();
 
    private:
-    void make_media(const QStringList &arguments) const;
     [[nodiscard]] QString path(const QString &name) const { return directory_.filePath(name); }
     // 最近一段输出的频率，SDL 的 disk 驱动按实时节奏把输出写入文件。
     [[nodiscard]] double heard_frequency() const;
@@ -54,14 +54,6 @@ class audio_track_tests : public QObject
     QTemporaryDir directory_;
     std::unique_ptr<main_window> window_;
 };
-
-void audio_track_tests::make_media(const QStringList &arguments) const
-{
-    QProcess ffmpeg;
-    ffmpeg.start("ffmpeg", QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
-    QVERIFY(ffmpeg.waitForFinished());
-    QVERIFY2(ffmpeg.exitCode() == 0, ffmpeg.readAllStandardError().constData());
-}
 
 double audio_track_tests::heard_frequency() const
 {
@@ -83,11 +75,7 @@ double audio_track_tests::heard_frequency() const
 
 void audio_track_tests::initTestCase()
 {
-    QVERIFY(directory_.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, directory_.path());
-    QVERIFY(QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory_.path()));
+    QVERIFY(media_fixture::isolate_settings(directory_));
     set_level("err");
 
     // 三条音轨的编码、采样率和声道数都不同。
@@ -131,12 +119,25 @@ void audio_track_tests::initTestCase()
                              "title=Q & A"};
     for (const char *name : {"tracks.mkv", "tracks.mp4", "tracks.ts"})
     {
-        make_media(inputs + tracks + QStringList{path(name)});
+        media_fixture::run_ffmpeg(inputs + tracks + QStringList{path(name)});
     }
-    make_media({"-i", path("tracks.mkv"), "-map", "0:a", "-c", "copy", path("audio.mka")});
-    make_media({"-i", path("tracks.mkv"), "-map", "0:a:0", "-c", "copy", path("single.mka")});
-    make_media({"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=60:duration=20", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=20",
-                "-c:v", "mpeg4", "-g", "120", "-c:a", "aac", path("rising.mkv")});
+    media_fixture::run_ffmpeg({"-i", path("tracks.mkv"), "-map", "0:a", "-c", "copy", path("audio.mka")});
+    media_fixture::run_ffmpeg({"-i", path("tracks.mkv"), "-map", "0:a:0", "-c", "copy", path("single.mka")});
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "testsrc2=size=64x48:rate=60:duration=20",
+                               "-f",
+                               "lavfi",
+                               "-i",
+                               "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=20",
+                               "-c:v",
+                               "mpeg4",
+                               "-g",
+                               "120",
+                               "-c:a",
+                               "aac",
+                               path("rising.mkv")});
 }
 
 void audio_track_tests::init()
@@ -397,9 +398,25 @@ void audio_track_tests::sound_survives_time_break()
     QFETCH(double, content);
     const QString media = path("break.nut");
     const QString shift = "setpts='if(gte(T,3),PTS+1000/TB,PTS)'";
-    make_media({"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=8," + shift, "-f", "lavfi", "-i",
-                "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=8,a" + shift, "-vsync", "passthrough", "-c:v", "mpeg4", "-bf", "0", "-c:a",
-                "pcm_s16le", "-f", "nut", media});
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "testsrc2=size=64x48:rate=25:duration=8," + shift,
+                               "-f",
+                               "lavfi",
+                               "-i",
+                               "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=8,a" + shift,
+                               "-vsync",
+                               "passthrough",
+                               "-c:v",
+                               "mpeg4",
+                               "-bf",
+                               "0",
+                               "-c:a",
+                               "pcm_s16le",
+                               "-f",
+                               "nut",
+                               media});
     playback_session session;
     QVERIFY(session.open(media.toStdString(), {false, 1.0, 100}));
     session.set_audio_delay(delay);
