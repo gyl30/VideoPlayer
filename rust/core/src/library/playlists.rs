@@ -132,12 +132,27 @@ impl Library {
             .collect();
         let count = files.len();
         let before = self.lists[to].files.len();
-        self.lists[to].add(files);
         if op == Transfer::Move {
+            let source = self.list().id;
+            for path in &files {
+                if let Some(position) = self.list_mut().positions.remove(path) {
+                    self.lists[to]
+                        .positions
+                        .entry(path.clone())
+                        .or_insert(position);
+                }
+                if let Some(id) = self.history.sources.get_mut(path)
+                    && *id == source
+                {
+                    *id = target;
+                }
+            }
             self.list_mut().remove(marked);
-            count
-        } else {
-            self.lists[to].files.len() - before
+        }
+        self.lists[to].add(files);
+        match op {
+            Transfer::Move => count,
+            Transfer::Copy => self.lists[to].files.len() - before,
         }
     }
 }
@@ -204,6 +219,15 @@ mod tests {
                 .filter(|_| rng.random())
                 .cloned()
                 .collect();
+            let source_id = lib.list().id;
+            for path in &files {
+                lib.history.record(path, source_id);
+                lib.list_mut().positions.insert(path.clone(), 17);
+            }
+            for path in &target.files {
+                target.positions.insert(path.clone(), 33);
+            }
+            let existing = target.positions.clone();
             let id = target.id;
             let mut expected = target.files.clone();
             for path in &files {
@@ -231,6 +255,20 @@ mod tests {
                     .cloned()
                     .collect();
                 assert_eq!(lib.list().files, source, "VP_UI_SEED={seed}");
+                assert_eq!(lib.list().positions.len(), source.len());
+                for path in &marked {
+                    let expected_id = if op == Transfer::Move { id } else { source_id };
+                    assert_eq!(lib.history.sources[path], expected_id, "VP_UI_SEED={seed}");
+                    let position = existing
+                        .get(path)
+                        .copied()
+                        .or((op == Transfer::Move).then_some(17));
+                    assert_eq!(
+                        lib.lists[1].positions.get(path).copied(),
+                        position,
+                        "VP_UI_SEED={seed}"
+                    );
+                }
             }
         }
     }
