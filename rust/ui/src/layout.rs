@@ -3,6 +3,11 @@ pub const COMPACT_WIDTH: u32 = 680;
 pub const BAR_HEIGHT: u32 = 82;
 pub const TIME_GUTTER: u32 = 84;
 pub const MIN_WIDTH: u32 = 500;
+/// 输入法候选框跟随右侧名称面板的首行，避开 44px 标题栏。
+pub fn name_input_origin(width: f64) -> (f64, f64) {
+    ((width - 340.).max(0.) + 16., 44.)
+}
+
 pub fn seek_fraction(x: f64, width: f64) -> f64 {
     let edge = TIME_GUTTER as f64;
     ((x - edge) / (width - 2. * edge).max(1.)).clamp(0., 1.)

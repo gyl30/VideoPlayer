@@ -7,7 +7,7 @@ use floem::{
     context::PaintCx,
     event::{Event, EventListener},
     keyboard::{Key, KeyEvent},
-    kurbo::Size,
+    kurbo::{Point, Size},
     new_window,
     peniko::{Blob, Format, Image},
     prelude::*,
@@ -56,6 +56,7 @@ struct Panel {
     actions: Actions,
     frame: RwSignal<Option<Image>>,
     picture: ViewId,
+    composing: RwSignal<bool>,
 }
 
 impl Session {
@@ -118,6 +119,19 @@ impl Session {
                 close_window(window);
                 return;
             }
+            if panel
+                .state
+                .with_untracked(|old| old.editing != state.editing)
+            {
+                panel.composing.set(false);
+                floem::action::set_ime_allowed(state.editing);
+                if state.editing {
+                    floem::action::set_ime_cursor_area(
+                        Point::from(ui::layout::name_input_origin(size.width)),
+                        Size::new(1., 32.),
+                    );
+                }
+            }
             if panel.state.with_untracked(|old| old != state) {
                 panel.state.set(state.clone());
             }
@@ -131,6 +145,7 @@ impl Session {
             actions: create_rw_signal(Vec::new()),
             frame: create_rw_signal(self.frame.clone()),
             picture: ViewId::new(),
+            composing: create_rw_signal(false),
         };
         self.schedule(window, panel);
         let actions = panel.actions;
@@ -159,9 +174,30 @@ impl Session {
         });
         v_stack((picture, controls(panel)))
             .style(|s| s.size_full().color(Color::WHITE).font_size(14.))
+            .on_event_stop(EventListener::ImePreedit, move |event| {
+                if let Event::ImePreedit { text, .. } = event {
+                    panel
+                        .composing
+                        .set(panel.state.with_untracked(|s| s.editing) && !text.is_empty());
+                }
+            })
+            .on_event_stop(EventListener::ImeCommit, move |event| {
+                panel.composing.set(false);
+                if let Event::ImeCommit(text) = event {
+                    dispatch(actions, Action::Text(text.clone()));
+                }
+            })
+            .on_event_cont(EventListener::ImeDisabled, move |_| {
+                panel.composing.set(false)
+            })
+            .on_event_cont(EventListener::WindowLostFocus, move |_| {
+                panel.composing.set(false)
+            })
             .on_event_stop(EventListener::KeyDown, move |event| {
-                if let Event::KeyDown(key) = event {
-                    handle_key(actions, key);
+                if let Event::KeyDown(key) = event
+                    && !panel.composing.get_untracked()
+                {
+                    handle_key(actions, key, panel.state.with_untracked(|s| s.editing));
                 }
             })
             .on_event_stop(EventListener::DroppedFile, move |event| {
@@ -177,13 +213,18 @@ impl Session {
     }
 }
 
-fn handle_key(actions: Actions, event: &KeyEvent) {
+fn handle_key(actions: Actions, event: &KeyEvent, editing: bool) {
     let ctrl = event.modifiers.control() || event.modifiers.meta();
+    if editing
+        && !ctrl
+        && let Some(text) = &event.key.text
+        && !text.chars().any(char::is_control)
+    {
+        dispatch(actions, Action::Text(text.to_string()));
+        return;
+    }
     let name = match &event.key.logical_key {
         Key::Character(s) => {
-            if !ctrl {
-                dispatch(actions, Action::Text(s.to_string()));
-            }
             if s == " " {
                 "Space".into()
             } else {

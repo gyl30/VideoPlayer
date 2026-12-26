@@ -11,7 +11,7 @@ pub fn set_above(window: &impl HasWindowHandle, above: bool) -> Result {
     let xid = match window.window_handle()?.as_raw() {
         RawWindowHandle::Xcb(handle) => handle.window.get(),
         RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
-        _ => return Ok(()),
+        _ => return Err("当前窗口没有 X11 句柄".into()),
     };
     set_above_xid(xid, above)
 }

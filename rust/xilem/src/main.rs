@@ -52,6 +52,10 @@ impl App {
         self.player.resize(width as u32, height as u32);
         self.player.tick();
         input.request = self.player.take_window_request();
+        input.editing = self.player.text_input();
+        if input.wayland && self.player.state().on_top {
+            self.player.on_top_failed();
+        }
         if let Some(frame) = self.player.frame() {
             self.frame = pixels(frame);
         }

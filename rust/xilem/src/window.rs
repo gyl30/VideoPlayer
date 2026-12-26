@@ -1,8 +1,11 @@
+#[path = "../../winit_input.rs"]
+mod winit_input;
 use std::{
     cell::RefCell,
     rc::Rc,
     time::{Duration, Instant},
 };
+use xilem::winit;
 
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, MasonryUserEvent, NewWindow};
 use player_core::{Action, Control, ui::layout};
@@ -16,7 +19,6 @@ use xilem::{
         application::ApplicationHandler,
         event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
         event_loop::ActiveEventLoop,
-        keyboard::{Key, ModifiersState, NamedKey},
         window::{Fullscreen, WindowLevel},
     },
 };
@@ -33,7 +35,9 @@ pub struct WindowInput {
     height: f64,
     scale: f64,
     cursor: (f64, f64),
-    modifiers: ModifiersState,
+    pub editing: bool,
+    pub wayland: bool,
+    keyboard: winit_input::Keyboard,
     last_click: Option<(Instant, f64, f64)>,
     preview: bool,
     seeking: bool,
@@ -122,39 +126,10 @@ impl WindowInput {
                 MouseScrollDelta::PixelDelta(p) => p.y,
             }),
             WindowEvent::DroppedFile(path) => Action::Files(vec![path.clone()]),
-            WindowEvent::ModifiersChanged(m) => {
-                self.modifiers = m.state();
-                return;
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
-                let key = match &event.logical_key {
-                    Key::Character(s) => {
-                        if !ctrl {
-                            self.actions.push(Action::Text(s.to_string()));
-                        }
-                        s.to_uppercase()
-                    }
-                    Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt) => return,
-                    Key::Named(key) => format!("{key:?}").trim_start_matches("Arrow").to_owned(),
-                    _ => return,
-                };
-                Action::Key(if ctrl {
-                    format!(
-                        "Ctrl+{}{key}",
-                        if self.modifiers.shift_key() {
-                            "Shift+"
-                        } else {
-                            ""
-                        }
-                    )
-                } else if key == "Tab" && self.modifiers.shift_key() {
-                    "Shift+Tab".into()
-                } else {
-                    key
-                })
-            }
-            _ => return,
+            _ => match self.keyboard.handle(event) {
+                Some(action) => action,
+                None => return,
+            },
         };
         self.actions.push(action);
     }
@@ -194,6 +169,9 @@ impl AppDriver for Driver {
             None => {}
         }
         let window = ctx.window(id).handle();
+        let editing = input.editing;
+        input.keyboard.sync(window, editing);
+        input.wayland = winit_input::wayland(window);
         let size = window.inner_size();
         input.width = size.width as f64;
         input.height = size.height as f64;
@@ -201,7 +179,7 @@ impl AppDriver for Driver {
         if input.fullscreen != window.fullscreen().is_some() {
             window.set_fullscreen(input.fullscreen.then_some(Fullscreen::Borderless(None)));
         }
-        if self.on_top != input.on_top {
+        if !input.wayland && self.on_top != input.on_top {
             self.on_top = input.on_top;
             window.set_window_level(if self.on_top {
                 WindowLevel::AlwaysOnTop

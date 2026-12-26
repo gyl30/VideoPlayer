@@ -1,12 +1,12 @@
+#[path = "../../winit_input.rs"]
+mod winit_input;
 use player_core::{Action, Control, Player, ui};
+use slint::winit_030::winit;
 use slint::{
     ComponentHandle, Image, SharedPixelBuffer, Timer, TimerMode,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::{
-            event::{MouseScrollDelta, WindowEvent},
-            keyboard::{Key, ModifiersState},
-        },
+        winit::event::{MouseScrollDelta, WindowEvent},
     },
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -34,6 +34,8 @@ slint::slint! {
         background: item.primary && item.active ? Palette.accent : tap.has-hover && item.active ? Palette.hover : transparent;
         accessible-role: button;
         accessible-label: item.label;
+        accessible-enabled: item.active;
+        accessible-action-default => { if root.item.active { root.clicked(); } }
         if item.text == "": Image { source: root.item.icon; width:22px; height:22px; }
         if item.text != "": Text {
             text: root.item.text;
@@ -53,6 +55,18 @@ slint::slint! {
     component Track inherits Rectangle {
         in property<bool> enabled: true;
         in property <float> value;
+        in property <float> maximum;
+        accessible-role: slider;
+        accessible-enabled: root.enabled;
+        accessible-value-minimum: 0;
+        accessible-value-maximum: root.maximum;
+        accessible-value-step: 1;
+        accessible-value: root.value * root.maximum;
+        accessible-action-set-value(v) => {
+            if root.enabled && v.is-float() { root.seek(clamp(v.to-float() / root.maximum, 0, 1)); }
+        }
+        accessible-action-increment => { if root.enabled { root.seek(min(1, root.value + 1 / root.maximum)); } }
+        accessible-action-decrement => { if root.enabled { root.seek(max(0, root.value - 1 / root.maximum)); } }
         callback seek(float);
         callback preview(float);
         callback leave;
@@ -138,6 +152,8 @@ slint::slint! {
                 height:22px; y:8px; padding-left:12px; padding-right:12px;
                 Text {text:root.elapsed; width:72px; color:Palette.fg; font-size:12px; vertical-alignment:center;}
                 Track {
+                    accessible-label: "播放进度（百分比）";
+                    maximum:100;
                     enabled:root.can-seek;
                     horizontal-stretch:1;
                     value:root.progress;
@@ -154,6 +170,8 @@ slint::slint! {
             }
             if root.width >= 680px: Track {
                 x:root.volume-left * 1px; y:45px; width:88px;
+                accessible-label: "音量";
+                maximum:150;
                 value:root.volume / 150;
                 seek(pos) => {root.set-volume(round(pos * 150));}
                 preview(pos) => {root.hint(2);}
@@ -162,7 +180,7 @@ slint::slint! {
     }
 }
 
-fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) {
+fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_input::Keyboard>> {
     let send = |player: &Rc<RefCell<Player>>| {
         let player = player.clone();
         move |action| player.borrow_mut().dispatch(action)
@@ -192,55 +210,31 @@ fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) {
     let leave = send(&player);
     viewer.on_leave(move || leave(Action::Leave));
 
-    let mut mods = ModifiersState::empty();
+    let keyboard = Rc::new(RefCell::new(winit_input::Keyboard::default()));
+    let input = keyboard.clone();
     viewer.window().on_winit_window_event(move |_, event| {
         let action = match event {
             WindowEvent::DroppedFile(path) => Action::Files(vec![path.clone()]),
-            WindowEvent::ModifiersChanged(m) => {
-                mods = m.state();
-                return EventResult::Propagate;
-            }
             WindowEvent::CursorMoved { .. } => Action::Motion,
             WindowEvent::MouseWheel { delta, .. } => Action::Scroll(match delta {
                 MouseScrollDelta::LineDelta(_, y) => (*y).into(),
                 MouseScrollDelta::PixelDelta(p) => p.y,
             }),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                let ctrl = mods.control_key() || mods.super_key();
-                if player.borrow().text_input()
-                    && !ctrl
-                    && let Some(text) = &event.text
-                    && !text.chars().any(char::is_control)
-                {
-                    Action::Text(text.to_string())
-                } else {
-                    let mut name = match &event.logical_key {
-                        Key::Character(value) => value.to_string(),
-                        Key::Named(named) => {
-                            format!("{named:?}").trim_start_matches("Arrow").to_owned()
-                        }
-                        _ => return EventResult::Propagate,
-                    };
-                    if mods.shift_key() && name != "?" {
-                        name.insert_str(0, "Shift+");
-                    }
-                    if ctrl {
-                        name.insert_str(0, "Ctrl+");
-                    }
-                    Action::Key(name)
-                }
-            }
-            _ => return EventResult::Propagate,
+            _ => match input.borrow_mut().handle(event) {
+                Some(action) => action,
+                None => return EventResult::Propagate,
+            },
         };
         player.borrow_mut().dispatch(action);
         EventResult::Propagate
     });
+    keyboard
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     let player = Rc::new(RefCell::new(Player::new("slint")));
     let viewer = Viewer::new()?;
-    bind_input(&viewer, player.clone());
+    let keyboard = bind_input(&viewer, player.clone());
     let timer = Timer::default();
     let weak = viewer.as_weak();
     let mut previous = player_core::State::default();
@@ -254,6 +248,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut player = player.borrow_mut();
         player.resize(ui.get_video_width() as u32, ui.get_video_height() as u32);
         player.tick();
+        ui.window().with_winit_window(|w| {
+            keyboard.borrow_mut().sync(w, player.text_input());
+            if player.state().on_top && winit_input::wayland(w) {
+                player.on_top_failed();
+            }
+        });
         match player.take_window_request() {
             Some(player_core::WindowRequest::Raise) => {
                 ui.window().with_winit_window(|w| {

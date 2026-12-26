@@ -90,6 +90,8 @@ impl Viewer {
         if state.on_top != self.on_top {
             self.on_top = state.on_top;
             if let Err(error) = player_x11::set_above(window, self.on_top) {
+                self.on_top = false;
+                self.player.on_top_failed();
                 eprintln!("置顶失败 {error}");
             }
         }
