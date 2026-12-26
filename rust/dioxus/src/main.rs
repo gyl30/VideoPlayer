@@ -9,6 +9,7 @@ use std::time::Duration;
 fn main() {
     let window = desktop::WindowBuilder::new()
         .with_title("VideoPlayer · dioxus")
+        .with_min_inner_size(desktop::LogicalSize::new(500., 320.))
         .with_inner_size(desktop::LogicalSize::new(1000., 650.));
     LaunchBuilder::desktop()
         .with_cfg(desktop::Config::new().with_window(window).with_menu(None))
@@ -58,22 +59,15 @@ fn app() -> Element {
                 if snapshot.on_top != state.peek().on_top {
                     window.set_always_on_top(snapshot.on_top);
                 }
-                state.set(snapshot);
+                if snapshot != *state.peek() {
+                    state.set(snapshot);
+                }
             }
         }
     });
 
     let status = state.read();
-    let play = if status.playing && !status.paused {
-        "暂停"
-    } else {
-        "播放"
-    };
-    let fullscreen = if status.fullscreen {
-        "退出"
-    } else {
-        "全屏"
-    };
+    let (elapsed, duration) = status.times();
     rsx! {
         style { {include_str!("../../web/player.css")} }
         main {
@@ -107,30 +101,40 @@ fn app() -> Element {
             footer {
                 class: if status.controls { "" } else { "is-hidden" },
                 style: web::theme(&status.theme),
-                input {
-                    id: "seek", r#type: "range", max: "1", step: "any",
-                    aria_label: "播放进度", value: "{status.progress}",
-                    oninput: move |e| if let Ok(x) = e.value().parse() { player.write().dispatch(Action::Seek(x)) }
+                "data-menu": "{status.menu_open}",
+                div { class: "timeline",
+                    time { "{elapsed}" }
+                    input {
+                        id: "seek", r#type: "range", max: "1", step: "0.001",
+                        style: format!("--fill:{}%",status.progress*100.),
+                        disabled: !status.can_seek, aria_label: "播放进度", value: "{status.progress}",
+                        oninput: move |e| if let Ok(x) = e.value().parse() { web::Input::Seek(x).apply(&mut player.write()) }
+                    }
+                    time { "{duration}" }
                 }
                 nav {
-                    button { onclick: move |_| player.write().dispatch(Action::Open), "打开" }
-                    button { onclick: move |_| player.write().dispatch(Action::Previous), "上一个" }
-                    button { onclick: move |_| player.write().dispatch(Action::Back), "−15" }
-                    button { id: "toggle", onclick: move |_| player.write().dispatch(Action::Toggle), "{play}" }
-                    button { onclick: move |_| player.write().dispatch(Action::Forward), "+15" }
-                    button { onclick: move |_| player.write().dispatch(Action::Next), "下一个" }
-                    button { onclick: move |_| player.write().dispatch(Action::Stop), "停止" }
-                    time { "{status.time}" }
-                    button { onclick: move |_| player.write().dispatch(Action::Mute), "静音" }
-                    input {
-                        id: "volume", r#type: "range", max: "150", aria_label: "音量",
-                        value: "{status.volume}",
-                        oninput: move |e| if let Ok(x) = e.value().parse() { player.write().dispatch(Action::Volume(x)) }
+                    for (index, group) in web::toolbar(&status).into_iter().enumerate() {
+                        div { key: "{index}",
+                            for item in group {
+                                button {
+                                    key: "{item.control:?}", "data-action": "{item.control:?}",
+                                    disabled: !item.enabled, title: "{item.title}", aria_label: "{item.title}",
+                                    onclick: move |_| player.write().dispatch(item.control.into()),
+                                    if let Some(svg) = item.svg {
+                                        span { dangerous_inner_html: svg }
+                                    } else { "{status.rate}" }
+                                }
+                            }
+                            if index == 0 {
+                                input {
+                                    id: "volume", r#type: "range", max: "150", aria_label: "音量",
+                                    style: format!("--fill:{}%",status.volume as f64/1.5),
+                                    title: "音量 {status.volume}%", value: "{status.volume}",
+                                    oninput: move |e| if let Ok(x) = e.value().parse() { web::Input::Volume(x).apply(&mut player.write()) }
+                                }
+                            }
+                        }
                     }
-                    button { onclick: move |_| player.write().dispatch(Action::Speed), "{status.rate}" }
-                    button { onclick: move |_| player.write().dispatch(Action::Playlist), "列表" }
-                    button { onclick: move |_| player.write().dispatch(Action::Menu), "更多" }
-                    button { onclick: move |_| player.write().dispatch(Action::Fullscreen), "{fullscreen}" }
                 }
             }
         }

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+player-ui = { path = "../ui" }
 anyhow = "1"
 cairo-rs = { version = "0.21", features = ["png"] }
 directories = "6"

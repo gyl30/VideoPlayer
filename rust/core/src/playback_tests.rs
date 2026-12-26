@@ -253,7 +253,7 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
     p.dispatch(Action::Playlist);
     let row = |i: u32| Action::Pointer(0.8, (60. + 32. * f64::from(i)) / 540.);
     p.dispatch(row(1));
-    assert_eq!(p.panel, Panel::Batch);
+    assert_eq!(p.menu.panel, Panel::Batch);
     p.dispatch(row(3));
     p.dispatch(row(5));
     p.dispatch(row(0));
@@ -332,4 +332,85 @@ fn chapters_and_ab_loop_follow_playback() {
     assert!(matches!(p.ab, Loop::Off));
     p.seek(2.95);
     wait_for(&mut p, |p| p.times().0 > 3.05);
+}
+
+#[test]
+fn history_confirmation_preserves_all_resume_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("history_check", dir.path().into(), vec![]);
+    let file = dir.path().join("● test.webm");
+    std::fs::write(&file, []).unwrap();
+    p.lib.history.push(file.clone());
+    p.lib.list_mut().positions.insert(file.clone(), 18);
+    let mut other = library::List::new("其他".into());
+    other.positions.insert(dir.path().join("other.mkv"), 35);
+    p.lib.lists.push(other);
+    p.key("Ctrl+H");
+    assert!(!p.rows()[0].selected);
+    for key in ["End", "Enter", "Enter"] {
+        p.key(key);
+    }
+    assert_eq!(p.menu.panel, Panel::History);
+    assert_eq!(p.lib.history.len(), 1);
+    for key in ["Enter", "Down", "Enter"] {
+        p.key(key);
+    }
+    let lib = Library::load(dir.path());
+    assert!(lib.history.is_empty());
+    assert_eq!(lib.lists[0].positions[&file], 18);
+    assert_eq!(lib.lists[1].positions.values().next(), Some(&35));
+    assert_eq!(p.menu.panel, Panel::Cleared);
+    p.key("Down");
+    p.key("Enter");
+    assert_eq!(Library::load(dir.path()).history, vec![file]);
+    for key in ["End", "Enter", "Down", "Enter", "Escape"] {
+        p.key(key);
+    }
+    assert!(p.menu.cleared_history.is_empty());
+    assert!(Library::load(dir.path()).history.is_empty());
+}
+
+#[test]
+fn menu_has_read_only_help_and_restores_parent_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_check", dir.path().into(), vec![]);
+    p.key("F10");
+    p.key("Down");
+    p.key("Right");
+    assert_eq!(p.menu.panel, Panel::History);
+    p.key("Escape");
+    assert_eq!((p.menu.panel, p.menu.focus), (Panel::Main, Some(1)));
+    p.key("Escape");
+    p.key("?");
+    assert!(p.rows().iter().all(|r| !r.enabled));
+    p.click(0.85, 0.12);
+    p.key("Enter");
+    p.key("Space");
+    assert_eq!(p.menu.panel, Panel::Help);
+    assert!(p.dialog.is_none());
+    p.key("PageDown");
+    assert!(p.menu.scroll > 0);
+    p.key("Escape");
+    p.dispatch(Action::OpenMenu);
+    assert_eq!(p.menu.panel, Panel::OpenMedia);
+    assert_eq!(p.rows().len(), 2);
+}
+
+#[test]
+fn resize_and_wheel_keep_keyboard_focus_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_resize", dir.path().into(), vec![]);
+    p.key("F10");
+    p.key("End");
+    p.resize(500, 258);
+    let cap = view::Layout::new(&p).capacity;
+    assert!(p.menu.scroll > 0);
+    assert!((p.menu.scroll..p.menu.scroll + cap).contains(&p.menu.focus.unwrap()));
+    p.dispatch(Action::Scroll(1.));
+    assert!((p.menu.scroll..p.menu.scroll + cap).contains(&p.menu.focus.unwrap()));
+    p.key("Escape");
+    p.key("Tab");
+    assert_eq!(p.state.focus, Some(crate::Control::Speed));
+    p.key("Enter");
+    assert_eq!(p.menu.panel, Panel::Speed);
 }

@@ -14,7 +14,7 @@ use floem::{
     window::{Fullscreen, WindowConfig, WindowId, WindowLevel},
 };
 use floem_renderer::{Img, Renderer};
-use player_core::{Action, Player, State};
+use player_core::{Action, Control, Player, State, ui};
 
 fn rgb(value: u32) -> Color {
     let [_, r, g, b] = value.to_be_bytes();
@@ -118,7 +118,9 @@ impl Session {
                 close_window(window);
                 return;
             }
-            panel.state.set(state.clone());
+            if panel.state.with_untracked(|old| old != state) {
+                panel.state.set(state.clone());
+            }
             self.schedule(window, panel);
         });
     }
@@ -200,6 +202,8 @@ fn handle_key(actions: Actions, event: &KeyEvent) {
                 ""
             }
         )
+    } else if event.modifiers.shift() && name == "Tab" {
+        "Shift+Tab".into()
     } else {
         name
     };
@@ -209,35 +213,56 @@ fn handle_key(actions: Actions, event: &KeyEvent) {
 fn controls(panel: Panel) -> impl IntoView {
     let Panel { state, actions, .. } = panel;
     let palette = move || state.with(|s| player_core::palette(&s.theme));
-    let item = move |caption: &'static str, action: Action| {
-        let primary = matches!(action, Action::Toggle);
-        let label_action = action.clone();
-        label(move || {
-            state.with(|s| match label_action {
-                Action::Toggle => if s.playing && !s.paused {
-                    "暂停"
-                } else {
-                    "播放"
-                }
-                .to_string(),
-                Action::Speed => s.rate.clone(),
-                Action::Mute => format!("{}%", s.volume),
-                Action::Fullscreen if s.fullscreen => "退出全屏".into(),
-                _ => caption.to_string(),
-            })
-        })
-        .style(move |s| {
-            let (bg, fg, accent, hover) = palette();
-            s.padding_horiz(9.)
-                .padding_vert(7.)
-                .border_radius(6.)
-                .apply_if(primary, |s| s.background(rgb(accent)).color(rgb(bg)))
-                .hover(|s| s.background(rgb(hover)).color(rgb(fg)))
-        })
-        .on_click_stop(move |_| dispatch(actions, action.clone()))
+    let item = move |c: Control| {
+        let icon = floem::reactive::create_memo(move |_| state.with(|s| c.icon(s)));
+        let content = if c == Control::Speed {
+            label(move || state.with(|s| s.rate.clone()))
+                .style(|s| s.font_size(13.))
+                .into_any()
+        } else {
+            floem::views::svg(icon.get_untracked().unwrap().svg())
+                .update_value(move || icon.get().unwrap().svg())
+                .style(move |s| s.size(22., 22.).color(rgb(icon.get().unwrap().color())))
+                .into_any()
+        };
+        floem::views::tooltip(
+            container(content)
+                .style(move |style| {
+                    state.with(|s| {
+                        let colors = s.colors();
+                        style
+                            .width(c.width() as f64)
+                            .height(36.)
+                            .border_radius(6.)
+                            .items_center()
+                            .justify_center()
+                            .apply_if(c.enabled(s), |s| {
+                                s.cursor(floem::style::CursorStyle::Pointer)
+                                    .hover(|s| s.background(rgb(colors.selected)))
+                            })
+                            .apply_if(c == Control::Toggle && c.enabled(s), |s| {
+                                s.background(rgb(colors.accent))
+                                    .hover(|s| s.background(rgb(colors.accent)))
+                            })
+                            .apply_if(s.focus == Some(c), |s| {
+                                s.border(2.).border_color(rgb(colors.accent))
+                            })
+                    })
+                })
+                .on_click_stop(move |_| {
+                    if state.with_untracked(|s| c.enabled(s)) {
+                        dispatch(actions, c.into())
+                    }
+                }),
+            move || label(move || state.with(|s| c.tooltip(s))).style(|s| s.padding(5.)),
+        )
     };
     let seek = slider::slider(move || (state.with(|s| s.progress) * 100.).pct())
-        .on_change_pct(move |v| dispatch(actions, Action::Seek(v.0 / 100.)))
+        .on_change_pct(move |v| {
+            if state.with_untracked(|s| s.can_seek) {
+                dispatch(actions, Action::Seek(v.0 / 100.))
+            }
+        })
         .slider_style(move |s| {
             s.accent_bar_color(rgb(palette().2))
                 .handle_radius(6.)
@@ -245,7 +270,7 @@ fn controls(panel: Panel) -> impl IntoView {
                 .accent_bar_height(4.)
                 .bar_color(Color::rgb8(86, 89, 92))
         })
-        .style(|s| s.width_full().height(20.));
+        .style(|s| s.width(0.).flex_grow(1_f32).height(20.));
     let seek_id = seek.id();
     let seek = seek
         .on_event_cont(EventListener::PointerMove, move |event| {
@@ -259,54 +284,45 @@ fn controls(panel: Panel) -> impl IntoView {
         .on_event_cont(EventListener::PointerLeave, move |_| {
             dispatch(actions, Action::Leave)
         });
-    let transport = h_stack((
-        item("打开", Action::Open),
-        item("上一项", Action::Previous),
-        item("−15", Action::Back),
-        item("", Action::Toggle),
-        item("+15", Action::Forward),
-        item("下一项", Action::Next),
-        item("停止", Action::Stop),
-    ));
-    let tools = h_stack((
-        item("", Action::Mute),
-        slider::slider(move || (state.with(|s| s.volume) as f64 / 1.5).pct())
-            .on_change_pct(move |v| dispatch(actions, Action::Volume((v.0 * 1.5).round() as u32)))
-            .slider_style(move |s| {
-                s.accent_bar_color(rgb(palette().2))
-                    .handle_radius(6.)
-                    .bar_height(4.)
-                    .accent_bar_height(4.)
+    let volume = slider::slider(move || (state.with(|s| s.volume) as f64 / 1.5).pct())
+        .on_change_pct(move |v| dispatch(actions, Action::Volume((v.0 * 1.5).round() as u32)))
+        .slider_style(move |s| {
+            s.accent_bar_color(rgb(palette().2))
+                .handle_radius(6.)
+                .bar_height(4.)
+                .accent_bar_height(4.)
+        })
+        .style(move |s| {
+            s.width(88.)
+                .height(20.)
+                .apply_if(state.with(|s| s.compact), |s| s.hide())
+        });
+    let [stop, speed, mute] = ui::TOOLS.map(item);
+    let [previous, back, play, forward, next] = ui::TRANSPORT.map(item);
+    let [open, playlist, menu, fullscreen] = ui::WINDOW.map(item);
+    let left = h_stack((stop, speed, mute, volume))
+        .style(|s| s.items_center().gap(2.).width(0.).flex_grow(1_f32));
+    let center = h_stack((previous, back, play, forward, next)).style(|s| s.gap(2.));
+    let right = h_stack((open, playlist, menu, fullscreen))
+        .style(|s| s.gap(2.).width(0.).flex_grow(1_f32).justify_end());
+    let clock = move |end: bool| {
+        label(move || {
+            state.with(|s| {
+                let (start, duration) = s.times();
+                if end { duration } else { start }.to_string()
             })
-            .style(|s| s.width(85.).height(20.)),
-        item("", Action::Speed),
-        item("列表", Action::Playlist),
-        item("更多", Action::Menu),
-        item("全屏", Action::Fullscreen),
-    ))
-    .style(|s| s.items_center());
-    let time = label(move || state.with(|s| s.time.clone())).style(|s| s.font_size(13.));
-    let compact = create_rw_signal(false);
+        })
+        .style(|s| s.width(72.).padding_left(10.).font_size(12.))
+    };
     v_stack((
-        seek,
-        h_stack((transport, time, tools)).style(move |s| {
-            s.width_full()
-                .items_center()
-                .justify_between()
-                .apply_if(compact.get(), |s| s.flex_col().gap(4.))
-        }),
+        h_stack((clock(false), seek, clock(true)))
+            .style(|s| s.width_full().height(38.).items_center()),
+        h_stack((left, center, right)).style(|s| s.width_full().items_center()),
     ))
-    .on_resize(move |rect| {
-        let small = rect.width() < 900.;
-        if compact.get_untracked() != small {
-            compact.set(small);
-        }
-    })
     .style(move |s| {
         s.width_full()
-            .padding_horiz(16.)
-            .padding_vert(12.)
-            .gap(8.)
+            .height(ui::layout::BAR_HEIGHT as f64)
+            .padding_horiz(12.)
             .background(rgb(palette().0))
             .color(rgb(palette().1))
             .apply_if(!state.with(|s| s.controls), |s| s.hide())

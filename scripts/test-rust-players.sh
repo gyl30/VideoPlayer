@@ -49,11 +49,11 @@ call() {
     gdbus call --session --dest "$name" --object-path /org/mpris/MediaPlayer2 --method "$@"
 }
 property() {
-    call org.freedesktop.DBus.Properties.Get "$interface" "$1" 2>/dev/null
+    call org.freedesktop.DBus.Properties.Get "${2:-$interface}" "$1" 2>/dev/null
 }
 expect_property() {
     for _ in {1..60}; do
-        if property "$1" | grep -q "$2"; then return; fi
+        if property "$1" "${3:-$interface}" | grep -q "$2"; then return; fi
         kill -0 "$pid"
         sleep .15
     done
@@ -93,6 +93,34 @@ for id in "$@"; do
     timeout 12 env "${flags[@]}" "$app" "$tmp/blue.webm" >>"$tmp/$id.log" 2>&1
     expect_property Metadata blue.webm
     expect_color b
+    window=$(xdotool search --onlyvisible --name 'VideoPlayer' | tail -1)
+    xdotool windowactivate "$window" windowsize "$window" 500 340
+    xdotool mousemove 5 5
+    sleep .4
+    # 打开历史，进入清空确认。默认焦点必须是取消，Esc 逐级返回。
+    xdotool key --delay 100 ctrl+h End Return Return Escape
+    expect_property PlaybackStatus Playing
+    if [[ $id == dioxus || $id == tauri ]]; then
+        # 进度条之后是停止按钮。原生按钮应消费 Enter 和空格。
+        for key in Return space; do
+            call "$interface.Pause" >/dev/null
+            expect_property PlaybackStatus Paused
+            sleep .2
+            xdotool key --delay 100 Tab Tab "$key"
+            expect_property PlaybackStatus Stopped
+            call "$interface.Play" >/dev/null
+            expect_property PlaybackStatus Playing
+        done
+    fi
+    # 验证窄窗口右端的全屏按钮可达，再从全屏返回。
+    sleep .35
+    import -window "$window" "$tmp/$id-compact.png"
+    size=$(identify -format "%wx%h" "$tmp/$id-compact.png")
+    if [[ $size != 500x340 ]]; then echo "$id 缩小窗口后得到 $size" >&2; exit 1; fi
+    xdotool mousemove --window "$window" 470 314 click 1
+    expect_property Fullscreen true org.mpris.MediaPlayer2
+    xdotool key Escape
+    expect_property Fullscreen false org.mpris.MediaPlayer2
     call "$interface.Stop" >/dev/null
     expect_property PlaybackStatus Stopped
     call org.mpris.MediaPlayer2.Raise >/dev/null

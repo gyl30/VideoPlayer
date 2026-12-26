@@ -1,12 +1,18 @@
+mod navigation;
 use crate::{
     Action, Player, library,
     player::{SPEEDS, clock},
     view,
 };
+pub(crate) use navigation::Menu;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
+    #[default]
     Closed,
+    OpenMedia,
+    ConfirmClear,
+    Cleared,
     Main,
     List,
     Speed,
@@ -26,14 +32,17 @@ pub enum Panel {
 }
 use Panel::*;
 
+#[derive(Clone)]
 pub enum Choice {
     Show(Panel),
     Do(Action),
-    Key(&'static str),
+    Back,
+    Note,
     Rate(usize),
     Play(usize),
     Recent(usize),
     Clear,
+    UndoClear,
     ToggleAudio,
     Hardware,
     Deinterlace,
@@ -56,22 +65,13 @@ pub enum Choice {
     Move(usize, bool),
     MoveList(usize, bool),
 }
-pub struct Row(pub String, pub Choice);
-
+pub struct Row {
+    pub label: String,
+    pub choice: Choice,
+    pub selected: bool,
+    pub enabled: bool,
+}
 impl Player {
-    pub(crate) fn show(&mut self, p: Panel) {
-        self.rows_cache = None;
-        self.panel = if self.panel == p { Closed } else { p };
-        self.scroll = 0;
-        self.marked.clear();
-        if let Name(i) = self.panel {
-            self.draft = i
-                .map(|i| self.lib.lists[i].name.clone())
-                .unwrap_or_default()
-        }
-        self.dirty = true;
-    }
-
     pub(crate) fn key(&mut self, key: &str) {
         let key = key
             .to_ascii_lowercase()
@@ -80,101 +80,100 @@ impl Player {
         if self.text_input() {
             match key.as_str() {
                 "backspace" => {
-                    self.draft.pop();
+                    self.menu.draft.pop();
+                    self.menu.rows_cache = None;
                 }
                 "enter" | "return" => self.pick(Choice::ConfirmName),
-                "escape" | "esc" => self.show(Manage),
+                "escape" | "esc" => self.back_panel(),
                 _ => {}
             }
             self.dirty = true;
             return;
         }
-        use Action::*;
-        let action = match key.as_str() {
-            "escape" | "esc" if self.panel != Closed => return self.show(Closed),
-            "escape" | "esc" if self.state.fullscreen => Fullscreen,
-            "f" | "f11" => Fullscreen,
-            "space" | " " => Toggle,
-            "left" => Back,
-            "right" => Forward,
-            "up" => Scroll(1.),
-            "down" => Scroll(-1.),
-            "m" => Mute,
-            "ctrl+o" => Open,
-            "ctrl+h" => return self.show(History),
-            "ctrl+l" => {
-                let idx = library::Order::ALL
-                    .iter()
-                    .position(|o| *o == self.lib.order)
-                    .unwrap_or(0);
-                return self.pick(Choice::Mode(
-                    library::Order::ALL[(idx + 1) % library::Order::ALL.len()],
-                ));
+        if self.navigate(&key) {
+            return;
+        }
+        if self.menu.panel == Closed && matches!(key.as_str(), "tab" | "shift+tab") {
+            let buttons: Vec<_> = player_ui::controls()
+                .filter(|c| c.enabled(&self.state))
+                .collect();
+            let i = self
+                .state
+                .focus
+                .and_then(|cur| buttons.iter().position(|c| *c == cur));
+            let len = buttons.len();
+            let next = if key == "tab" {
+                i.map_or(0, |i| (i + 1) % len)
+            } else {
+                (i.unwrap_or(0) + len - 1) % len
+            };
+            self.state.focus = Some(buttons[next]);
+            self.toast(buttons[next].tooltip(&self.state));
+            return;
+        }
+        if let Some(button) = self.state.focus
+            && matches!(
+                key.as_str(),
+                "space" | " " | "enter" | "return" | "escape" | "esc"
+            )
+        {
+            if matches!(key.as_str(), "escape" | "esc") {
+                self.state.focus = None;
+            } else if button.enabled(&self.state) {
+                self.dispatch(button.into())
             }
-            "ctrl+i" => {
-                self.info = !self.info;
-                self.dirty = true;
-                return;
-            }
-            "ctrl+t" => {
-                self.opts.hide_subs = !self.opts.hide_subs;
-                self.apply();
-                return self.toast(if self.opts.hide_subs {
-                    "字幕已隐藏"
-                } else {
-                    "字幕已开启"
-                });
-            }
-            "ctrl+shift+s" | "shift+ctrl+s" => return self.screenshot(),
-            "t" => {
-                self.state.on_top = !self.state.on_top;
-                return;
-            }
-            "[" | "bracketleft" | "openbracket" => return self.shift(false, -200),
-            "]" | "bracketright" | "closebracket" => return self.shift(false, 200),
-            "ctrl+[" | "ctrl+bracketleft" | "ctrl+openbracket" => return self.shift(true, -100),
-            "ctrl+]" | "ctrl+bracketright" | "ctrl+closebracket" => return self.shift(true, 100),
-            "," | "comma" => return self.step(false),
-            "." | "period" => return self.step(true),
-            "pageup" => return self.chapter(false),
-            "pagedown" => return self.chapter(true),
-            "l" => return self.mark(),
-            "?" | "shift+/" | "shift+slash" | "questionmark" => return self.show(Help),
-            _ => return,
-        };
-        self.dispatch(action)
+            return;
+        }
+        if let Some(action) = player_ui::shortcuts::lookup(&key) {
+            self.dispatch(action)
+        }
     }
     pub(crate) fn click(&mut self, x: f64, y: f64) {
-        if self.panel == Closed {
+        if self.menu.panel == Closed {
             if self.session.is_none() {
                 self.choose(false, false)
             }
             return;
         }
         let layout = view::Layout::new(self);
+        if self.menu.nested() && layout.back_hit(x, y) {
+            return self.back_panel();
+        }
         let Some(i) = layout.hit(x, y) else {
             self.show(Closed);
             return;
         };
-        let rows = self.rows_cache.take().unwrap_or_else(|| self.rows());
         if i < layout.capacity {
-            if let Some(row) = rows.into_iter().nth(i + self.scroll) {
-                if x > 1. - 48. / self.size.0 as f64
-                    && let Choice::Play(j) = row.1
+            if self.menu.rows_cache.is_none() {
+                self.menu.rows_cache = Some(self.rows());
+            }
+            let index = i + self.menu.scroll;
+            if let Some(row) = self
+                .menu
+                .rows_cache
+                .as_ref()
+                .unwrap()
+                .get(index)
+                .filter(|r| r.enabled)
+            {
+                self.menu.focus = Some(index);
+                if self.menu.panel == List
+                    && x > 1. - 48. / self.size.0 as f64
+                    && let Choice::Play(j) = row.choice
                 {
-                    self.show(Item(j))
+                    self.push_panel(Item(j))
                 } else {
-                    self.pick(row.1)
+                    self.pick(row.choice.clone())
                 }
             }
         } else if i == layout.capacity {
-            self.scroll = self.scroll.saturating_sub(layout.capacity)
-        } else if i == layout.capacity + 2 && self.scroll + layout.capacity < rows.len() {
-            self.scroll += layout.capacity
+            self.page(false)
+        } else if i == layout.capacity + 2 {
+            self.page(true)
         }
         self.dirty = true;
     }
-    fn screenshot(&mut self) {
+    pub(crate) fn screenshot(&mut self) {
         let Some(pic) = self
             .session
             .as_ref()
@@ -220,13 +219,83 @@ impl Player {
     pub(crate) fn rows(&self) -> Vec<Row> {
         use Choice::*;
         let mut r = Vec::new();
-        let mut add = |name: &str, c| r.push(Row(name.into(), c));
-        let mark = |v: bool| if v { "● " } else { "" };
-        match self.panel {
+        let mut add = |name: &str, choice: Choice| {
+            let selected = match &choice {
+                ToggleAudio => self.opts.audio_only,
+                Hardware => self.lib.hardware,
+                Do(Action::OnTop) => self.state.on_top,
+                Do(Action::Info) => self.info,
+                Rate(i) => *i == self.lib.speed,
+                Mode(o) => *o == self.lib.order,
+                Style(id) => *id == self.lib.theme,
+                Deinterlace => self.lib.deinterlace,
+                Aspect(i) => *i == self.fit,
+                Track(k, i, _) => self.session.as_ref().is_some_and(|s| s.selected(k) == *i),
+                External(path) => self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.sub.as_ref())
+                    .is_some_and(|sub| sub.original == *path),
+                Chapter(i) => self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.chapter_at(s.position) == Some(*i)),
+                Play(i) => self.menu.panel == List && self.lib.list().selected == *i,
+                Mark(i) => self.menu.marked.contains(&self.lib.list().files[*i]),
+                Switch(i) => self.lib.active == *i,
+                _ => false,
+            };
+            let enabled = match &choice {
+                Note => false,
+                Show(Chapters) => self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| !s.chapters.is_empty()),
+                Show(Sub) | Do(Action::Screenshot | Action::Step(_)) => self.has_video(),
+                Show(Audio) | Do(Action::Info | Action::LoopMark) => self.session.is_some(),
+                RemoveMarked => !self.menu.marked.is_empty(),
+                Move(i, down) => {
+                    if *down {
+                        *i + 1 < self.lib.list().files.len()
+                    } else {
+                        *i > 0
+                    }
+                }
+                MoveList(i, down) => {
+                    if *down {
+                        *i + 1 < self.lib.lists.len()
+                    } else {
+                        *i > 0
+                    }
+                }
+                _ => true,
+            };
+            r.push(Row {
+                label: name.to_owned(),
+                choice,
+                selected,
+                enabled,
+            });
+        };
+        match self.menu.panel {
             Closed => {}
+            OpenMedia => {
+                add("打开文件…   Ctrl+O", Do(Action::Open));
+                add("打开文件夹…", Do(Action::Folder));
+            }
+            ConfirmClear => {
+                add("只清除历史记录，保留所有续播进度", Note);
+                add("取消", Back);
+                add("确认清空播放历史", Clear);
+            }
+            Cleared => {
+                add("历史已清空，续播进度已保留", Note);
+                add("完成", Show(Closed));
+                add("撤销清空", UndoClear);
+            }
             Main => {
                 for (name, p) in [
-                    ("播放列表", List),
+                    ("播放列表   Ctrl+P", List),
                     ("最近播放   Ctrl+H", History),
                     ("播放顺序与 AB 循环", Order),
                     ("画面与逐帧", Picture),
@@ -238,25 +307,16 @@ impl Player {
                 ] {
                     add(name, Show(p))
                 }
-                add("打开文件夹", Do(Action::Folder));
-                add("截图   Ctrl+Shift+S", Key("ctrl+shift+s"));
-                add("媒体信息   Ctrl+I", Key("ctrl+i"));
-                add(
-                    &format!("{}仅音频", mark(self.opts.audio_only)),
-                    ToggleAudio,
-                );
-                add(
-                    &format!("{}允许硬件解码", mark(self.lib.hardware)),
-                    Hardware,
-                );
-                add(
-                    &format!("{}窗口置顶   T", mark(self.state.on_top)),
-                    Key("t"),
-                );
+                add("打开媒体", Show(OpenMedia));
+                add("截图   Ctrl+Shift+S", Do(Action::Screenshot));
+                add("媒体信息   Ctrl+I", Do(Action::Info));
+                add("仅音频", ToggleAudio);
+                add("允许硬件解码", Hardware);
+                add("窗口置顶   T", Do(Action::OnTop));
             }
             Speed => {
                 for (i, s) in SPEEDS.iter().enumerate() {
-                    add(&format!("{}{s}×", mark(self.lib.speed == i)), Rate(i))
+                    add(&format!("{s}×"), Rate(i))
                 }
             }
             Panel::Order => {
@@ -267,13 +327,10 @@ impl Player {
                         Loop::Start(_) => "设置 AB 循环终点   L",
                         Loop::Range(..) => "取消 AB 循环   L",
                     },
-                    Key("l"),
+                    Do(Action::LoopMark),
                 );
                 for o in library::Order::ALL {
-                    add(
-                        &format!("{}{}", mark(o == self.lib.order), o.label()),
-                        Mode(o),
-                    )
+                    add(o.label(), Mode(o))
                 }
             }
             Theme => {
@@ -283,25 +340,22 @@ impl Player {
                     ("xp", "Windows XP"),
                     ("macos", "Mac OS X"),
                 ] {
-                    add(&format!("{}{name}", mark(self.lib.theme == id)), Style(id))
+                    add(name, Style(id))
                 }
             }
             Picture => {
-                add("上一帧   ,", Key(","));
-                add("下一帧   .", Key("."));
-                add(
-                    &format!("{}去隔行", mark(self.lib.deinterlace)),
-                    Deinterlace,
-                );
+                add("上一帧   ,", Do(Action::Step(false)));
+                add("下一帧   .", Do(Action::Step(true)));
+                add("去隔行", Deinterlace);
                 for (i, n) in ["原始比例", "4:3", "16:9", "2.35:1", "裁剪填满", "拉伸填满"]
                     .iter()
                     .enumerate()
                 {
-                    add(&format!("{}{n}", mark(i == self.fit)), Aspect(i))
+                    add(n, Aspect(i))
                 }
             }
             Audio | Sub => {
-                let audio = self.panel == Audio;
+                let audio = self.menu.panel == Audio;
                 let kind = if audio { "audio" } else { "text" };
                 if !audio {
                     add("载入字幕文件…", Subtitle);
@@ -311,7 +365,7 @@ impl Player {
                         } else {
                             "隐藏字幕"
                         },
-                        Key("ctrl+t"),
+                        Do(Action::Subtitles),
                     )
                 }
                 let step = if audio { 100 } else { 200 };
@@ -320,17 +374,13 @@ impl Player {
                 add("恢复同步", Delay(audio, 0));
                 if let Some(s) = &self.session {
                     for (i, name, lang) in s.tracks(kind) {
-                        add(
-                            &format!("{}轨道 {name}", mark(s.selected(kind) == i)),
-                            Track(kind, i, lang),
-                        )
+                        add(&format!("轨道 {name}"), Track(kind, i, lang))
                     }
                     if !audio {
                         for path in library::subtitles(&s.path) {
                             add(
                                 &format!(
-                                    "{}外挂  {}",
-                                    mark(s.sub.as_ref().is_some_and(|sub| sub.original == path)),
+                                    "外挂  {}",
                                     path.file_name().unwrap_or_default().to_string_lossy()
                                 ),
                                 External(path),
@@ -341,17 +391,12 @@ impl Player {
             }
             Chapters => {
                 if let Some(s) = &self.session {
-                    let current = s.chapter_at(s.position);
                     for (i, (t, n)) in s.chapters.iter().enumerate() {
-                        add(
-                            &format!("{}{}  {n}", mark(current == Some(i)), clock(*t)),
-                            Chapter(i),
-                        )
+                        add(&format!("{}  {n}", clock(*t)), Chapter(i))
                     }
                 }
             }
             History => {
-                add("清空播放历史", Clear);
                 for (i, path) in self
                     .lib
                     .history
@@ -365,37 +410,33 @@ impl Player {
                         Recent(i),
                     )
                 }
+                if self.lib.history.is_empty() {
+                    add("暂无播放历史", Note)
+                } else {
+                    add("清空播放历史…", Show(ConfirmClear))
+                }
             }
             List => {
                 add("管理播放列表", Show(Manage));
                 add("批量移除文件…", Show(Batch));
-                add("打开文件", Do(Action::Open));
-                add("打开文件夹", Do(Action::Folder));
+                add("打开媒体", Show(OpenMedia));
                 for (i, path) in self.lib.list().files.iter().enumerate() {
                     add(
-                        &format!(
-                            "{}{}",
-                            mark(self.lib.list().selected == i),
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ),
+                        &path.file_name().unwrap_or_default().to_string_lossy(),
                         Play(i),
                     )
                 }
             }
             Batch => {
                 add(
-                    &format!("移除所选的 {} 项", self.marked.len()),
+                    &format!("移除所选的 {} 项", self.menu.marked.len()),
                     RemoveMarked,
                 );
                 add("全选 / 取消全选", MarkAll);
-                add("返回列表", Show(List));
+                add("返回列表", Back);
                 for (i, path) in self.lib.list().files.iter().enumerate() {
                     add(
-                        &format!(
-                            "{}{}",
-                            mark(self.marked.contains(path)),
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ),
+                        &path.file_name().unwrap_or_default().to_string_lossy(),
                         Mark(i),
                     );
                 }
@@ -405,7 +446,7 @@ impl Player {
                 add("上移", Move(i, false));
                 add("下移", Move(i, true));
                 add("从列表移除", Remove(i));
-                add("返回列表", Show(List));
+                add("返回列表", Back);
             }
             Manage => {
                 let i = self.lib.active;
@@ -419,42 +460,21 @@ impl Player {
                     add("删除当前列表…", Show(Delete(i)))
                 }
                 for (j, list) in self.lib.lists.iter().enumerate() {
-                    add(
-                        &format!("{}{}  ({})", mark(i == j), list.name, list.files.len()),
-                        Switch(j),
-                    )
+                    add(&format!("{}  ({})", list.name, list.files.len()), Switch(j))
                 }
             }
             Name(_) => {
-                add(&format!("{}▏", self.draft), Show(self.panel));
+                add(&format!("{}▏", self.menu.draft), Note);
                 add("确认   Enter", ConfirmName);
-                add("取消", Show(Manage))
+                add("取消", Back)
             }
             Delete(i) => {
-                add("确认删除列表，保留源文件", DropList(i));
-                add("取消", Show(Manage))
+                add("取消", Back);
+                add("确认删除列表，保留源文件", DropList(i))
             }
             Help => {
-                for (n, k) in [
-                    ("打开文件   Ctrl+O", "ctrl+o"),
-                    ("播放 / 暂停   Space", "space"),
-                    ("快退 / 快进 15 秒   ← / →", "right"),
-                    ("音量   ↑ / ↓", "up"),
-                    ("全屏   F / F11", "f"),
-                    ("退出全屏   Esc", "esc"),
-                    ("最近播放   Ctrl+H", "ctrl+h"),
-                    ("截图   Ctrl+Shift+S", "ctrl+shift+s"),
-                    ("切换顺序   Ctrl+L", "ctrl+l"),
-                    ("媒体信息   Ctrl+I", "ctrl+i"),
-                    ("字幕   Ctrl+T", "ctrl+t"),
-                    ("字幕延迟   [ / ]", "]"),
-                    ("声音延迟   Ctrl+[ / Ctrl+]", "ctrl+]"),
-                    ("逐帧   , / .", "."),
-                    ("AB 循环   L", "l"),
-                    ("章节   PageUp / PageDown", "pagedown"),
-                    ("窗口置顶   T", "t"),
-                ] {
-                    add(n, Key(k))
+                for line in player_ui::shortcuts::help() {
+                    add(&line, Note)
                 }
             }
         }
@@ -463,17 +483,28 @@ impl Player {
     fn pick(&mut self, c: Choice) {
         use Choice::*;
         self.dirty = true;
-        self.rows_cache = None;
-        let from = self.panel;
-        self.panel = Closed;
+        self.menu.rows_cache = None;
         match c {
-            Show(p) => self.show(p),
+            Show(Closed) => return self.show(Closed),
+            Show(panel) => return self.push_panel(panel),
+            Back => return self.back_panel(),
+            Note => return,
+            _ => {}
+        }
+        let from = self.menu.panel;
+        self.menu.panel = Closed;
+        match c {
+            Show(_) | Back | Note => unreachable!(),
             Do(a) => self.dispatch(a),
-            Key(k) => self.key(k),
+
             Rate(i) => self.change_rate(i),
             Play(i) => {
                 self.play(i, true);
-                self.panel = List
+                if matches!(from, Item(_)) {
+                    self.back_panel();
+                } else {
+                    self.menu.panel = List;
+                }
             }
             Recent(i) => {
                 let p = self.lib.history[i].clone();
@@ -484,10 +515,22 @@ impl Player {
                 self.dispatch(Action::Files(vec![p]))
             }
             Clear => {
-                self.lib.history.clear();
-                for l in &mut self.lib.lists {
-                    l.positions.clear()
+                // 仅在结果面板中保留一次撤销机会，关闭后不再持有已清除的路径。
+                let history = std::mem::take(&mut self.lib.history);
+                self.save();
+                self.show(Cleared);
+                self.menu.cleared_history = history;
+            }
+            UndoClear => {
+                let recent = std::mem::replace(
+                    &mut self.lib.history,
+                    std::mem::take(&mut self.menu.cleared_history),
+                );
+                for path in recent.iter().rev() {
+                    self.lib.record(path);
                 }
+                self.save();
+                self.show(History);
             }
             Hardware => {
                 self.lib.hardware = !self.lib.hardware;
@@ -522,7 +565,7 @@ impl Player {
             }
             Delay(a, n) => {
                 self.shift(a, n);
-                self.panel = from
+                self.menu.panel = from
             }
             Subtitle => self.choose(false, true),
             External(p) => self.dispatch(Action::Files(vec![p])),
@@ -541,7 +584,7 @@ impl Player {
             }
             ConfirmName => {
                 if let Name(index) = from {
-                    let name = self.draft.trim().to_string();
+                    let name = self.menu.draft.trim().to_string();
                     if name.is_empty()
                         || self
                             .lib
@@ -550,7 +593,7 @@ impl Player {
                             .enumerate()
                             .any(|(i, l)| Some(i) != index && l.name == name)
                     {
-                        self.panel = from;
+                        self.menu.panel = from;
                         return self.toast("名称不能为空或与现有列表重复");
                     }
                     if let Some(i) = index {
@@ -594,30 +637,33 @@ impl Player {
                     .playlist_width
                     .saturating_add_signed(delta)
                     .clamp(220, 480);
-                self.panel = Manage;
+                self.menu.panel = Manage;
             }
             Mark(i) => {
                 let path = &self.lib.list().files[i];
-                if !self.marked.remove(path) {
-                    self.marked.insert(path.clone());
+                if !self.menu.marked.remove(path) {
+                    self.menu.marked.insert(path.clone());
                 }
-                self.panel = Batch;
+                self.menu.panel = Batch;
             }
             MarkAll => {
-                if self.marked.len() == self.lib.list().files.len() {
-                    self.marked.clear();
+                if self.menu.marked.len() == self.lib.list().files.len() {
+                    self.menu.marked.clear();
                 } else {
-                    self.marked = self.lib.list().files.iter().cloned().collect();
+                    self.menu.marked = self.lib.list().files.iter().cloned().collect();
                 }
-                self.panel = Batch;
+                self.menu.panel = Batch;
             }
             Remove(i) => {
                 self.remove_files([self.lib.list().files[i].clone()].into());
             }
             RemoveMarked => {
-                let marked = std::mem::take(&mut self.marked);
+                let marked = std::mem::take(&mut self.menu.marked);
                 self.remove_files(marked);
             }
+        }
+        if self.menu.panel == Closed {
+            self.menu = Menu::default();
         }
     }
     fn remove_files(&mut self, paths: std::collections::HashSet<std::path::PathBuf>) {

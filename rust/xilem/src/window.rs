@@ -5,7 +5,7 @@ use std::{
 };
 
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, MasonryUserEvent, NewWindow};
-use player_core::Action;
+use player_core::{Action, Control, ui::layout};
 use xilem::{
     EventLoop, WindowId,
     masonry::{
@@ -37,15 +37,16 @@ pub struct WindowInput {
     last_click: Option<(Instant, f64, f64)>,
     preview: bool,
     seeking: bool,
+    hint: Option<Control>,
 }
 
 impl WindowInput {
     pub fn compact(&self) -> bool {
-        self.width < self.scale * 920.
+        self.width < self.scale * layout::COMPACT_WIDTH as f64
     }
 
     pub fn bar_height(&self) -> f64 {
-        if self.compact() { 148. } else { 88. }
+        layout::BAR_HEIGHT as f64
     }
 
     pub fn picture_size(&self) -> (f64, f64) {
@@ -59,10 +60,7 @@ impl WindowInput {
 
     fn handle(&mut self, event: &WindowEvent) {
         let (width, height) = self.picture_size();
-        let seek_fraction = |x: f64| {
-            let margin = 21. * self.scale;
-            ((x - margin) / (width - 2. * margin).max(1.)).clamp(0., 1.)
-        };
+        let seek_fraction = |x: f64| layout::seek_fraction(x / self.scale, width / self.scale);
         let action = match event {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
@@ -74,6 +72,20 @@ impl WindowInput {
                     self.actions.push(Action::Leave);
                 }
                 self.preview = preview;
+                let x = position.x / self.scale;
+                let hint = if self.controls && position.y >= height + self.scale * 38. {
+                    layout::positions((width / self.scale) as u32)
+                        .find(|(c, start)| x >= *start as f64 && x < (*start + c.width()) as f64)
+                        .map(|(c, _)| c)
+                } else {
+                    None
+                };
+                if hint != self.hint {
+                    if let Some(c) = hint {
+                        self.actions.push(Action::Hint(c));
+                    }
+                    self.hint = hint;
+                }
                 Action::Motion
             }
             WindowEvent::CursorLeft { .. } => Action::Leave,
@@ -136,6 +148,8 @@ impl WindowInput {
                             ""
                         }
                     )
+                } else if key == "Tab" && self.modifiers.shift_key() {
+                    "Shift+Tab".into()
                 } else {
                     key
                 })
@@ -255,6 +269,9 @@ impl ApplicationHandler<MasonryUserEvent> for Desktop {
         event: WindowEvent,
     ) {
         self.driver.input.borrow_mut().handle(&event);
+        if matches!(event, WindowEvent::KeyboardInput { .. }) {
+            return;
+        }
         self.masonry
             .handle_window_event(events, id, event, &mut self.driver);
     }

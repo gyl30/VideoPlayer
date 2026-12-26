@@ -19,59 +19,12 @@ pub enum WindowRequest {
     Raise,
     Quit,
 }
-pub use view::palette;
-
-use serde::Serialize;
-use std::path::PathBuf;
-
-#[derive(Clone, Debug)]
-pub enum Action {
-    Open,
-    Folder,
-    Previous,
-    Back,
-    Toggle,
-    Forward,
-    Next,
-    Stop,
-    Mute,
-    Slower,
-    Faster,
-    Speed,
-    Playlist,
-    Menu,
-    Fullscreen,
-    Seek(f64),
-    Volume(u32),
-    Files(Vec<PathBuf>),
-    Hover(f64),
-    Leave,
-    Pointer(f64, f64),
-    Motion,
-    Scroll(f64),
-    Key(String),
-    Text(String),
-}
+pub use player_ui as ui;
+pub use ui::{Action, Control, State, palette};
 
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-}
-
-#[derive(Clone, Debug, Serialize, Default)]
-pub struct State {
-    pub title: String,
-    pub time: String,
-    pub progress: f64,
-    pub volume: u32,
-    pub paused: bool,
-    pub playing: bool,
-    pub fullscreen: bool,
-    pub on_top: bool,
-    pub rate: String,
-    pub theme: String,
-    pub controls: bool,
-    pub editing: bool,
 }

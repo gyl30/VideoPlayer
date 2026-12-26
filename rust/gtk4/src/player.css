@@ -1,7 +1,14 @@
 window { background: black; }
-.controls { padding: 2px 12px 10px; background: @base; color: @fg; }
-button { color: inherit; background: transparent; box-shadow: none; text-shadow: none; border: none; border-radius: 5px; min-height: 32px; padding: 2px 9px; }
+.controls { padding: 0 12px 8px; background: @base; color: @fg; font-size: 12px; }
+button { color: inherit; background: transparent; box-shadow: none; text-shadow: none; border: none; border-radius: 6px; padding: 0; min-width: 0; }
 button:hover { background: @hover; }
-button.primary, scale highlight { background: @accent; color: @button_text; }
-button.primary:hover { background: shade(@accent, 1.12); }
-scale trough { min-height: 4px; background: alpha(currentColor, 0.25); }
+button.primary:not(:disabled) { background: @accent; }
+button.primary:not(:disabled):hover { background: shade(@accent, 1.12); }
+button:focus-visible, scale:focus-visible { outline: 2px solid @accent; outline-offset: 1px; }
+scale { padding: 0 6px; }
+scale trough { min-height: 4px; background: alpha(currentColor, 0.4); }
+.controls button.image-button { padding: 0; min-height: 0; min-width: 0; }
+.controls button image { -gtk-icon-size: 22px; }
+.controls scale trough, .controls scale highlight { margin: 0; border: none; box-shadow: none; }
+.controls scale highlight, .controls scale slider { background: @accent; border: none; box-shadow: none; }
+.controls scale slider { min-width: 14px; min-height: 14px; margin: -5px; }

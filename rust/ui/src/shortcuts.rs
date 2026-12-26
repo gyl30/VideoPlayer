@@ -1,0 +1,89 @@
+//! 键位和帮助来自同一张表。面板导航、文本编辑和原生控件优先处理自己的按键。
+use crate::Action::{self, *};
+
+struct Binding(&'static str, &'static [(&'static str, Action)]);
+
+const BINDINGS: &[Binding] = &[
+    Binding("更多", &[("F10", Menu)]),
+    Binding("播放列表", &[("Ctrl+P", Playlist)]),
+    Binding("打开文件", &[("Ctrl+O", Open)]),
+    Binding("播放 / 暂停", &[("Space", Toggle)]),
+    Binding("快退 / 快进 15 秒", &[("←", Back), ("→", Forward)]),
+    Binding("音量", &[("↑", Scroll(1.)), ("↓", Scroll(-1.))]),
+    Binding("静音", &[("M", Mute)]),
+    Binding("全屏", &[("F", Fullscreen), ("F11", Fullscreen)]),
+    Binding("退出全屏", &[("Esc", ExitFullscreen)]),
+    Binding("最近播放", &[("Ctrl+H", History)]),
+    Binding("截图", &[("Ctrl+Shift+S", Screenshot)]),
+    Binding("切换顺序", &[("Ctrl+L", CycleOrder)]),
+    Binding("媒体信息", &[("Ctrl+I", Info)]),
+    Binding("字幕", &[("Ctrl+T", Subtitles)]),
+    Binding(
+        "字幕延迟",
+        &[("[", SubtitleDelay(-200)), ("]", SubtitleDelay(200))],
+    ),
+    Binding(
+        "声音延迟",
+        &[("Ctrl+[", AudioDelay(-100)), ("Ctrl+]", AudioDelay(100))],
+    ),
+    Binding("逐帧", &[(",", Step(false)), (".", Step(true))]),
+    Binding("AB 循环", &[("L", LoopMark)]),
+    Binding(
+        "章节",
+        &[("PageUp", Chapter(false)), ("PageDown", Chapter(true))],
+    ),
+    Binding("窗口置顶", &[("T", OnTop)]),
+    Binding("快捷键说明", &[("?", Help)]),
+];
+
+pub fn help() -> impl Iterator<Item = String> {
+    BINDINGS.iter().map(|Binding(label, bindings)| {
+        let keys = bindings
+            .iter()
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>()
+            .join(" / ");
+        format!("{label}   {keys}")
+    })
+}
+
+pub fn lookup(normalized: &str) -> Option<Action> {
+    let key = match normalized {
+        "escape" => "Esc",
+        " " => "Space",
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "shift+ctrl+s" => "Ctrl+Shift+S",
+        "bracketleft" | "openbracket" => "[",
+        "bracketright" | "closebracket" => "]",
+        "ctrl+bracketleft" | "ctrl+openbracket" => "Ctrl+[",
+        "ctrl+bracketright" | "ctrl+closebracket" => "Ctrl+]",
+        "comma" => ",",
+        "period" => ".",
+        "shift+/" | "shift+slash" | "questionmark" => "?",
+        name => name,
+    };
+    BINDINGS
+        .iter()
+        .flat_map(|group| group.1)
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        .map(|(_, action)| action.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcuts_are_unique_and_reachable() {
+        let mut keys = std::collections::HashSet::new();
+        for (name, _) in BINDINGS.iter().flat_map(|group| group.1) {
+            let normalized = name.to_ascii_lowercase();
+            assert!(lookup(&normalized).is_some());
+            assert!(keys.insert(normalized));
+        }
+        assert!(matches!(lookup("right"), Some(Forward)));
+        assert!(matches!(lookup("ctrl+bracketleft"), Some(AudioDelay(-100))));
+    }
+}

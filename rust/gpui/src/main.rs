@@ -3,13 +3,27 @@ use gpui::{
     MouseMoveEvent, ObjectFit, RenderImage, Window, WindowBounds, WindowOptions, div, img,
     prelude::*, px, relative, rgb, size,
 };
-use player_core::{Action, Player};
+use player_core::{Action, Control, Player, ui};
 use std::{sync::Arc, time::Duration};
 
-const BAR: f32 = 94.0;
+const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
+struct Tip(String);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded_md()
+            .bg(rgb(0x303638))
+            .text_color(rgb(0xffffff))
+            .text_size(px(13.))
+            .child(self.0.clone())
+    }
+}
 
 struct Viewer {
     player: Player,
+    icons: std::collections::HashMap<ui::Icon, Arc<RenderImage>>,
     focus: FocusHandle,
     image: Option<Arc<RenderImage>>,
     fullscreen: bool,
@@ -37,6 +51,7 @@ impl Viewer {
         .detach();
         Self {
             player,
+            icons: Default::default(),
             focus,
             image: None,
             fullscreen: false,
@@ -116,19 +131,22 @@ impl Viewer {
         self.player.dispatch(Action::Key(key));
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.player.state();
+    fn controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.player.state().clone();
         let (bg, fg, accent, hover) = player_core::palette(&state.theme);
         let position = |x: gpui::Pixels, window: &Window| {
-            ((x - px(14.0)) / (window.viewport_size().width - px(28.0))).clamp(0., 1.) as f64
+            ui::layout::seek_fraction(
+                f32::from(x) as f64,
+                f32::from(window.viewport_size().width) as f64,
+            )
         };
         let seek = div()
             .id("seek")
-            .h(px(22.))
-            .w_full()
+            .h(px(24.))
+            .flex_1()
             .flex()
             .items_center()
-            .cursor_pointer()
+            .when(state.can_seek, |el| el.cursor_pointer())
             .child(
                 div()
                     .w_full()
@@ -164,77 +182,119 @@ impl Viewer {
                     this.player.dispatch(Action::Leave);
                 }
             }));
-        let play = if state.playing && !state.paused {
-            "暂停"
-        } else {
-            "播放"
+        let mut button = |c: Control| {
+            let enabled = c.enabled(&state);
+            let tip = c.tooltip(&state);
+            let mut el = div()
+                .id(("control", c as usize))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(c.width() as f32))
+                .h(px(36.))
+                .rounded_md()
+                .when(c == Control::Toggle, |d| {
+                    d.bg(rgb(if enabled { accent } else { hover }))
+                })
+                .when(state.focus == Some(c), |d| {
+                    d.border_2().border_color(rgb(fg))
+                })
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .when(c != Control::Toggle, |d| d.hover(|d| d.bg(rgb(hover))))
+                        .on_click(cx.listener(move |this, _, _, _| this.player.dispatch(c.into())))
+                });
+            if let Some(icon) = c.icon(&state) {
+                let image = self.icons.entry(icon).or_insert_with(|| {
+                    let mut rgba = icon.rgba(44);
+                    for pixel in rgba.as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                    let image = image::RgbaImage::from_raw(44, 44, rgba).unwrap();
+                    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+                });
+                el = el.child(img(image.clone()).size(px(22.)));
+            } else {
+                el = el.child(state.rate.clone());
+            }
+            el
         };
-        let buttons = [
-            ("打开", Action::Open),
-            ("目录", Action::Folder),
-            ("上一个", Action::Previous),
-            ("−15", Action::Back),
-            (play, Action::Toggle),
-            ("+15", Action::Forward),
-            ("下一个", Action::Next),
-            ("停止", Action::Stop),
-            ("−", Action::Volume(state.volume.saturating_sub(5))),
-            (&format!("{}%", state.volume), Action::Mute),
-            ("+", Action::Volume((state.volume + 5).min(150))),
-            (state.rate.as_str(), Action::Speed),
-            ("列表", Action::Playlist),
-            ("更多", Action::Menu),
-            (
-                if state.fullscreen { "退出" } else { "全屏" },
-                Action::Fullscreen,
-            ),
-        ];
+        let row = || div().flex().items_center().gap(px(ui::layout::GAP as f32));
+        let vol = state.volume;
+        let volume = div()
+            .id("volume")
+            .flex()
+            .items_center()
+            .w(px(ui::layout::VOLUME_WIDTH as f32))
+            .h(px(24.))
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| Tip(format!("{vol}%"))).into())
+            .child(
+                div()
+                    .w_full()
+                    .h(px(4.))
+                    .bg(rgb(0x737981))
+                    .rounded_md()
+                    .child(
+                        div()
+                            .w(relative(vol as f32 / 150.))
+                            .h_full()
+                            .bg(rgb(accent))
+                            .rounded_md(),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, _, _| this.set_volume(e.position.x)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    this.set_volume(e.position.x)
+                }
+            }));
+        let (elapsed, total) = state.times();
         div()
             .flex()
             .flex_col()
-            .px(px(14.))
-            .py(px(5.))
+            .justify_between()
+            .px(px(12.))
+            .py(px(8.))
             .h(px(BAR))
-            .text_size(px(15.))
+            .text_size(px(13.))
             .bg(rgb(bg))
             .text_color(rgb(fg))
             .child(
                 div()
-                    .h(px(21.))
                     .flex()
-                    .justify_between()
-                    .child(div().flex_1().truncate().child(state.title.clone()))
-                    .child(state.time.clone()),
-            )
-            .child(seek)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
                     .items_center()
-                    .justify_between()
-                    .children(
-                        buttons
-                            .into_iter()
-                            .enumerate()
-                            .map(|(id, (label, action))| {
-                                div()
-                                    .id(("control", id))
-                                    .px(px(9.))
-                                    .py(px(5.))
-                                    .rounded_md()
-                                    .when(matches!(action, Action::Toggle), |d| {
-                                        d.bg(rgb(accent)).text_color(rgb(bg))
-                                    })
-                                    .hover(|d| d.bg(rgb(hover)).text_color(rgb(fg)))
-                                    .cursor_pointer()
-                                    .child(label.to_owned())
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.player.dispatch(action.clone())
-                                    }))
-                            }),
+                    .child(div().w(px(72.)).child(elapsed.to_owned()))
+                    .child(seek)
+                    .child(div().w(px(72.)).text_right().child(total.to_owned())),
+            )
+            .child(
+                row()
+                    .child(
+                        row()
+                            .flex_1()
+                            .children(ui::TOOLS.map(&mut button))
+                            .when(!state.compact, |d| d.child(volume)),
+                    )
+                    .child(row().children(ui::TRANSPORT.map(&mut button)))
+                    .child(
+                        row()
+                            .flex_1()
+                            .justify_end()
+                            .children(ui::WINDOW.map(&mut button)),
                     ),
             )
+    }
+    fn set_volume(&mut self, x: gpui::Pixels) {
+        let start =
+            (ui::layout::PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as f32;
+        let v = ((f32::from(x) - start) / ui::layout::VOLUME_WIDTH as f32).clamp(0., 1.);
+        self.player
+            .dispatch(Action::Volume((v * 150.).round() as u32));
     }
 }
 
@@ -256,11 +316,13 @@ impl Render for Viewer {
                 let point = event.position();
                 let size = window.viewport_size();
                 let height = size.height - px(if controls { BAR } else { 0. });
-                this.player.dispatch(if event.click_count() == 2 {
-                    Action::Fullscreen
-                } else {
-                    Action::Pointer((point.x / size.width).into(), (point.y / height).into())
-                });
+                this.player.dispatch(
+                    if event.click_count() == 2 && !this.player.state().menu_open {
+                        Action::Fullscreen
+                    } else {
+                        Action::Pointer((point.x / size.width).into(), (point.y / height).into())
+                    },
+                );
             }));
         div()
             .id("viewer")
@@ -292,7 +354,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(832.), px(360.))),
+                window_min_size: Some(size(px(ui::layout::MIN_WIDTH as f32), px(320.))),
                 ..Default::default()
             },
             move |window, cx| {

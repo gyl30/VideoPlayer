@@ -1,16 +1,17 @@
 use iced::{
     ContentFit, Element, Event, Fill, Point, Size, Subscription, Task, Theme, event, keyboard,
     mouse, time,
-    widget::{button, column, container, image, mouse_area, row, slider, text},
+    widget::{button, column, container, image, mouse_area, row, slider, text, tooltip},
     window,
 };
-use player_core::{Action, Player};
+use player_core::{Action, Control, Player, ui};
 use std::time::Duration;
 
-const BAR: f32 = 94.;
+const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
 
 struct Viewer {
     player: Player,
+    icons: std::cell::RefCell<std::collections::HashMap<ui::Icon, image::Handle>>,
     frame: Option<image::Handle>,
     size: Size,
     cursor: Point,
@@ -74,6 +75,7 @@ impl Viewer {
         Self {
             player: Player::new("iced"),
             frame: None,
+            icons: Default::default(),
             size: Size::new(1000., 650.),
             cursor: Point::ORIGIN,
         }
@@ -178,62 +180,77 @@ impl Viewer {
         )
         .on_move(move |point| {
             Message::Send(Action::Hover(
-                (point.x / (self.size.width - 24.)).clamp(0., 1.).into(),
+                (point.x / (self.size.width - 2. * ui::layout::TIME_GUTTER as f32))
+                    .clamp(0., 1.)
+                    .into(),
             ))
         })
         .on_exit(Message::Send(Action::Leave));
-        let control = |label, action| {
-            button(text(label).size(15))
-                .style(button::subtle)
-                .on_press(Message::Send(action))
+        let control = |c: Control| {
+            let child: Element<_> = match c.icon(state) {
+                Some(icon) => {
+                    let handle = self
+                        .icons
+                        .borrow_mut()
+                        .entry(icon)
+                        .or_insert_with(|| image::Handle::from_rgba(44, 44, icon.rgba(44)))
+                        .clone();
+                    image(handle).width(22).height(22).into()
+                }
+                None => text(&state.rate).size(13).into(),
+            };
+            let button = button(container(child).center_x(c.width() as f32).center_y(36))
+                .padding(0)
+                .style(move |theme, status| {
+                    let mut style = if c == Control::Toggle && c.enabled(state) {
+                        button::primary(theme, status)
+                    } else {
+                        button::subtle(theme, status)
+                    };
+                    if state.focus == Some(c) {
+                        style.border = style.border.color(theme.palette().primary).width(2.);
+                    }
+                    style
+                })
+                .on_press_maybe(c.enabled(state).then_some(Message::Send(c.into())));
+            tooltip(
+                button,
+                text(c.tooltip(state)).size(13),
+                tooltip::Position::Top,
+            )
+            .style(container::rounded_box)
+            .into()
         };
-        let play = if state.playing && !state.paused {
-            "暂停"
-        } else {
-            "播放"
+        let group = |items: &[Control]| {
+            iced::widget::Row::with_children(items.iter().copied().map(control))
+                .spacing(2)
+                .align_y(iced::Center)
         };
+        let mut tools = group(&ui::TOOLS);
+        if !state.compact {
+            tools = tools.push(
+                tooltip(
+                    slider(0..=150, state.volume, |v| Message::Send(Action::Volume(v))).width(88),
+                    text(format!("音量 {}%", state.volume)),
+                    tooltip::Position::Top,
+                )
+                .style(container::rounded_box),
+            );
+        }
         let controls = row![
-            control("打开", Action::Open),
-            control("目录", Action::Folder),
-            control("上一个", Action::Previous),
-            control("−15", Action::Back),
-            button(text(play).size(15))
-                .style(button::success)
-                .on_press(Message::Send(Action::Toggle)),
-            control("+15", Action::Forward),
-            control("下一个", Action::Next),
-            control("停止", Action::Stop),
-            button(text(format!("{}%", state.volume)).size(15))
-                .style(button::subtle)
-                .on_press(Message::Send(Action::Mute)),
-            slider(0..=150, state.volume, |value| Message::Send(
-                Action::Volume(value)
-            ))
-            .width(Fill),
-            control(&state.rate, Action::Speed),
-            control("列表", Action::Playlist),
-            control("更多", Action::Menu),
-            control(
-                if state.fullscreen {
-                    "退出全屏"
-                } else {
-                    "全屏"
-                },
-                Action::Fullscreen
-            ),
-        ]
-        .align_y(iced::Center)
-        .spacing(5);
-        let bar = column![
-            row![
-                text(&state.title).size(15).width(Fill).height(20),
-                text(&state.time).size(15)
-            ],
+            container(tools).width(Fill),
+            group(&ui::TRANSPORT),
+            container(group(&ui::WINDOW)).align_right(Fill)
+        ];
+        let (elapsed, duration) = state.times();
+        let timeline = row![
+            text(elapsed).size(12).width(72),
             seek,
-            controls,
+            text(duration).size(12).width(72).align_x(iced::Right)
         ]
-        .padding([8, 12])
-        .height(BAR);
+        .height(38)
+        .align_y(iced::Center);
+        let bar = column![timeline, controls].padding([0, 12]).height(BAR);
         column![video, bar].into()
     }
 
@@ -269,7 +286,7 @@ fn main() -> iced::Result {
         .subscription(Viewer::subscription)
         .window(window::Settings {
             size: Size::new(1000., 650.),
-            min_size: Some(Size::new(850., 350.)),
+            min_size: Some(Size::new(ui::layout::MIN_WIDTH as f32, 320.)),
             ..window::Settings::default()
         })
         .run()

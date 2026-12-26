@@ -1,11 +1,12 @@
 use eframe::egui::{
     self, Color32, Event, Key, Sense, TextureOptions, ViewportCommand, WindowLevel,
 };
-use player_core::{Action, Player};
+use player_core::{Action, Control, Player, ui};
 use std::time::Duration;
 
 struct Viewer {
     player: Player,
+    icons: std::collections::HashMap<ui::Icon, egui::TextureHandle>,
     frame: Option<egui::TextureHandle>,
     fullscreen: bool,
     on_top: bool,
@@ -67,7 +68,29 @@ impl Viewer {
                     modifiers,
                     ..
                 } => {
+                    if !self.player.state().menu_open
+                        && (key == Key::Tab
+                            || (matches!(
+                                key,
+                                Key::Space
+                                    | Key::Enter
+                                    | Key::ArrowLeft
+                                    | Key::ArrowRight
+                                    | Key::ArrowUp
+                                    | Key::ArrowDown
+                            ) && ctx.memory(|m| m.focused().is_some())))
+                    {
+                        continue;
+                    }
+                    if self.player.state().menu_open {
+                        ctx.input_mut(|i| {
+                            i.consume_key(modifiers, key);
+                        });
+                    }
                     let name = match key {
+                        Key::Enter | Key::Escape | Key::Tab | Key::Space | Key::Backspace => {
+                            key.name()
+                        }
                         Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
                             key.name()
                         }
@@ -130,18 +153,24 @@ impl Viewer {
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         let state = self.player.state().clone();
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(state.time).size(14.));
-            ui.add(egui::Label::new(state.title).truncate());
-        });
+        let (elapsed, duration) = state.times();
         let mut position = state.progress;
-        ui.spacing_mut().interact_size.y = 22.;
-        ui.spacing_mut().slider_width = ui.available_width();
-        let seek = ui.add(
-            egui::Slider::new(&mut position, 0.0..=1.)
-                .show_value(false)
-                .trailing_fill(true),
-        );
+        ui.spacing_mut().interact_size.y = 30.;
+        let seek = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.add_sized([68., 30.], egui::Label::new(elapsed));
+                ui.spacing_mut().slider_width = ui.available_width() - 72.;
+                let seek = ui.add_enabled(
+                    state.can_seek,
+                    egui::Slider::new(&mut position, 0.0..=1.)
+                        .show_value(false)
+                        .trailing_fill(true),
+                );
+                ui.add_sized([68., 30.], egui::Label::new(duration));
+                seek
+            })
+            .inner;
         if seek.changed() {
             self.player.dispatch(Action::Seek(position));
         }
@@ -156,62 +185,65 @@ impl Viewer {
         }
 
         ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(9., 7.);
-            ui.spacing_mut().item_spacing.x = 6.;
-            let play = if state.playing && !state.paused {
-                "暂停"
-            } else {
-                "播放"
-            };
-            for (label, action) in [
-                ("打开", Action::Open),
-                ("目录", Action::Folder),
-                ("上一个", Action::Previous),
-                ("−15", Action::Back),
-                (play, Action::Toggle),
-                ("+15", Action::Forward),
-                ("下一个", Action::Next),
-                ("停止", Action::Stop),
-                (&format!("{}%", state.volume), Action::Mute),
-            ] {
-                let label = egui::RichText::new(label).size(15.);
-                let button = if matches!(action, Action::Toggle) {
-                    egui::Button::new(label.color(ui.visuals().panel_fill))
+            ui.spacing_mut().button_padding = egui::vec2(2., 2.);
+            ui.spacing_mut().item_spacing.x = 2.;
+            let center = ui.max_rect().center().x;
+            for c in ui::controls() {
+                if c == Control::Previous {
+                    ui.add_space((center - 97. - ui.cursor().left()).max(0.));
+                }
+                if c == Control::Open {
+                    ui.add_space((ui.available_width() - 142.).max(0.));
+                }
+                let button = match c.icon(&state) {
+                    Some(icon) => {
+                        let tex = self.icons.entry(icon).or_insert_with(|| {
+                            ui.ctx().load_texture(
+                                "icon",
+                                egui::ColorImage::from_rgba_unmultiplied([44, 44], &icon.rgba(44)),
+                                TextureOptions::LINEAR,
+                            )
+                        });
+                        egui::Button::image(egui::Image::new((tex.id(), egui::vec2(22., 22.))))
+                    }
+                    None => egui::Button::new(&state.rate),
+                }
+                .min_size(egui::vec2(c.width() as f32, 36.))
+                .frame_when_inactive(false);
+                let button = if c == Control::Toggle && c.enabled(&state) {
+                    button
+                        .frame_when_inactive(true)
                         .fill(ui.visuals().selection.bg_fill)
                 } else {
-                    egui::Button::new(label)
+                    button
                 };
-                if ui.add(button).clicked() {
-                    self.player.dispatch(action);
+                let response = ui
+                    .add_enabled(c.enabled(&state), button)
+                    .on_hover_text(c.tooltip(&state));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        c.enabled(&state),
+                        c.label(&state),
+                    )
+                });
+                if response.clicked() {
+                    self.player.dispatch(c.into());
                 }
-            }
-            let mut volume = state.volume;
-            ui.spacing_mut().slider_width = (ui.available_width() - 241.).max(68.);
-            if ui
-                .add(
-                    egui::Slider::new(&mut volume, 0..=150)
-                        .show_value(false)
-                        .trailing_fill(true),
-                )
-                .changed()
-            {
-                self.player.dispatch(Action::Volume(volume));
-            }
-            for (label, action) in [
-                (state.rate.as_str(), Action::Speed),
-                ("列表", Action::Playlist),
-                ("更多", Action::Menu),
-                (
-                    if state.fullscreen {
-                        "退出全屏"
-                    } else {
-                        "全屏"
-                    },
-                    Action::Fullscreen,
-                ),
-            ] {
-                if ui.button(egui::RichText::new(label).size(15.)).clicked() {
-                    self.player.dispatch(action);
+                if c == Control::Mute && !state.compact {
+                    let mut volume = state.volume;
+                    ui.spacing_mut().slider_width = 88.;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut volume, 0..=150)
+                                .show_value(false)
+                                .trailing_fill(true),
+                        )
+                        .on_hover_text(format!("音量 {}%", state.volume))
+                        .changed()
+                    {
+                        self.player.dispatch(Action::Volume(volume));
+                    }
                 }
             }
         });
@@ -239,7 +271,7 @@ impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if self.player.state().controls {
             egui::Panel::bottom("controls")
-                .exact_size(94.)
+                .exact_size(ui::layout::BAR_HEIGHT as f32)
                 .show(ui, |ui| self.controls(ui));
         }
         egui::CentralPanel::default()
@@ -289,7 +321,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000., 650.])
-            .with_min_inner_size([875., 350.]),
+            .with_min_inner_size([ui::layout::MIN_WIDTH as f32, 320.]),
         ..Default::default()
     };
     eframe::run_native(
@@ -300,6 +332,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Viewer {
                 player,
                 frame: None,
+                icons: Default::default(),
                 fullscreen: false,
                 on_top: false,
                 preview: false,

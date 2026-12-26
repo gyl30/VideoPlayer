@@ -2,7 +2,7 @@ mod window;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
-use player_core::{Action, Frame, Player};
+use player_core::{Action, Control, Frame, Player, ui};
 use window::WindowInput;
 use xilem::{
     Blob, Color, ImageFormat, WidgetView, WindowOptions, Xilem,
@@ -11,13 +11,12 @@ use xilem::{
     masonry::{
         peniko::{ImageAlphaType, ImageData},
         properties::{
-            Background, ContentColor, Padding, ThumbColor,
+            Background, BarColor, BorderColor, BorderWidth, ContentColor, DisabledBackground,
+            Padding, ThumbColor,
             types::{AsUnit, CrossAxisAlignment, MainAxisAlignment},
         },
     },
-    view::{
-        Axis, FlexExt, button, flex, flex_col, flex_row, image, label, sized_box, slider, task,
-    },
+    view::{FlexExt, button, flex_col, flex_row, image, label, sized_box, slider, task},
 };
 
 fn rgb(value: u32) -> Color {
@@ -27,6 +26,7 @@ fn rgb(value: u32) -> Color {
 
 struct App {
     player: Player,
+    icons: RefCell<std::collections::HashMap<ui::Icon, ImageData>>,
     frame: ImageData,
     input: Rc<RefCell<WindowInput>>,
 }
@@ -64,16 +64,41 @@ impl App {
 fn controls(app: &App) -> impl WidgetView<App> + use<> {
     let s = app.player.state();
     let (bg, fg, accent, hover) = player_core::palette(&s.theme);
-    let control = move |text: &str, action: Action| {
-        let primary = matches!(action, Action::Toggle);
-        let caption = label(text.to_owned()).text_size(14.).prop(ContentColor {
-            color: rgb(if primary { bg } else { fg }),
-        });
-        button(caption, move |app: &mut App| {
-            app.player.dispatch(action.clone())
-        })
-        .prop(Background::Color(rgb(if primary { accent } else { hover })))
-        .prop(Padding::from_vh(6., 6.))
+    let control = |c: Control| {
+        let icon = c.icon(s).expect("倍速使用文字按钮");
+        let data = app
+            .icons
+            .borrow_mut()
+            .entry(icon)
+            .or_insert_with(|| {
+                pixels(Frame {
+                    width: 44,
+                    height: 44,
+                    rgba: icon.rgba(44),
+                })
+            })
+            .clone();
+        let child = sized_box(image(data)).width(22.px()).height(22.px());
+        let color = if c == Control::Toggle && c.enabled(s) {
+            accent
+        } else if s.focus == Some(c) {
+            hover
+        } else {
+            bg
+        };
+        sized_box(
+            button(child, move |app: &mut App| app.player.dispatch(c.into()))
+                .disabled(!c.enabled(s))
+                .prop(Background::Color(rgb(color)))
+                .prop(DisabledBackground(Background::Color(rgb(bg))))
+                .prop(BorderColor {
+                    color: rgb(if s.focus == Some(c) { accent } else { bg }),
+                })
+                .prop(BorderWidth { width: 1. })
+                .prop(Padding::from_vh(0., 0.)),
+        )
+        .width((c.width() as f32).px())
+        .height(36.px())
     };
     // Masonry 0.4 的 Slider 最宽 200 像素，时间轴需要占满窗口。
     let segment = |color, weight: f64| {
@@ -89,82 +114,82 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
             .height(12.px())
             .width(10.px())
             .prop(Background::Color(rgb(accent))),
-        segment(rgb(hover), 1. - s.progress),
+        segment(rgb(s.colors().disabled), 1. - s.progress),
     ))
     .gap(0.px())
     .cross_axis_alignment(CrossAxisAlignment::Center);
-    let transport = flex_row((
-        control("打开", Action::Open),
-        control("上一项", Action::Previous),
-        control("−15", Action::Back),
-        control(
-            if s.playing && !s.paused {
-                "暂停"
-            } else {
-                "播放"
-            },
-            Action::Toggle,
-        ),
-        control("+15", Action::Forward),
-        control("下一项", Action::Next),
-        control("停止", Action::Stop),
-    ))
-    .gap(6.px());
-    let tools = flex_row((
-        control(&format!("{}%", s.volume), Action::Mute),
-        sized_box(
-            slider(0., 150., s.volume as f64, |app: &mut App, value| {
-                app.player.dispatch(Action::Volume(value.round() as u32));
-            })
-            .prop(ThumbColor(rgb(accent))),
-        )
-        .width(100.px()),
-        control(&s.rate, Action::Speed),
-        control("列表", Action::Playlist),
-        control("更多", Action::Menu),
-        control(
-            if s.fullscreen {
-                "退出全屏"
-            } else {
-                "全屏"
-            },
-            Action::Fullscreen,
-        ),
-    ))
-    .gap(6.px());
-    let input = app.input.borrow();
-    let axis = if input.compact() {
-        Axis::Vertical
-    } else {
-        Axis::Horizontal
-    };
-    let row = flex(
-        axis,
-        (
-            transport,
-            label(s.time.clone())
+    let speed = sized_box(
+        button(
+            label(s.rate.clone())
                 .text_size(13.)
                 .prop(ContentColor { color: rgb(fg) }),
-            tools,
-        ),
+            |app: &mut App| app.player.dispatch(Control::Speed.into()),
+        )
+        .prop(BorderColor {
+            color: rgb(if s.focus == Some(Control::Speed) {
+                accent
+            } else {
+                bg
+            }),
+        })
+        .prop(Background::Color(rgb(if s.focus == Some(Control::Speed) {
+            hover
+        } else {
+            bg
+        })))
+        .prop(Padding::from_vh(0., 0.)),
     )
+    .width(54.px())
+    .height(36.px());
+    let input = app.input.borrow();
+    let volume = (!input.compact()).then(|| {
+        sized_box(
+            slider(0., 150., s.volume as f64, |app: &mut App, value| {
+                app.player.dispatch(Action::Volume(value.round() as u32))
+            })
+            .prop(Background::Color(rgb(s.colors().disabled)))
+            .prop(BarColor(rgb(accent)))
+            .prop(ThumbColor(rgb(accent))),
+        )
+        .width(88.px())
+    });
+    let left = flex_row((
+        control(Control::Stop),
+        speed,
+        control(Control::Mute),
+        volume,
+    ))
+    .gap(2.px())
     .cross_axis_alignment(CrossAxisAlignment::Center)
-    .main_axis_alignment(MainAxisAlignment::SpaceEvenly)
-    .gap(if input.compact() { 4.px() } else { 8.px() })
-    .must_fill_major_axis(!input.compact());
-    sized_box(
-        flex_col((
-            sized_box(seek)
-                .expand_width()
-                .prop(Padding::from_vh(3., 16.)),
-            row,
-        ))
-        .main_axis_alignment(MainAxisAlignment::Center)
-        .gap(8.px()),
-    )
-    .expand_width()
-    .height((input.bar_height() as f32).px())
-    .prop(Background::Color(rgb(bg)))
+    .main_axis_alignment(MainAxisAlignment::Start)
+    .must_fill_major_axis(true)
+    .flex(1.);
+    let center = flex_row(ui::TRANSPORT.map(control).into_iter().collect::<Vec<_>>()).gap(2.px());
+    let right = flex_row(ui::WINDOW.map(control).into_iter().collect::<Vec<_>>())
+        .gap(2.px())
+        .main_axis_alignment(MainAxisAlignment::End)
+        .must_fill_major_axis(true)
+        .flex(1.);
+    let row = flex_row((left, center, right))
+        .gap(0.px())
+        .must_fill_major_axis(true);
+    let (start, end) = s.times();
+    let time = |value: &str| {
+        sized_box(
+            label(value.to_owned())
+                .text_size(12.)
+                .prop(ContentColor { color: rgb(fg) }),
+        )
+        .width(72.px())
+    };
+    let timeline = flex_row((time(start), seek.flex(1.), time(end)))
+        .gap(0.px())
+        .cross_axis_alignment(CrossAxisAlignment::Center);
+    sized_box(flex_col((sized_box(timeline).height(38.px()).expand_width(), row)).gap(0.px()))
+        .expand_width()
+        .height((input.bar_height() as f32).px())
+        .prop(Padding::from_vh(0., 12.))
+        .prop(Background::Color(rgb(bg)))
 }
 
 fn view(app: &mut App) -> impl WidgetView<App> + use<> {
@@ -188,6 +213,7 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
 fn main() -> Result<(), xilem::winit::error::EventLoopError> {
     let input = Rc::new(RefCell::new(WindowInput::default()));
     let app = App {
+        icons: Default::default(),
         player: Player::new("xilem"),
         frame: pixels(Frame {
             width: 1,

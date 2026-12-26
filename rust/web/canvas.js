@@ -37,12 +37,18 @@ function attachCanvas(send, read) {
         else editor.focus({ preventScroll: true });
     }).observe(editor, { attributes: true, attributeFilter: ["disabled"] });
 
+    const footer = document.querySelector("footer");
     document.onkeydown = e => {
-        if (e.key === "Tab" || e.isComposing || e.altKey || e.metaKey) return;
+        if (e.isComposing || e.altKey || e.metaKey) return;
+        if (footer.dataset.menu !== "true") {
+            if (e.key === "Tab") return;
+            if (e.target.closest("button") && ["Enter", " "].includes(e.key)) return;
+            if (e.target.type === "range" && /^(Arrow|Home|End|Page)/.test(e.key)) return;
+        }
         if (e.target === editor && !["Enter", "Escape", "Backspace"].includes(e.key)) return;
         e.preventDefault();
         const key = e.key === " " ? "Space" : e.key.replace(/^Arrow/, "");
-        const name = e.ctrlKey ? "Ctrl+" + (e.shiftKey ? "Shift+" : "") + key.toUpperCase() : key;
+        const name = e.ctrlKey ? "Ctrl+" + (e.shiftKey ? "Shift+" : "") + key.toUpperCase() : e.shiftKey && key === "Tab" ? "Shift+Tab" : key;
         send({ Key: [name, !e.ctrlKey && e.key.length === 1 ? e.key : ""] });
     };
 

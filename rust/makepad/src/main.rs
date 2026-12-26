@@ -1,5 +1,5 @@
 use makepad_widgets::*;
-use player_core::{Action as Command, Frame, Player};
+use player_core::{Action as Command, Control, Frame, Player, State};
 
 live_design! {
     use link::theme::*;
@@ -7,11 +7,17 @@ live_design! {
     use link::shaders::*;
 
     Control = <Button> {
-        width: Fit, height: 34
-        margin: 0, padding: {left: 11, right: 11}
+        width: Fill, height: Fill, text:""
+        margin: 0, padding: 0
         draw_text: {text_style: {font_size: 11}, color: #edf1f4}
     }
 
+    Tool = <View> {
+        width: 34, height: 36, flow: Overlay, align: {x:0.5, y:0.5}
+        hit = <Control> {}
+        glyph = <Image> {width:22, height:22, fit:Stretch}
+    }
+    Clock = <Label> {width:72, text:"", draw_text:{text_style:{font_size:10}, color:#eee}}
     Track = <View> {
         show_bg: true, width: Fill, height: 20
         draw_bg: {
@@ -40,35 +46,38 @@ live_design! {
                     width: Fill, height: Fill, flow: Down
                     picture = <Image> {width: Fill, height: Fill, fit: Stretch}
                     panel = <SolidView> {
-                        width: Fill, height: 86, flow: Down, spacing: 8
-                        padding: {left: 18, right: 18, top: 9}
-                        draw_bg: {color: #1c1f23}
-                        seek = <Track> {}
-                        transport = <View> {
-                            width: Fill, height: 36, flow: Right, spacing: 5
-                            align: {x:0.5, y: 0.5}
+                        width: Fill, height: 82, flow: Down
+                        padding: {left: 12, right: 12}
+                        draw_bg: {color: #1a1c1f}
+                        <View> {
+                            width:Fill, height:38, flow:Right, align:{y:0.5}
+                            elapsed = <Clock> {}
+                            seek = <Track> {}
+                            duration = <Clock> {align:{x:0.5}}
+                        }
+                        <View> {
+                            width: Fill, height: 36, flow: Right
                             <View> {
-                                width: Fit, height: 36, flow: Right, spacing: 5, align:{y:0.5}
-                                open = <Control> {text:"打开"}
-                                previous = <Control> {text:"上一项"}
-                                back = <Control> {text:"-15"}
-                                play = <Control> {text:"播放", draw_text: {color: #3af598}}
-                                forward = <Control> {text:"+15"}
-                                next = <Control> {text:"下一项"}
-                                stop = <Control> {text:"停止"}
-                            }
-                            time_box = <View> {
-                                width: Fill, height: Fill, align: {x:0.5, y:0.5}
-                                clock = <Label> {text:"", draw_text: {text_style:{font_size:10}, color:#d9e0ea}}
-                            }
-                            <View> {
-                                width: Fit, height: 36, flow: Right, spacing: 5, align:{y:0.5}
-                                mute = <Control> {text:"100%"}
+                                width: Fill, height: 36, flow: Right, spacing: 2, align:{y:0.5}
+                                stop = <Tool> {}
+                                speed = <Tool> {width:54, glyph={visible:false}}
+                                mute = <Tool> {}
                                 volume = <Track> {width: 88}
-                                speed = <Control> {text:"1x"}
-                                playlist = <Control> {text:"列表"}
-                                menu = <Control> {text:"更多"}
-                                toggle_fullscreen = <Control> {text:"全屏"}
+                            }
+                            <View> {
+                                width: Fit, height: 36, flow: Right, spacing: 2
+                                previous = <Tool> {}
+                                back = <Tool> {}
+                                play = <Tool> {width:50}
+                                forward = <Tool> {}
+                                next = <Tool> {}
+                            }
+                            <View> {
+                                width: Fill, height: 36, flow: Right, spacing: 2, align:{x:1.0}
+                                open = <Tool> {}
+                                playlist = <Tool> {}
+                                menu = <Tool> {}
+                                toggle_fullscreen = <Tool> {}
                             }
                         }
                     }
@@ -130,7 +139,9 @@ struct App {
     #[rust]
     theme: String,
     #[rust]
-    compact: bool,
+    previous: State,
+    #[rust]
+    hint: Option<Control>,
     #[rust]
     last_click: Option<(f64, DVec2)>,
 }
@@ -184,57 +195,100 @@ impl AppMain for App {
 impl App {
     fn buttons(&mut self, actions: &Actions) {
         for (id, command) in Self::controls() {
-            if self.ui.button(id).clicked(actions) {
-                self.player.dispatch(command);
+            if self.ui.view(id).button(id!(hit)).clicked(actions)
+                && command.enabled(self.player.state())
+            {
+                self.player.dispatch(command.into());
                 break;
             }
         }
     }
-    fn controls() -> [(&'static [LiveId], Command); 12] {
+    fn controls() -> [(&'static [LiveId], Control); 12] {
         [
-            (id!(open), Command::Open),
-            (id!(previous), Command::Previous),
-            (id!(back), Command::Back),
-            (id!(play), Command::Toggle),
-            (id!(forward), Command::Forward),
-            (id!(next), Command::Next),
-            (id!(stop), Command::Stop),
-            (id!(mute), Command::Mute),
-            (id!(speed), Command::Speed),
-            (id!(playlist), Command::Playlist),
-            (id!(menu), Command::Menu),
-            (id!(toggle_fullscreen), Command::Fullscreen),
+            (id!(open), Control::Open),
+            (id!(previous), Control::Previous),
+            (id!(back), Control::Back),
+            (id!(play), Control::Toggle),
+            (id!(forward), Control::Forward),
+            (id!(next), Control::Next),
+            (id!(stop), Control::Stop),
+            (id!(mute), Control::Mute),
+            (id!(speed), Control::Speed),
+            (id!(playlist), Control::Playlist),
+            (id!(menu), Control::Menu),
+            (id!(toggle_fullscreen), Control::Fullscreen),
         ]
     }
 
     fn apply_theme(&self, cx: &mut Cx) {
-        let (bg, fg, accent, hover) = player_core::palette(&self.theme);
-        let [bg, fg, accent, hover] =
-            [bg, fg, accent, hover].map(|v| Vec4::from_u32((v << 8) | 255));
+        let (bg, fg, accent, _) = player_core::palette(&self.theme);
+        let [bg, fg, accent] = [bg, fg, accent].map(|v| Vec4::from_u32((v << 8) | 255));
         self.ui
             .view(id!(panel))
             .apply_over(cx, live! {draw_bg:{color:(bg)}});
-        self.ui
-            .label(id!(clock))
-            .apply_over(cx, live! {draw_text:{color:(fg)}});
+        for id in [id!(elapsed), id!(duration)] {
+            self.ui
+                .label(id)
+                .apply_over(cx, live! {draw_text:{color:(fg)}});
+        }
         for bar in [id!(seek), id!(volume)] {
             self.ui
                 .view(bar)
                 .apply_over(cx, live! {draw_bg:{tint:(accent)}});
         }
-        for (id, command) in Self::controls() {
-            let (fill, text) = if matches!(command, Command::Toggle) {
-                (accent, bg)
+    }
+
+    fn update_buttons(&self, cx: &mut Cx, state: &State) {
+        let colors = state.colors();
+        let [bg, fg, accent, hover] = [
+            colors.background,
+            colors.text,
+            colors.accent,
+            colors.selected,
+        ]
+        .map(|v| Vec4::from_u32((v << 8) | 255));
+        for (id, c) in Self::controls() {
+            let tool = self.ui.view(id);
+            let button = tool.button(id!(hit));
+            let fill = if c == Control::Toggle && c.enabled(state) {
+                accent
+            } else if state.focus == Some(c) {
+                hover
             } else {
-                (hover, fg)
+                bg
             };
-            self.ui.button(id).apply_over(
+            let over = if c == Control::Toggle { fill } else { hover };
+            button.set_enabled(cx, c.enabled(state));
+            button.apply_over(
                 cx,
                 live! {
-                    draw_bg:{color:(fill),color_focus:(fill),color_hover:(accent)}
-                    draw_text:{color:(text),color_focus:(text),color_hover:(bg)}
+                    draw_bg:{color:(fill),color_focus:(fill),color_hover:(over)}
+                    draw_text:{color:(fg),color_focus:(fg),color_hover:(fg)}
                 },
             );
+            if let Some(icon) = c.icon(state) {
+                if self.previous.theme.is_empty() || c.icon(&self.previous) != Some(icon) {
+                    let pixels = icon
+                        .rgba(22)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| u32::from_le_bytes([p[2], p[1], p[0], p[3]]))
+                        .collect();
+                    let texture = Texture::new_with_format(
+                        cx,
+                        TextureFormat::VecBGRAu8_32 {
+                            width: 22,
+                            height: 22,
+                            data: Some(pixels),
+                            updated: TextureUpdated::Full,
+                        },
+                    );
+                    tool.image(id!(glyph)).set_texture(cx, Some(texture));
+                }
+            } else {
+                button.set_text(cx, &state.rate);
+            }
         }
     }
 
@@ -274,32 +328,21 @@ impl App {
             self.player.dispatch(Command::Leave);
         }
         self.preview = preview;
-    }
-
-    fn layout(&mut self, cx: &mut Cx, compact: bool) {
-        if self.compact == compact {
-            return;
+        let hint = Self::controls()
+            .into_iter()
+            .find(|(id, _)| self.ui.view(id).area().rect(cx).contains(point))
+            .map(|(_, c)| c);
+        if self.hint != hint && self.player.state().controls {
+            self.hint = hint;
+            if let Some(c) = hint {
+                self.player.dispatch(Command::Hint(c));
+            }
         }
-        self.compact = compact;
-        let transport = self.ui.view(id!(transport));
-        let clock = self.ui.view(id!(time_box));
-        let panel = self.ui.view(id!(panel));
-        if compact {
-            transport.apply_over(cx, live! {flow:Down, height:100.0});
-            clock.apply_over(cx, live! {height:18.0});
-            panel.apply_over(cx, live! {height:148.0});
-        } else {
-            transport.apply_over(cx, live! {flow:Right, height:36.0});
-            clock.apply_over(cx, live! {height:Fill});
-            panel.apply_over(cx, live! {height:86.0});
-        }
-        self.ui.redraw(cx);
     }
 
     fn refresh(&mut self, cx: &mut Cx) {
         let size = self.ui.image(id!(picture)).area().rect(cx).size;
         if size.x > 0. && size.y > 0. {
-            self.layout(cx, size.x < 980.);
             self.player.resize(size.x as u32, size.y as u32);
         }
         self.player.tick();
@@ -341,27 +384,17 @@ impl App {
         if !state.controls {
             return;
         }
-        self.ui.label(id!(clock)).set_text(cx, &state.time);
-        self.ui.button(id!(play)).set_text(
-            cx,
-            if state.playing && !state.paused {
-                "暂停"
-            } else {
-                "播放"
-            },
-        );
-        self.ui.button(id!(toggle_fullscreen)).set_text(
-            cx,
-            if state.fullscreen {
-                "退出全屏"
-            } else {
-                "全屏"
-            },
-        );
-        self.ui
-            .button(id!(mute))
-            .set_text(cx, &format!("{}%", state.volume));
-        self.ui.button(id!(speed)).set_text(cx, &state.rate);
+        if self.previous.compact != state.compact {
+            self.ui.view(id!(volume)).set_visible(cx, !state.compact);
+            self.ui.redraw(cx);
+        }
+        let (start, end) = state.times();
+        self.ui.label(id!(elapsed)).set_text(cx, start);
+        self.ui.label(id!(duration)).set_text(cx, end);
+        if state.toolbar_changed(&self.previous) {
+            self.update_buttons(cx, state);
+        }
+        self.previous.clone_from(state);
         let progress = state.progress;
         let volume = state.volume as f64 / 150.;
         self.ui
@@ -435,6 +468,7 @@ fn key_name(key: &KeyEvent) -> String {
     let mut name = match key.key_code {
         KeyCode::LBracket => "[".into(),
         KeyCode::RBracket => "]".into(),
+        KeyCode::Tab if key.modifiers.shift => "Shift+Tab".into(),
         KeyCode::ReturnKey => "Enter".into(),
         KeyCode::Comma => ",".into(),
         KeyCode::Period => ".".into(),

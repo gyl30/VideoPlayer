@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "rust/core",
+    "rust/ui",
     "rust/cxx-qt",
     "rust/dioxus",
     "rust/egui",

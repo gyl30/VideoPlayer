@@ -1,0 +1,34 @@
+use resvg::{tiny_skia, usvg};
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct Icon {
+    pub(crate) source: &'static str,
+    pub(crate) color: u32,
+}
+impl Icon {
+    pub fn color(self) -> u32 {
+        self.color
+    }
+    pub fn svg(self) -> String {
+        self.source
+            .replace("#EEF8FF", &format!("#{:06x}", self.color))
+    }
+    /// 仅解析编译时嵌入的项目图标。原生前端可缓存为各自的纹理句柄。
+    pub fn rgba(self, size: u32) -> Vec<u8> {
+        let tree =
+            usvg::Tree::from_str(&self.svg(), &usvg::Options::default()).expect("仓库 SVG 无效");
+        let mut pix = tiny_skia::Pixmap::new(size, size).expect("图标尺寸无效");
+        let scale = size as f32 / tree.size().width();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pix.as_mut(),
+        );
+        let mut bytes = pix.take();
+        let [_, r, g, b] = self.color.to_be_bytes();
+        for pixel in bytes.as_chunks_mut::<4>().0 {
+            pixel[..3].copy_from_slice(&[r, g, b]);
+        }
+        bytes
+    }
+}

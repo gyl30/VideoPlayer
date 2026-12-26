@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWindow>
+#include <vector>
 
 namespace
 {
@@ -23,15 +24,49 @@ class Window final : public QWidget
     Controller controller;
     QLabel* video = new QLabel;
     QWidget* controls = new QWidget;
-    QLabel* time = new QLabel;
+    QLabel* elapsed = new QLabel;
+    QLabel* duration = new QLabel;
     QSlider* seek = new QSlider(Qt::Horizontal);
     QSlider* volume = new QSlider(Qt::Horizontal);
-    QPushButton* toggle;
-    QPushButton* rate;
-    QPushButton* fullscreen;
+    QHBoxLayout* groups[3] = {new QHBoxLayout, new QHBoxLayout, new QHBoxLayout};
+    std::vector<QPushButton*> buttons;
+    bool menuOpen = false;
     QRgb accent = 0;
 
     void send(Command command, double x = 0, double y = 0) { controller.dispatch(command, x, y); }
+
+    void updateButtons(const rust::Vec<Button>& items)
+    {
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            const auto& item = items[i];
+            if (i == buttons.size())
+            {
+                auto* button = new QPushButton;
+                button->setFixedSize(item.width, 36);
+                button->setIconSize(QSize(22, 22));
+                if (item.primary)
+                    button->setObjectName("toggle");
+                button->setFocusPolicy(Qt::TabFocus);
+                button->installEventFilter(this);
+                connect(button, &QPushButton::clicked, this, [this, i] { controller.activate(i); });
+                groups[item.group]->addWidget(button);
+                buttons.push_back(button);
+                if (item.group == 0 && i + 1 < items.size() && items[i + 1].group != 0)
+                    groups[0]->addWidget(volume);
+            }
+            auto* button = buttons[i];
+            button->setToolTip(string(item.label));
+            button->setAccessibleName(string(item.label));
+            button->setEnabled(item.enabled);
+            button->setText(string(item.text));
+            if (!item.icon.empty())
+            {
+                const QImage image(item.icon.data(), 22, 22, QImage::Format_RGBA8888);
+                button->setIcon(QPixmap::fromImage(image.copy()));
+            }
+        }
+    }
 
     void refresh()
     {
@@ -58,10 +93,13 @@ class Window final : public QWidget
             handle->setFlag(Qt::WindowStaysOnTopHint, state.on_top);
         setAttribute(Qt::WA_InputMethodEnabled, state.editing);
         controls->setVisible(state.controls);
-        toggle->setText(state.playing ? "暂停" : "播放");
-        rate->setText(string(state.rate));
-        fullscreen->setText(state.fullscreen ? "退出" : "全屏");
-        time->setText(string(state.time));
+        menuOpen = state.menu_open;
+        updateButtons(state.buttons);
+        elapsed->setText(string(state.elapsed));
+        duration->setText(string(state.duration));
+        seek->setEnabled(state.can_seek);
+        volume->setVisible(!state.compact);
+        volume->setToolTip(QString("音量 %1%").arg(state.volume));
         if (!seek->isSliderDown())
             seek->setValue(qRound(state.progress * seek->maximum()));
         if (!volume->isSliderDown())
@@ -72,9 +110,11 @@ class Window final : public QWidget
             const auto buttonText = qGray(accent) > 120 ? "#101915" : "#ffffff";
             controls->setStyleSheet(QString(R"(
                 QWidget { color: %1; background: %2; font-size: 14px; }
-                QPushButton { padding: 8px 10px; border: none; border-radius: 5px; }
+                QLabel { font-size: 12px; }
+                QPushButton { padding: 0; border: none; border-radius: 5px; }
                 QPushButton:hover { background: %4; }
-                QPushButton#toggle { color: %5; background: %3; }
+                QPushButton:focus, QSlider:focus { border: 2px solid %3; }
+                QPushButton#toggle:enabled { color: %5; background: %3; }
                 QSlider::groove:horizontal { height: 4px; background: #76787a; }
                 QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: white; }
                 QSlider::sub-page:horizontal { background: %3; }
@@ -90,6 +130,20 @@ class Window final : public QWidget
 
     bool eventFilter(QObject* object, QEvent* event) override
     {
+        if (event->type() == QEvent::KeyPress)
+        {
+            auto* key = static_cast<QKeyEvent*>(event);
+            if (menuOpen)
+            {
+                keyPressEvent(key);
+                return true;
+            }
+            if (auto* button = qobject_cast<QPushButton*>(object); button && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter))
+            {
+                button->click();
+                return true;
+            }
+        }
         if (event->type() == QEvent::MouseMove)
             send(Command::Motion);
         if (object == video)
@@ -98,6 +152,7 @@ class Window final : public QWidget
                 send(Command::Fullscreen);
             if (event->type() == QEvent::MouseButtonPress)
             {
+                setFocus();
                 auto* mouse = static_cast<QMouseEvent*>(event);
                 const auto point = mouse->position();
                 if (mouse->button() == Qt::RightButton)
@@ -134,6 +189,8 @@ class Window final : public QWidget
     void keyPressEvent(QKeyEvent* event) override
     {
         QString key = QKeySequence(event->keyCombination()).toString(QKeySequence::PortableText);
+        if (event->key() == Qt::Key_Backtab)
+            key = "Shift+Tab";
         if (event->key() == Qt::Key_Question)
             key = "?";
         if (event->key() == Qt::Key_PageDown)
@@ -180,7 +237,24 @@ class Window final : public QWidget
         layout->addWidget(controls);
         auto* panel = new QVBoxLayout(controls);
         seek->setRange(0, 10000);
-        panel->addWidget(seek);
+        setMinimumSize(500, 320);
+        setFocusPolicy(Qt::StrongFocus);
+        setFocus();
+        installEventFilter(this);
+        controls->setFixedHeight(82);
+        panel->setContentsMargins(12, 0, 12, 8);
+        panel->setSpacing(0);
+        auto* timeline = new QHBoxLayout;
+        timeline->setSpacing(0);
+        elapsed->setFixedWidth(72);
+        duration->setFixedWidth(72);
+        duration->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        seek->setAccessibleName("播放进度");
+        timeline->addWidget(elapsed);
+        timeline->addWidget(seek, 1);
+        timeline->addWidget(duration);
+        panel->addLayout(timeline, 1);
+        connect(seek, &QSlider::actionTriggered, this, [this] { send(Command::Seek, double(seek->sliderPosition()) / seek->maximum()); });
         for (auto* target : {static_cast<QWidget*>(video), static_cast<QWidget*>(seek)})
         {
             target->setMouseTracking(true);
@@ -188,34 +262,19 @@ class Window final : public QWidget
         }
         auto* row = new QHBoxLayout;
         panel->addLayout(row);
-        auto button = [&](const QString& label, Command action)
+        row->setSpacing(0);
+        for (auto* group : groups)
         {
-            auto* item = new QPushButton(label);
-            item->setFocusPolicy(Qt::NoFocus);
-            connect(item, &QPushButton::clicked, this, [this, action] { send(action); });
-            row->addWidget(item);
-            return item;
-        };
-        button("打开", Command::Open);
-        button("上一个", Command::Previous);
-        button("−15", Command::Back);
-        toggle = button("播放", Command::Toggle);
-        toggle->setObjectName("toggle");
-        button("+15", Command::Forward);
-        button("下一个", Command::Next);
-        button("停止", Command::Stop);
-        row->addWidget(time, 1, Qt::AlignCenter);
-        button("静音", Command::Mute);
-        volume->setFixedWidth(96);
+            group->setSpacing(2);
+            row->addLayout(group, group == groups[1] ? 0 : 1);
+        }
+        groups[0]->setAlignment(Qt::AlignLeft);
+        groups[2]->setAlignment(Qt::AlignRight);
+        volume->setAccessibleName("音量");
+        volume->setFixedWidth(88);
         volume->setRange(0, 150);
-        volume->setFocusPolicy(Qt::NoFocus);
-        seek->setFocusPolicy(Qt::NoFocus);
+        volume->installEventFilter(this);
         connect(volume, &QSlider::actionTriggered, this, [this] { send(Command::Volume, volume->sliderPosition()); });
-        row->addWidget(volume);
-        rate = button("倍速", Command::Speed);
-        button("列表", Command::Playlist);
-        button("更多", Command::Menu);
-        fullscreen = button("全屏", Command::Fullscreen);
         auto* timer = new QTimer(this);
         connect(timer, &QTimer::timeout, this, &Window::refresh);
         timer->start(33);

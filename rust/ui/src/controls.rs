@@ -1,0 +1,106 @@
+use crate::{Icon, State};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Control {
+    Stop,
+    Speed,
+    Mute,
+    Previous,
+    Back,
+    Toggle,
+    Forward,
+    Next,
+    Open,
+    Playlist,
+    Menu,
+    Fullscreen,
+}
+use Control::*;
+pub const TOOLS: [Control; 3] = [Stop, Speed, Mute];
+pub const TRANSPORT: [Control; 5] = [Previous, Back, Toggle, Forward, Next];
+pub const WINDOW: [Control; 4] = [Open, Playlist, Menu, Fullscreen];
+pub const GROUPS: [&[Control]; 3] = [&TOOLS, &TRANSPORT, &WINDOW];
+pub fn controls() -> impl Iterator<Item = Control> {
+    GROUPS.into_iter().flatten().copied()
+}
+impl Control {
+    pub const fn width(self) -> u32 {
+        match self {
+            Toggle => 50,
+            Speed => 54,
+            _ => 34,
+        }
+    }
+    pub fn enabled(self, s: &State) -> bool {
+        match self {
+            Stop => s.playing,
+            Previous => s.can_previous,
+            Next => s.can_next,
+            Back | Forward => s.can_seek,
+            Toggle => s.can_play,
+            Fullscreen => s.video || s.fullscreen,
+            _ => true,
+        }
+    }
+    pub fn label(self, s: &State) -> &'static str {
+        match self {
+            Stop => "停止",
+            Speed => "播放速度",
+            Mute if s.muted => "取消静音",
+            Mute => "静音",
+            Previous => "上一项",
+            Back => "快退 15 秒",
+            Toggle if s.playing && !s.paused => "暂停",
+            Toggle => "播放",
+            Forward => "快进 15 秒",
+            Next => "下一项",
+            Open => "打开媒体",
+            Playlist => "播放列表",
+            Menu => "更多",
+            Fullscreen if s.fullscreen => "退出全屏",
+            Fullscreen => "全屏",
+        }
+    }
+    pub fn tooltip(self, s: &State) -> String {
+        match self {
+            Mute => format!("{} · {}% (M)", self.label(s), s.volume),
+            Speed => format!("播放速度 · {}", s.rate),
+            _ => self.label(s).to_owned(),
+        }
+    }
+    pub fn icon(self, s: &State) -> Option<Icon> {
+        let colors = s.colors();
+        let color = if !self.enabled(s) {
+            colors.disabled
+        } else if self == Toggle {
+            colors.on_accent
+        } else {
+            colors.text
+        };
+        macro_rules! svg {
+            ($name:literal) => {
+                include_str!(concat!("../../../icons/", $name, ".svg"))
+            };
+        }
+        let source = match self {
+            Stop => svg!("stop"),
+            Speed => return None,
+            Mute if s.muted || s.volume == 0 => svg!("volume-mute"),
+            Mute if s.volume < 50 => svg!("volume-down"),
+            Mute => svg!("volume-up"),
+            Previous => svg!("previous"),
+            Back => svg!("seek-backward-15"),
+            Toggle if s.playing && !s.paused => svg!("pause"),
+            Toggle => svg!("play"),
+            Forward => svg!("seek-forward-15"),
+            Next => svg!("next"),
+            Open => svg!("open-media"),
+            Playlist => svg!("playlist"),
+            Menu => svg!("more"),
+            Fullscreen if s.fullscreen => svg!("fullscreen-exit"),
+            Fullscreen => svg!("fullscreen-enter"),
+        };
+        Some(Icon { source, color })
+    }
+}

@@ -1,8 +1,10 @@
 //! 两个 WebView 端共用的画布事件和二进制帧格式。文件路径只接受原生拖放事件。
-use player_core::{Action, Frame, Player};
+use player_core::{Action, Control, Frame, Player, State, ui};
 
 #[derive(serde::Deserialize)]
 pub enum Input {
+    Seek(f64),
+    Volume(u32),
     Resize(u32, u32),
     Pointer(f64, f64),
     Motion,
@@ -17,6 +19,8 @@ pub enum Input {
 impl Input {
     pub fn apply(self, player: &mut Player) {
         let action = match self {
+            Self::Seek(x) => Action::Seek(x.clamp(0., 1.)),
+            Self::Volume(x) => Action::Volume(x.min(150)),
             Self::Resize(w, h) => return player.resize(w.clamp(1, 8192), h.clamp(1, 8192)),
             Self::Pointer(x, y) => Action::Pointer(x.clamp(0., 1.), y.clamp(0., 1.)),
             Self::Motion => Action::Motion,
@@ -42,10 +46,38 @@ pub fn pixels(frame: Option<Frame>) -> Vec<u8> {
     f.rgba
 }
 
+#[derive(serde::Serialize)]
+pub struct Button {
+    pub control: Control,
+    pub title: String,
+    pub enabled: bool,
+    pub svg: Option<String>,
+}
+
+pub fn toolbar(s: &State) -> [Vec<Button>; 3] {
+    ui::GROUPS.map(|group| {
+        group
+            .iter()
+            .map(|&control| Button {
+                control,
+                title: control.tooltip(s),
+                enabled: control.enabled(s),
+                svg: control.icon(s).map(ui::Icon::svg),
+            })
+            .collect()
+    })
+}
+
 pub fn theme(name: &str) -> String {
-    let (base, fg, accent, hover) = player_core::palette(name);
-    let button_text = if name == "dark" { "#101915" } else { "#ffffff" };
+    let ui::Colors {
+        background,
+        text,
+        accent,
+        selected,
+        on_accent,
+        ..
+    } = ui::Colors::for_theme(name);
     format!(
-        "--base:#{base:06x};--fg:#{fg:06x};--accent:#{accent:06x};--hover:#{hover:06x};--button-text:{button_text}"
+        "--base:#{background:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x}"
     )
 }

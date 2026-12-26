@@ -40,9 +40,7 @@ pub struct Player {
     pub(crate) lib: Library,
     pub(crate) session: Option<Session>,
     pub(crate) opts: Options,
-    pub(crate) panel: Panel,
-    pub(crate) rows_cache: Option<Vec<crate::menu::Row>>,
-    pub(crate) scroll: usize,
+    pub(crate) menu: crate::menu::Menu,
     pub(crate) info: bool,
     pub(crate) fit: usize,
     pub(crate) ab: Loop,
@@ -50,8 +48,6 @@ pub struct Player {
     pub(crate) dirty: bool,
     pub(crate) preview: Preview,
     pub(crate) size: (u32, u32),
-    pub(crate) draft: String,
-    pub(crate) marked: std::collections::HashSet<PathBuf>,
     pub(crate) dir: PathBuf,
     pub(crate) desktop: Desktop,
     pub(crate) window_request: Option<crate::WindowRequest>,
@@ -88,9 +84,7 @@ impl Player {
             window_request: None,
             session: None,
             opts: Options::default(),
-            panel: Panel::Closed,
-            rows_cache: None,
-            scroll: 0,
+            menu: Default::default(),
             info: false,
             fit: 0,
             ab: Loop::Off,
@@ -98,8 +92,6 @@ impl Player {
             dirty: true,
             preview: Preview::default(),
             size: (960, 540),
-            draft: String::new(),
-            marked: Default::default(),
             dialog: None,
             last_motion: Instant::now(),
             last_save: Instant::now(),
@@ -117,7 +109,7 @@ impl Player {
         &self.state
     }
     pub fn text_input(&self) -> bool {
-        matches!(self.panel, Panel::Name(_))
+        matches!(self.menu.panel, Panel::Name(_))
     }
     pub fn resize(&mut self, w: u32, h: u32) {
         if w < 2 || h < 2 {
@@ -130,6 +122,7 @@ impl Player {
         );
         if size != self.size {
             self.size = size;
+            self.menu.fit(view::Layout::new(self).capacity);
             self.dirty = true
         }
     }
@@ -149,10 +142,26 @@ impl Player {
         let (pos, dur) = self.times();
         let paused = self.session.as_ref().is_some_and(|s| s.paused);
         let editing = self.text_input();
+        let video = self.has_video();
+        let list = self.lib.list();
+        let count = list.files.len();
+        let wrap = count > 1 && matches!(self.lib.order, Order::All | Order::Shuffle);
         let state = &mut self.state;
+        state.menu_open = self.menu.panel != Panel::Closed;
+        state.muted = self.opts.muted;
+        state.video = video;
+        state.can_play = count > 0 || self.session.is_some();
+        state.can_seek = dur > 0.;
+        state.can_previous = wrap || list.selected > 0;
+        state.can_next = wrap || list.selected + 1 < count;
+        state.compact = self.size.0 < player_ui::layout::COMPACT_WIDTH;
         state.playing = self.session.is_some();
         state.paused = paused;
-        state.time = format!("{} / {}", clock(pos), clock(dur));
+        if state.focus.is_some_and(|c| !c.enabled(state)) {
+            state.focus = None;
+        }
+        state.elapsed = clock(pos);
+        state.duration = clock(dur);
         state.progress = if dur > 0. {
             (pos / dur).clamp(0., 1.)
         } else {
@@ -163,7 +172,7 @@ impl Player {
         state.rate = format!("{}×", SPEEDS[self.lib.speed]);
         state.controls = !state.fullscreen
             || self.last_motion.elapsed() < Duration::from_secs(3)
-            || self.panel != Panel::Closed;
+            || self.menu.panel != Panel::Closed;
         state.editing = editing;
     }
     pub(crate) fn has_video(&self) -> bool {
@@ -216,11 +225,12 @@ impl Player {
             self.toast("未找到支持的媒体文件");
             return;
         }
+        self.menu = Default::default();
         self.lib.list_mut().add(files);
         self.play(self.lib.list().selected, true);
     }
     pub(crate) fn stop(&mut self) {
-        self.rows_cache = None;
+        self.menu.rows_cache = None;
         self.save();
         self.session = None;
         self.ab = Loop::Off;
@@ -285,7 +295,7 @@ impl Player {
         }
     }
     fn event(&mut self, event: Event) {
-        self.rows_cache = None;
+        self.menu.rows_cache = None;
         self.dirty = true;
         let Some(s) = &mut self.session else { return };
         match event {
@@ -385,6 +395,10 @@ impl Player {
         #[cfg(target_os = "linux")]
         self.media_keys();
         self.sync();
+        #[cfg(target_os = "linux")]
+        if let Some(service) = &self.desktop.service {
+            service.refresh(self)
+        }
     }
     pub(crate) fn seek(&mut self, t: f64) {
         if let Some(s) = &mut self.session
@@ -512,10 +526,18 @@ impl Player {
         use Action::*;
         let (t, d) = self.times();
         self.last_motion = Instant::now();
-        if !matches!(a, Motion | Hover(_) | Leave | Scroll(_) | Pointer(..)) {
-            self.rows_cache = None
+        if matches!(a, Pointer(..) | Seek(_) | Volume(_)) {
+            self.state.focus = None;
+        }
+        if !matches!(
+            a,
+            Motion | Hint(_) | Hover(_) | Leave | Scroll(_) | Pointer(..) | Key(_)
+        ) {
+            self.menu.rows_cache = None
         }
         match a {
+            Hint(c) if self.menu.panel == Panel::Closed => self.toast(c.tooltip(&self.state)),
+            Hint(_) => {}
             Motion => {
                 self.state.controls = true;
                 return;
@@ -532,17 +554,45 @@ impl Player {
                 self.dirty = true
             }
             Pointer(x, y) => self.click(x, y),
-            Scroll(n) if self.panel != Panel::Closed => {
-                self.scroll = self
-                    .scroll
-                    .saturating_add_signed(if n > 0. { -3 } else { 3 });
-                self.dirty = true
-            }
+            Scroll(n) if self.menu.panel != Panel::Closed => self.page(n < 0.),
             Scroll(n) => self.dispatch(Volume(self.lib.volume.saturating_add_signed(if n > 0. {
                 5
             } else {
                 -5
             }))),
+            History => self.show(Panel::History),
+            Help => self.show(Panel::Help),
+            CycleOrder => {
+                let orders = Order::ALL;
+                let index = orders
+                    .iter()
+                    .position(|o| *o == self.lib.order)
+                    .unwrap_or_default();
+                self.lib.order = orders[(index + 1) % orders.len()];
+                self.toast(self.lib.order.label());
+            }
+            Chapter(next) => self.chapter(next),
+            ExitFullscreen => self.state.fullscreen = false,
+            SubtitleDelay(delta) => self.shift(false, delta),
+            AudioDelay(delta) => self.shift(true, delta),
+            OpenMenu => self.show(Panel::OpenMedia),
+            Info => {
+                self.info = !self.info;
+                self.dirty = true;
+            }
+            Subtitles => {
+                self.opts.hide_subs = !self.opts.hide_subs;
+                self.apply();
+                self.toast(if self.opts.hide_subs {
+                    "字幕已隐藏"
+                } else {
+                    "字幕已开启"
+                });
+            }
+            OnTop => self.state.on_top = !self.state.on_top,
+            Step(forward) => self.step(forward),
+            LoopMark => self.mark(),
+            Screenshot => self.screenshot(),
             Open => self.choose(false, false),
             Folder => self.choose(true, false),
             Files(p) => self.open_files(p),
@@ -564,7 +614,7 @@ impl Player {
             Stop => self.stop(),
             Forward => self.seek(t + 15.),
             Back => self.seek(t - 15.),
-            Seek(f) if f.is_finite() => self.seek(f.clamp(0., 1.) * d),
+            Seek(f) if f.is_finite() && d > 0. => self.seek(f.clamp(0., 1.) * d),
             Seek(_) | Hover(_) => {}
             Volume(v) => {
                 self.lib.volume = v.min(150);
@@ -588,10 +638,10 @@ impl Player {
             Key(k) => self.key(&k),
             Text(s) => {
                 if self.text_input() {
-                    self.draft.extend(
+                    self.menu.draft.extend(
                         s.chars()
                             .filter(|c| !c.is_control())
-                            .take(64usize.saturating_sub(self.draft.chars().count())),
+                            .take(64usize.saturating_sub(self.menu.draft.chars().count())),
                     );
                     self.dirty = true
                 }

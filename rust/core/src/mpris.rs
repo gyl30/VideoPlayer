@@ -363,18 +363,16 @@ impl Service {
             &((t * 1e6) as i64,),
         );
     }
-    fn refresh(&self, p: &Player) {
+    pub(crate) fn refresh(&self, p: &Player) {
         let (pos, dur) = p.times();
         let s = &p.state;
-        let list = p.lib.list();
-        let wrap = matches!(p.lib.order, Order::Shuffle | Order::All) && list.files.len() > 1;
         let new = Snapshot {
             playing: s.playing,
             paused: s.paused,
             fullscreen: s.fullscreen,
             video: p.has_video() && !s.paused,
-            next: wrap || list.selected + 1 < list.files.len(),
-            previous: wrap || list.selected > 0,
+            next: s.can_next,
+            previous: s.can_previous,
             volume: s.volume,
             rate: SPEEDS[p.lib.speed],
             order: p.lib.order,
@@ -468,9 +466,6 @@ impl Player {
                     }
                 }
             }
-        }
-        if let Some(service) = &self.desktop.service {
-            service.refresh(self)
         }
     }
 }

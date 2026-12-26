@@ -17,7 +17,7 @@ pub struct Layout {
 impl Layout {
     pub fn new(p: &Player) -> Self {
         let (width, height) = (p.size.0 as f64, p.size.1 as f64);
-        let w = width.min(match p.panel {
+        let w = width.min(match p.menu.panel {
             Panel::List | Panel::Batch | Panel::Manage | Panel::Item(_) => {
                 p.lib.playlist_width as f64
             }
@@ -32,6 +32,9 @@ impl Layout {
             h: height,
             row,
         }
+    }
+    pub fn back_hit(&self, x: f64, y: f64) -> bool {
+        (0.0..44.).contains(&(x * (self.x + self.w) - self.x)) && y * self.h < 44.
     }
     pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
         let x = x * (self.x + self.w) - self.x;
@@ -134,7 +137,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         && !p.info
         && p.hint.is_none()
         && p.preview.image.is_none()
-        && p.panel == Panel::Closed
+        && p.menu.panel == Panel::Closed
         && matches!(p.fit, 0 | 4 | 5)
         && let Some(pic) = p.session.as_ref().and_then(|s| s.picture.as_ref())
         && (pic.width as u32, pic.height as u32) == (width, height)
@@ -147,7 +150,8 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     layout.set_ellipsize(pango::EllipsizeMode::End);
     layout.set_single_paragraph_mode(true);
     let c = Canvas { cr, layout };
-    let (bg, fg, accent, hover) = palette(&p.lib.theme);
+    let colors = p.state.colors();
+    let (bg, fg, accent, hover) = crate::palette(&p.lib.theme);
     c.block(0., 0., w, h, 0x0e0f11);
     if let Some(s) = &p.session {
         if let Some(pic) = &s.picture
@@ -170,7 +174,10 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
             c.text(&p.state.title, w * 0.12, h * 0.52, w * 0.76, 24., 0xeeeeee);
         }
         if p.info {
-            let mut lines = vec![p.state.title.clone(), p.state.time.clone()];
+            let mut lines = vec![
+                p.state.title.clone(),
+                format!("{} / {}", p.state.elapsed, p.state.duration),
+            ];
             if let Some(pic) = &s.picture {
                 lines.push(format!("{} × {}", pic.width, pic.height))
             }
@@ -229,16 +236,20 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         c.text(&label, 10., ph + 15., pw - 20., 14., 0xffffff);
         c.cr.restore()?;
     }
-    if p.panel != Panel::Closed {
+    if p.menu.panel != Panel::Closed {
         let l = Layout::new(p);
-        if p.rows_cache.is_none() {
-            p.rows_cache = Some(p.rows())
+        if p.menu.rows_cache.is_none() {
+            p.menu.rows_cache = Some(p.rows())
         }
-        let rows = p.rows_cache.as_ref().unwrap();
-        p.scroll = p
+        let rows = p.menu.rows_cache.as_ref().unwrap();
+        p.menu.scroll = p
+            .menu
             .scroll
             .min(rows.len().saturating_sub(1) / l.capacity * l.capacity);
-        let title = match p.panel {
+        let title = match p.menu.panel {
+            Panel::OpenMedia => "打开媒体",
+            Panel::Cleared => "最近播放",
+            Panel::ConfirmClear => "清空播放历史？",
             Panel::Main => "更多",
             Panel::Speed => "播放速度",
             Panel::List => &p.lib.list().name,
@@ -259,25 +270,57 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         };
         c.block(l.x, 0., l.w, h, bg);
         c.block(l.x, 0., 2., h, accent);
-        c.text(title, l.x + 16., 22., l.w - 68., 17., accent);
+        let inset = if p.menu.nested() {
+            c.text("‹", l.x + 14., 20., 30., 26., fg);
+            44.
+        } else {
+            16.
+        };
+        c.text(title, l.x + inset, 22., l.w - inset - 52., 17., accent);
         c.text("×", w - 32., 22., 30., 22., fg);
         if rows.is_empty() {
             c.text("暂无可用条目", l.x + 16., 70., l.w - 32., 14., fg)
         }
-        for (i, row) in rows.iter().skip(p.scroll).take(l.capacity).enumerate() {
+        for (i, row) in rows.iter().skip(p.menu.scroll).take(l.capacity).enumerate() {
             let y = 44. + l.row * i as f64;
-            let selected = row.0.starts_with('●');
+            let selected = row.selected;
+            let focused = p.menu.focus == Some(i + p.menu.scroll) && row.enabled;
+            let destructive = matches!(
+                row.choice,
+                crate::menu::Choice::Clear
+                    | crate::menu::Choice::DropList(_)
+                    | crate::menu::Choice::Show(Panel::ConfirmClear)
+            );
             if selected {
                 c.block(l.x + 6., y, l.w - 12., l.row, hover)
             }
-            let file = matches!(row.1, crate::menu::Choice::Play(_));
+            if focused {
+                c.color(accent);
+                c.cr.set_line_width(2.);
+                c.cr.rectangle(l.x + 7., y + 1., l.w - 14., l.row - 2.);
+                c.cr.stroke()?;
+            }
+            if selected {
+                c.text("✓", l.x + 14., y + l.row / 2., 20., 14., accent);
+            }
+            let indent = if selected { 36. } else { 16. };
+            let file =
+                p.menu.panel == Panel::List && matches!(row.choice, crate::menu::Choice::Play(_));
             c.text(
-                &row.0,
-                l.x + 16.,
+                &row.label,
+                l.x + indent,
                 y + l.row / 2.,
-                l.w - if file { 70. } else { 32. },
+                l.w - indent - if file { 54. } else { 16. },
                 14.,
-                if selected { accent } else { fg },
+                if !row.enabled && !matches!(row.choice, crate::menu::Choice::Note) {
+                    colors.disabled
+                } else if destructive {
+                    colors.danger
+                } else if selected {
+                    accent
+                } else {
+                    fg
+                },
             );
             if file {
                 c.text("•••", w - 38., y + l.row / 2., 32., 15., fg)
@@ -287,7 +330,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         if pages > 1 {
             for (i, text) in [
                 "‹ 上页".into(),
-                format!("{} / {pages}", p.scroll / l.capacity + 1),
+                format!("{} / {pages}", p.menu.scroll / l.capacity + 1),
                 "下页 ›".into(),
             ]
             .iter()
@@ -322,15 +365,5 @@ fn frame(width: u32, height: u32, mut rgba: Vec<u8>) -> Frame {
         width,
         height,
         rgba,
-    }
-}
-
-/// 按顺序返回背景、文字、强调色和选中背景，均为 RGB。
-pub fn palette(theme: &str) -> (u32, u32, u32, u32) {
-    match theme {
-        "light" => (0xf6f7f8, 0x20252a, 0x087848, 0xddefe5),
-        "xp" => (0xece9d8, 0x142342, 0x2356cf, 0xc8daff),
-        "macos" => (0xe9ebed, 0x20232a, 0x0068d6, 0xcddff4),
-        _ => (0x1a1c1f, 0xeeeeee, 0x28d588, 0x293c36),
     }
 }

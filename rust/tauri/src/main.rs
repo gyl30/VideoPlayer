@@ -6,45 +6,19 @@ use std::sync::Mutex;
 use tauri::{Manager, WindowEvent, ipc::Response};
 use tauri_runtime::window::DragDropEvent;
 
-#[derive(serde::Deserialize)]
-enum Command {
-    Open,
-    Previous,
-    Back,
-    Toggle,
-    Forward,
-    Next,
-    Stop,
-    Mute,
-    Speed,
-    Playlist,
-    Menu,
-    Fullscreen,
-    Seek(f64),
-    Volume(u32),
-}
-
 type Session<'a> = tauri::State<'a, Mutex<Player>>;
 
 #[tauri::command]
-fn command(session: Session<'_>, action: Command) {
-    let action = match action {
-        Command::Open => Action::Open,
-        Command::Previous => Action::Previous,
-        Command::Back => Action::Back,
-        Command::Toggle => Action::Toggle,
-        Command::Forward => Action::Forward,
-        Command::Next => Action::Next,
-        Command::Stop => Action::Stop,
-        Command::Mute => Action::Mute,
-        Command::Speed => Action::Speed,
-        Command::Playlist => Action::Playlist,
-        Command::Menu => Action::Menu,
-        Command::Fullscreen => Action::Fullscreen,
-        Command::Seek(x) => Action::Seek(x.clamp(0., 1.)),
-        Command::Volume(x) => Action::Volume(x.min(150)),
-    };
-    session.lock().unwrap().dispatch(action);
+fn command(session: Session<'_>, action: player_core::Control) {
+    let mut player = session.lock().unwrap();
+    if action.enabled(player.state()) {
+        player.dispatch(action.into());
+    }
+}
+
+#[tauri::command]
+fn toolbar(session: Session<'_>) -> [Vec<web::Button>; 3] {
+    web::toolbar(session.lock().unwrap().state())
 }
 
 #[tauri::command]
@@ -93,7 +67,7 @@ fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .manage(Mutex::new(Player::new("tauri")))
         .invoke_handler(tauri::generate_handler![
-            command, input, frame, state, theme
+            command, toolbar, input, frame, state, theme
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {

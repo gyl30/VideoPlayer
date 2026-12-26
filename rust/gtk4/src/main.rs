@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
-use player_core::{Action, Player};
+use player_core::{Action, Control, Player, ui};
 
 type Session = Rc<RefCell<Player>>;
 
@@ -14,10 +14,14 @@ fn main() -> glib::ExitCode {
     app.run_with_args(&["player-gtk4"])
 }
 
-fn button(row: &gtk::Box, player: &Session, label: &str, action: Action) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
+fn button(row: &gtk::Box, player: &Session, control: Control) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.set_size_request(control.width() as i32, 36);
+    if control == Control::Toggle {
+        button.add_css_class("primary");
+    }
     let player = player.clone();
-    button.connect_clicked(move |_| player.borrow_mut().dispatch(action.clone()));
+    button.connect_clicked(move |_| player.borrow_mut().dispatch(control.into()));
     row.append(&button);
     button
 }
@@ -56,30 +60,45 @@ fn open(app: &gtk::Application) {
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
     controls.set_css_classes(&["controls"]);
     let seek = slider(&player, 1., Action::Seek);
-    controls.append(&seek);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    controls.append(&row);
+    let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    timeline.set_height_request(38);
+    let elapsed = gtk::Label::new(None);
+    let duration = gtk::Label::new(None);
+    elapsed.set_width_request(72);
+    duration.set_width_request(72);
+    seek.set_hexpand(true);
+    seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
+    timeline.append(&elapsed);
+    timeline.append(&seek);
+    timeline.append(&duration);
+    controls.append(&timeline);
+    let [left, center, right] =
+        std::array::from_fn(|_| gtk::Box::new(gtk::Orientation::Horizontal, 2));
+    let row = gtk::CenterBox::new();
+    row.set_start_widget(Some(&left));
+    row.set_center_widget(Some(&center));
+    row.set_end_widget(Some(&right));
+    // 浮层不参与最小宽度计算，窗口从宽屏直接缩小时也能越过折叠阈值。
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&row));
+    controls.append(&overlay);
     layout.append(&controls);
     window.set_child(Some(&layout));
-
-    button(&row, &player, "打开", Action::Open);
-    button(&row, &player, "上一个", Action::Previous);
-    button(&row, &player, "−15", Action::Back);
-    let play = button(&row, &player, "播放", Action::Toggle);
-    play.add_css_class("primary");
-    button(&row, &player, "+15", Action::Forward);
-    button(&row, &player, "下一个", Action::Next);
-    button(&row, &player, "停止", Action::Stop);
-    let time = gtk::Label::builder().hexpand(true).build();
-    row.append(&time);
-    button(&row, &player, "静音", Action::Mute);
+    window.set_size_request(ui::layout::MIN_WIDTH as i32, 320);
+    let mut buttons = Vec::new();
+    for (row, group) in [&left, &center, &right].into_iter().zip(ui::GROUPS) {
+        for &c in group {
+            buttons.push((c, button(row, &player, c)));
+        }
+    }
     let volume = slider(&player, 150., |v| Action::Volume(v.round() as u32));
-    volume.set_size_request(108, -1);
-    row.append(&volume);
-    let rate = button(&row, &player, "倍速", Action::Speed);
-    button(&row, &player, "列表", Action::Playlist);
-    button(&row, &player, "更多", Action::Menu);
-    let fullscreen = button(&row, &player, "全屏", Action::Fullscreen);
+    volume.update_property(&[gtk::accessible::Property::Label("音量")]);
+    volume.set_width_request(ui::layout::VOLUME_WIDTH as i32);
+    let tools = left.clone();
+    volume.set_halign(gtk::Align::Start);
+    overlay.add_overlay(&volume);
+    video.set_focusable(true);
+    video.grab_focus();
     let keyboard = bind_input(&window, &video, &seek, &player);
     let ime = gtk::IMMulticontext::new();
     ime.set_client_widget(Some(&window));
@@ -141,26 +160,47 @@ fn open(app: &gtk::Application) {
         controls.set_visible(state.controls);
         if previous.theme != state.theme {
             let (base, fg, accent, hover) = player_core::palette(&state.theme);
-            let button_text = if state.theme == "dark" {
-                "#101915"
-            } else {
-                "#ffffff"
-            };
             style.load_from_data(&format!(
                 "@define-color base #{base:06x}; @define-color fg #{fg:06x};
                  @define-color accent #{accent:06x}; @define-color hover #{hover:06x};
-                 @define-color button_text {button_text}; {}",
+                 {}",
                 include_str!("player.css")
             ));
         }
-        play.set_label(if state.playing && !state.paused {
-            "暂停"
-        } else {
-            "播放"
-        });
-        fullscreen.set_label(if state.fullscreen { "退出" } else { "全屏" });
-        rate.set_label(&state.rate);
-        time.set_text(&state.time);
+        if previous.times() != state.times() {
+            let (start, end) = state.times();
+            elapsed.set_text(start);
+            duration.set_text(end);
+        }
+        volume.set_margin_start(tools.width() + ui::layout::GAP as i32);
+        volume.set_visible(!state.compact);
+        if state.toolbar_changed(&previous) {
+            volume.set_tooltip_text(Some(&format!("音量 {}%", state.volume)));
+            seek.set_sensitive(state.can_seek);
+            for (c, button) in &buttons {
+                button.set_sensitive(c.enabled(&state));
+                button.set_tooltip_text(Some(&c.tooltip(&state)));
+                button.update_property(&[gtk::accessible::Property::Label(c.label(&state))]);
+                if let Some(icon) = c.icon(&state) {
+                    if previous.theme.is_empty() || c.icon(&previous) != Some(icon) {
+                        let texture = gdk::MemoryTexture::new(
+                            22,
+                            22,
+                            gdk::MemoryFormat::R8g8b8a8,
+                            &glib::Bytes::from_owned(icon.rgba(22)),
+                            88,
+                        );
+                        let image = gtk::Image::from_paintable(Some(&texture));
+                        image.set_pixel_size(22);
+                        image.set_halign(gtk::Align::Center);
+                        image.set_valign(gtk::Align::Center);
+                        button.set_child(Some(&image));
+                    }
+                } else {
+                    button.set_label(&state.rate);
+                }
+            }
+        }
         seek.set_value(state.progress);
         volume.set_value(state.volume.into());
         previous = state;
@@ -184,6 +224,7 @@ fn bind_input(
     let session = player.clone();
     click.connect_pressed(move |event, count, x, y| {
         let Some(view) = event.widget() else { return };
+        view.grab_focus();
         session
             .borrow_mut()
             .dispatch(match (event.current_button(), count) {
@@ -235,7 +276,31 @@ fn bind_input(
     let keyboard = gtk::EventControllerKey::new();
     keyboard.set_propagation_phase(gtk::PropagationPhase::Capture);
     let session = player.clone();
+    let weak = window.downgrade();
     keyboard.connect_key_pressed(move |_, key, _, state| {
+        if !session.borrow().state().menu_open {
+            let focus = weak
+                .upgrade()
+                .and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+            if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
+                || focus.is_some_and(|w| {
+                    (w.is::<gtk::Button>()
+                        && matches!(key, gdk::Key::Return | gdk::Key::space | gdk::Key::KP_Enter))
+                        || (w.is::<gtk::Scale>()
+                            && matches!(
+                                key,
+                                gdk::Key::Left
+                                    | gdk::Key::Right
+                                    | gdk::Key::Up
+                                    | gdk::Key::Down
+                                    | gdk::Key::Home
+                                    | gdk::Key::End
+                            ))
+                })
+            {
+                return glib::Propagation::Proceed;
+            }
+        }
         if session.borrow().text_input()
             && !state.contains(gdk::ModifierType::CONTROL_MASK)
             && let Some(c) = key.to_unicode().filter(|c| !c.is_control())
@@ -249,7 +314,7 @@ fn bind_input(
             gdk::Key::space => "Space".into(),
             gdk::Key::Return | gdk::Key::KP_Enter => "Enter".into(),
             gdk::Key::BackSpace => "Backspace".into(),
-            gdk::Key::Tab => return glib::Propagation::Proceed,
+            gdk::Key::ISO_Left_Tab => "Shift+Tab".into(),
             _ => match key.to_unicode().filter(|c| !c.is_control()) {
                 Some(c) => c.to_string(),
                 None => key.name().unwrap_or_default().to_string(),
