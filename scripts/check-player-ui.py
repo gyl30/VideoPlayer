@@ -30,6 +30,76 @@ def controls_visible(image):
                for r, g, b in image.crop((0, 824, 1380, 920)).getdata())
 
 
+def check_close(name, bus, dest, props, status, window):
+    def fullscreen():
+        check(bus.name_has_owner(dest), f"{name} 全屏时关闭窗口退出了播放器")
+        return bool(props.Get("org.mpris.MediaPlayer2", "Fullscreen"))
+
+    props.Set("org.mpris.MediaPlayer2", "Fullscreen", dbus.Boolean(True))
+    wait(fullscreen)
+    sleep(.5)
+    xdo("key", "alt+F4")
+    wait(fullscreen, lambda value: not value)
+    check(status() == "Paused", f"{name} 退出全屏后播放状态改变")
+    check(abs(props.Get(interface, "Position") - 12000000) < 100000, f"{name} 退出全屏后位置改变")
+    restored = wait(window)
+    wait(restored.get_geometry, lambda box: (box.width, box.height) == (1000, 650))
+    xdo("windowactivate", "--sync", restored.id, "windowfocus", restored.id, "key", "f")
+    wait(fullscreen)
+    sleep(.5)
+
+
+def check_playlist(name, win, props, status, clips, snap):
+    def click(y, clicks=1):
+        xdo("mousemove", "--window", win.id, 821, y, "sleep", ".15",
+            "click", "--repeat", clicks, "--delay", 70, 1)
+
+    def playing():
+        return props.Get(interface, "Metadata").get("xesam:url")
+
+    def has_files(image):
+        return any(g > r + 45 and g > b + 20 for r, g, b in image.crop((758, 138 if name == "cpp" else 174, 900, 197)).getdata())
+
+    branch, second = (113, 181) if name == "cpp" else (155, 209)
+    xdo("mousemove", "--window", win.id, 885, 615, "sleep", ".15", "click", 1)
+    check(has_files(snap("expanded")), f"{name} 列表缺少播放标记")
+    click(branch, 2)
+    check(not has_files(snap("folded")), f"{name} 双击列表名后仍显示文件")
+    sleep(.6)
+    click(branch, 2)
+    check(has_files(snap("reopened")), f"{name} 双击列表名没有展开文件")
+    click(second)
+    snap("selected")
+    check(playing() == clips[0].as_uri() and status() == "Paused", f"{name} 折叠或选择改变了播放")
+    sleep(.6)
+    click(second, 2)
+    wait(playing, lambda url: url == clips[1].as_uri())
+    wait(status, lambda value: value == "Playing")
+    print(name, "折叠、展开、单击选择、双击播放通过", flush=True)
+
+
+def check_menus(name, win, props, snap):
+    xdo("mousemove", "--window", win.id, 76, 615, "sleep", ".15", "click", 1)
+    popup = snap("speed")
+    dark = [y for y in range(190, 554) if max(popup.getpixel((62, y))) < 58]
+    check(len(dark) > 130, f"{name} 速度菜单没有出现在倍速按钮上方")
+    xdo("mousemove", "--window", win.id, 110, dark[0] + 8 + 4 * 34 + 17, "sleep", ".15", "click", 1)
+    sleep(.4)
+    actual = props.Get(interface, "Rate")
+    check(actual == 1.5, f"{name} 单击第 5 档后的速度为 {actual}")
+    xdo("key", "ctrl+h")
+    history = snap("history")
+    check(max(history.getpixel((500, 105))) < 64 and max(history.getpixel((938, 396))) > 100,
+          f"{name} 历史菜单未出现在窗口上方中央")
+    xdo("mousemove", "--window", win.id, 507, 78)
+    hovered = snap("history-hover")
+    clear = (410, 102, 580, 122)
+    check(not ImageChops.difference(history.crop(clear), hovered.crop(clear)).getbbox(),
+          f"{name} 悬停历史记录遮住了清空操作")
+    xdo("key", "Escape")
+    print(name, "倍速菜单定位、点击选速和历史菜单通过", flush=True)
+
+
 def check_volume(name, props, win):
     def expect(action, low, high=None):
         sleep(.25)
@@ -237,8 +307,30 @@ def capture(folder, name, screen, bus, clips, mode=None):
         wait(win.get_geometry, lambda box: (box.width, box.height) == (1000, 650))
         sleep(.55)
 
+        def snap(tag, full=False):
+            sleep(.3)
+            pos = root.translate_coords(win, 0, 0) if not full else None
+            rect = (pos.x, pos.y, 1000, 650) if pos else (0, 0, 1380, 920)
+            pixels = root.get_image(*rect, X.ZPixmap, 0xffffff)
+            image = Image.frombytes("RGB", rect[2:], pixels.data, "raw", "BGRX")
+            image.save(folder / f"{name}-{tag}.png")
+            if not qt and not mode:
+                with Image.open(folder / f"cpp-{tag}.png") as ref:
+                    diff = ImageChops.difference(ref, image)
+                red, green, blue = diff.split()
+                changed = ImageChops.lighter(red, ImageChops.lighter(green, blue))
+                count = image.width * image.height - changed.histogram()[0]
+                print(name, tag, "差异像素", count, "总像素", image.width * image.height, flush=True)
+            return image
+
         if mode:
-            if mode == "volume":
+            if mode == "close":
+                check_close(name, bus, dest, props, status, window)
+            elif mode == "menus":
+                check_menus(name, win, props, snap)
+            elif mode == "playlist":
+                check_playlist(name, win, props, status, clips, snap)
+            elif mode == "volume":
                 check_volume(name, props, win)
             elif mode == "drop":
                 from check_xdnd import check_drop
@@ -249,23 +341,9 @@ def capture(folder, name, screen, bus, clips, mode=None):
                 check_media_keys(screen, name, props, status, win, clips)
             dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
             check(process.wait(timeout=6) == 0, f"{name} 退出异常")
+            if mode == "close":
+                print(name, "关闭全屏后原尺寸可见，暂停位置保持，按键重入全屏并从桌面退出通过", flush=True)
             return True
-
-        def snap(tag, full=False):
-            sleep(.3)
-            pos = root.translate_coords(win, 0, 0) if not full else None
-            rect = (pos.x, pos.y, 1000, 650) if pos else (0, 0, 1380, 920)
-            pixels = root.get_image(*rect, X.ZPixmap, 0xffffff)
-            image = Image.frombytes("RGB", rect[2:], pixels.data, "raw", "BGRX")
-            image.save(folder / f"{name}-{tag}.png")
-            if not qt:
-                with Image.open(folder / f"cpp-{tag}.png") as ref:
-                    diff = ImageChops.difference(ref, image)
-                red, green, blue = diff.split()
-                changed = ImageChops.lighter(red, ImageChops.lighter(green, blue))
-                count = image.width * image.height - changed.histogram()[0]
-                print(name, tag, "差异像素", count, "总像素", image.width * image.height, flush=True)
-            return image
 
         snap("paused")
         if not qt:
@@ -369,7 +447,7 @@ def run(folder, names, mode=None):
             try:
                 if not capture(folder, name, screen, bus, clips, mode):
                     failed.append(name)
-            except (RuntimeError, sp.TimeoutExpired) as error:
+            except (RuntimeError, sp.TimeoutExpired, dbus.DBusException) as error:
                 print(name, error, flush=True)
                 failed.append(name)
         check(not failed, f"检查未通过 {failed}")
@@ -380,6 +458,9 @@ if __name__ == "__main__":
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--media-keys", dest="mode", action="store_const", const="keys", help="仅检查媒体键和焦点切换")
+    modes.add_argument("--close-fullscreen", dest="mode", action="store_const", const="close", help="全屏时关闭窗口并核对暂停位置")
+    modes.add_argument("--playlist", dest="mode", action="store_const", const="playlist", help="检查列表折叠和文件激活")
+    modes.add_argument("--menus", dest="mode", action="store_const", const="menus", help="用鼠标选速并检查历史菜单位置")
     modes.add_argument("--volume", dest="mode", action="store_const", const="volume", help="检查音量拖动、静音和增益")
     modes.add_argument("--drop", dest="mode", action="store_const", const="drop", help="检查 X11 拖放追加和播放顺序")
     modes.add_argument("--mpris", dest="mode", action="store_const", const="mpris", help="检查桌面控制、通知和实际倍速")
