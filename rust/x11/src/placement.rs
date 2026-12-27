@@ -166,15 +166,14 @@ impl WindowTracker {
                 _ => (),
             }
         }
-        if !refresh {
-            if self
-                .changed
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(120))
-            {
-                self.changed = None;
-                return Ok(true);
-            }
+        let settled = self
+            .changed
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(120));
+        if !refresh && !settled {
             return Ok(false);
+        }
+        if settled {
+            self.changed = None;
         }
         let states = self
             .conn
@@ -209,7 +208,7 @@ impl WindowTracker {
         };
         let new = Placement { normal, maximized };
         *placement = Some(new);
-        if previous.maximized != maximized {
+        if settled || previous.maximized != maximized {
             self.changed = None;
             return Ok(true);
         }

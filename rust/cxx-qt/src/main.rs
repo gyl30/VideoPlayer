@@ -27,6 +27,12 @@ mod ffi {
         pixels: Vec<u8>,
         buttons: Vec<CaptionButton>,
     }
+    struct WindowStatus {
+        xid: u32,
+        wayland: bool,
+        active: bool,
+        maximized: bool,
+    }
     struct Snapshot {
         width: u32,
         height: u32,
@@ -91,10 +97,7 @@ mod ffi {
             width: u32,
             height: u32,
             window_width: u32,
-            xid: u32,
-            wayland: bool,
-            active: bool,
-            maximized: bool,
+            window: WindowStatus,
         ) -> Snapshot;
         fn app_icon(self: &Controller) -> Vec<u8>;
         fn caption(
@@ -140,11 +143,14 @@ impl ffi::Controller {
         width: u32,
         height: u32,
         window_width: u32,
-        xid: u32,
-        wayland: bool,
-        active: bool,
-        maximized: bool,
+        window: ffi::WindowStatus,
     ) -> ffi::Snapshot {
+        let ffi::WindowStatus {
+            xid,
+            wayland,
+            active,
+            maximized,
+        } = window;
         let Session { player, last, .. } = self.rust_mut().get_mut();
         player.resize_in_window(width, height, window_width);
         player.attach_x11_window((xid != 0).then_some(xid));

@@ -92,17 +92,17 @@ impl crate::Player {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn track_window(&mut self) {
+    pub(crate) fn track_window(&mut self) -> bool {
         if let Some(tracker) = &mut self.desktop.tracker {
             match tracker.poll(&mut self.lib.window) {
-                Ok(true) => self.persist(),
-                Ok(false) => (),
+                Ok(changed) => return changed,
                 Err(e) => {
                     eprintln!("读取窗口位置失败 {e}");
                     self.desktop.tracker = None;
                 }
             }
         }
+        false
     }
 }
 

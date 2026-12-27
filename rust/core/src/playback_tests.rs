@@ -298,7 +298,9 @@ fn external_subtitles_are_composited() {
     assert!(
         clean
             .bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|px| px[1] < 40 && px[2] > 180)
     );
     let output = tmp.path().join("截图.png");
@@ -1042,7 +1044,10 @@ fn media_drops_only_append_and_preserve_playback() {
     let mut p = Player::create("drops", dir.into(), vec![]);
     p.dispatch(Action::DropFiles(vec![first.clone(), ignored.clone()]));
     assert!(!p.state.playing);
-    assert_eq!(Library::load(dir).list().files, [first.clone()]);
+    assert_eq!(
+        Library::load(dir).list().files,
+        std::slice::from_ref(&first)
+    );
     p.dispatch(Action::Play);
     wait_for(&mut p, |p| p.has_video());
     p.dispatch(Action::Pause);
@@ -1170,7 +1175,7 @@ fn paused_subtitles_follow_fullscreen_controls_and_visibility() {
         let y = pic
             .bgra
             .chunks_exact(pic.width as usize * 4)
-            .rposition(|row| row.chunks_exact(4).any(|pixel| pixel[1] > 40))?;
+            .rposition(|row| row.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 40))?;
         Some((y + 1) * 540 / pic.height as usize)
     };
     wait_for(&mut p, |p| {

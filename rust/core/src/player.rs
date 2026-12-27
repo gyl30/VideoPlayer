@@ -475,7 +475,9 @@ impl Player {
     }
     pub fn tick(&mut self) {
         #[cfg(target_os = "linux")]
-        self.track_window();
+        if self.track_window() {
+            self.persist();
+        }
         self.poll_picker();
         for action in self.desktop.drain() {
             self.window_request
@@ -836,6 +838,8 @@ impl Player {
 }
 impl Drop for Player {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.track_window();
         self.save()
     }
 }
