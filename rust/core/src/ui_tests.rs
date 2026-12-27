@@ -98,6 +98,10 @@ fn fuzz_history_and_help() {
             }
         }
         p.dispatch(Action::History);
+        assert_eq!(p.menu.panel, Panel::Help, "VP_UI_SEED={seed}");
+        p.dispatch(Action::Key("Escape".into()));
+        p.dispatch(Action::History);
+        assert_eq!(p.menu.panel, Panel::History, "VP_UI_SEED={seed}");
         p.resize(rng.random_range(500..=1000), rng.random_range(238..=568));
         let (keys, expected): (&[&str], &[_]) = match rng.random_range(0..4) {
             0 => (&["Enter"], history),
@@ -845,7 +849,11 @@ fn help_can_scroll_and_close_without_triggering_playback_shortcuts() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("help", dir.path().into(), vec![]);
     p.resize(1000, 510);
-    p.dispatch(Action::Help);
+    p.dispatch(Action::Menu);
+    for key in ["End", "Enter"] {
+        p.dispatch(Action::Key(key.into()));
+    }
+    assert!(p.state().help_open);
     let frame = p.frame().unwrap();
     p.dispatch(Action::Key("T".into()));
     assert!(!p.state.on_top);

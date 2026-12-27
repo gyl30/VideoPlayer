@@ -445,7 +445,7 @@ impl Player {
                 add("画面", Show(Picture));
                 add("界面风格", Show(Theme));
                 add("最近播放   Ctrl+H", Show(History));
-                add("快捷键说明   ?", Show(Help));
+                add("快捷键说明   ?", Do(Action::Help));
             }
             Speed => {
                 for rate in SPEEDS {

@@ -70,6 +70,26 @@ impl Player {
         self.replace_panel(target);
         self.enter(target);
     }
+    pub(crate) fn reset_tree_after_stop(&mut self) {
+        self.clear_cursor();
+        if self.menu.editor.is_none()
+            && matches!(
+                self.menu.panel,
+                Panel::List
+                    | Panel::Batch
+                    | Panel::Item(_)
+                    | Panel::FileContext(_)
+                    | Panel::ListContext(_)
+                    | Panel::TransferTo(..)
+            )
+        {
+            let keyboard = self.menu.list_keyboard_focus;
+            self.replace_panel(Panel::List);
+            self.enter(Panel::List);
+            self.menu.list_keyboard_focus = keyboard;
+        }
+    }
+
     fn enter(&mut self, panel: Panel) {
         self.menu.cancel_hover();
         self.menu.hovered = None;

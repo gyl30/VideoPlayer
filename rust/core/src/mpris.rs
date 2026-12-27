@@ -465,10 +465,10 @@ impl Player {
                         self.window_request = Some(command)
                     }
                 }
-                Request::Action(a) => self.dispatch(a),
+                Request::Action(a) => self.handle_action(a),
                 Request::Fullscreen(value) => {
                     if self.state.fullscreen != value {
-                        self.dispatch(Action::Fullscreen)
+                        self.handle_action(Action::Fullscreen)
                     }
                 }
                 Request::Order(order) => self.set_remote_order(order),
@@ -486,7 +486,7 @@ impl Player {
                     let (pos, dur) = self.times();
                     let t = pos + us as f64 / 1e6;
                     if dur > 0. && t > dur {
-                        self.dispatch(Action::Next)
+                        self.handle_action(Action::Next)
                     } else {
                         self.seek(t.max(0.))
                     }

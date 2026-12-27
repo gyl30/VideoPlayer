@@ -71,11 +71,20 @@ def check_playlist(name, win, props, status, clips, snap):
     click(second)
     snap("selected")
     check(playing() == clips[0].as_uri() and status() == "Paused", f"{name} 折叠或选择改变了播放")
+
+    def control(x):
+        xdo("mousemove", "--window", win.id, x, 615, "sleep", ".2", "click", 1)
+
+    control(23)
+    wait(status, lambda value: value == "Stopped")
+    control(500)
+    wait(status, lambda value: value == "Playing")
+    check(playing() == clips[0].as_uri(), f"{name} 停止后重播错误地跟随了先前选区")
     sleep(.6)
     click(second, 2)
     wait(playing, lambda url: url == clips[1].as_uri())
     wait(status, lambda value: value == "Playing")
-    print(name, "折叠、展开、单击选择、双击播放通过", flush=True)
+    print(name, "折叠、展开、选择、停止重播和双击播放通过", flush=True)
 
 
 def check_menus(name, win, props, snap):
@@ -103,6 +112,7 @@ def check_menus(name, win, props, snap):
 def check_panels(name, win, props, snap):
     xdo("windowmove", win.id, 360, 40)
     xdo("key", "shift+slash")
+
     def dialog_visible(image):
         return max(image.getpixel((555, 300))) < 55 and min(image.getpixel((875, 470))) > 120
 
@@ -115,17 +125,24 @@ def check_panels(name, win, props, snap):
         return dialog_visible(image) and sum(changed.histogram()[30:]) > 500
 
     wait(lambda: snap("help-scroll"), scrolled)
+    xdo("mousemove", "--window", win.id, 500, 615, "sleep", ".2", "click", 1)
+    check(dialog_visible(snap("help-modal")) and props.Get(interface, "PlaybackStatus") == "Paused",
+          f"{name} 帮助窗口未拦截底栏播放按钮")
     xdo("key", "Escape")
     sleep(.3)
     xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
-    main = snap("root")
-    xdo("mousemove", "--window", win.id, 900, 205 if name == "cpp" else 155, "sleep", ".5")
-    opened = snap("order")
-    check(main.getpixel((570, 300))[0] > 65 and opened.getpixel((570, 300))[0] < 60
-          and opened.getpixel((945, 300))[0] < 60, f"{name} 播放顺序和主菜单未同时显示")
+
+    def menus_visible(image, child):
+        main = max(image.getpixel((945, 300))) < 60
+        order = max(image.getpixel((570, 300))) < 60
+        return main and order == child
+
+    wait(lambda: snap("root"), lambda image: menus_visible(image, False))
+    xdo("mousemove", "--window", win.id, 900, 205 if name == "cpp" else 155)
+    wait(lambda: snap("order"), lambda image: menus_visible(image, True))
     xdo("mousemove", "--window", win.id, 600, 270 if name == "cpp" else 223, "sleep", ".2", "click", 1)
     wait(lambda: props.Get(interface, "LoopStatus"), lambda v: v == "Playlist")
-    print(name, "快捷键说明滚动、悬停展开子菜单、切换列表循环通过", flush=True)
+    print(name, "快捷键说明滚动、底栏拦截、悬停展开子菜单、切换列表循环通过", flush=True)
 
 
 def check_volume(name, props, win):
@@ -376,7 +393,8 @@ def capture(folder, name, screen, bus, clips, mode=None):
             else:
                 check_media_keys(screen, name, props, status, win, clips)
             dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
-            check(process.wait(timeout=6) == 0, f"{name} 退出异常")
+            code = process.wait(timeout=6)
+            check(code == 0, f"{name} 退出码为 {code}")
             if mode == "close":
                 print(name, "关闭全屏后原尺寸可见，暂停位置保持，按键重入全屏并从桌面退出通过", flush=True)
             return True
@@ -453,7 +471,8 @@ def capture(folder, name, screen, bus, clips, mode=None):
         wait(status, lambda v: v == "Stopped")
         snap("empty")
         dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
-        check(process.wait(timeout=6) == 0, f"{name} 退出异常")
+        code = process.wait(timeout=6)
+        check(code == 0, f"{name} 退出码为 {code}")
         return visible and hidden
 
 

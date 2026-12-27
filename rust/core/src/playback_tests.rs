@@ -499,6 +499,30 @@ fn history_confirmation_preserves_all_resume_positions() {
 }
 
 #[test]
+fn help_blocks_window_controls_but_keeps_desktop_playback_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.webm");
+    fixture(&file, RED);
+    let mut p = Player::create("help_modal", dir.path().into(), vec![file]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Pause);
+    p.dispatch(Action::Help);
+    for control in player_ui::controls() {
+        assert!(!control.enabled(p.state()));
+        p.dispatch(control.into());
+    }
+    p.dispatch(Action::Volume(1));
+    assert_ne!(p.state().volume, 1);
+    assert!(p.state().paused);
+    p.handle_action(Action::Play);
+    assert!(!p.state().paused);
+    assert!(p.state().help_open);
+    p.key("Escape");
+    p.dispatch(Action::Toggle);
+    assert!(p.state().paused);
+}
+
+#[test]
 fn menu_has_read_only_help_and_restores_parent_focus() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_check", dir.path().into(), vec![]);
@@ -1330,7 +1354,7 @@ fn info_panel_wraps_untrusted_titles_and_uses_theme_colors() {
 }
 
 #[test]
-fn tree_selection_does_not_retarget_drops_and_survives_hiding_the_sidebar() {
+fn tree_selection_does_not_retarget_drops_or_replay_after_stop() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, c] = ["a.webm", "b.webm", "c.webm"].map(|name| dir.path().join(name));
     fixture(&a, RED);
@@ -1355,8 +1379,8 @@ fn tree_selection_does_not_retarget_drops_and_survives_hiding_the_sidebar() {
     p.dispatch(Action::Playlist);
     p.dispatch(Action::Play);
     wait_for(&mut p, |p| p.has_video());
-    assert_eq!(p.state().title, "b.webm");
-    assert_eq!(Library::load(dir.path()).list().name, "浏览");
+    assert_eq!(p.state().title, "a.webm");
+    assert_ne!(Library::load(dir.path()).list().name, "浏览");
 }
 
 #[test]
@@ -1372,10 +1396,12 @@ fn play_uses_the_clicked_file_or_falls_back_from_an_empty_list() {
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
     p.dispatch(Action::Pointer(0.85, 137. / 540.));
+    p.dispatch(Action::Playlist);
     p.dispatch(Action::Toggle);
     wait_for(&mut p, |p| p.has_video());
     assert_eq!(p.state().title, "b.webm");
     p.dispatch(Action::Stop);
+    p.dispatch(Action::Playlist);
     p.dispatch(Action::Pointer(0.85, 171. / 540.));
     assert!(p.state().can_play);
     keys(&mut p, &["Space"]);

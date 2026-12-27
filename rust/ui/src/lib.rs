@@ -47,6 +47,7 @@ pub struct State {
     pub controls: bool,
     pub editing: bool,
     pub menu_open: bool,
+    pub help_open: bool,
     pub muted: bool,
     pub can_play: bool,
     pub can_seek: bool,

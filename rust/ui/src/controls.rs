@@ -33,6 +33,9 @@ impl Control {
         }
     }
     pub fn enabled(self, s: &State) -> bool {
+        if s.help_open {
+            return false;
+        }
         match self {
             Stop => s.playing,
             Previous => s.can_previous,

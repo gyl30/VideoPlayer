@@ -47,7 +47,6 @@ pub struct Player {
     pub(crate) lib: Library,
     pub(crate) session: Option<Session>,
     pub(crate) subtitle_files: Vec<PathBuf>,
-    // 浏览项和活动列表可独立变化，当前媒体被移出所有列表后仍可继续播放。
     pub(crate) playing_list: Option<library::ListId>,
     pub(crate) opts: Options,
     pub(crate) menu: crate::menu::Menu,
@@ -191,6 +190,7 @@ impl Player {
         let can_play = self.session.is_some() || self.play_target().is_some();
         let state = &mut self.state;
         state.menu_open = self.menu.panel != Panel::Closed;
+        state.help_open = self.menu.panel == Panel::Help;
         state.muted = self.lib.volume == 0;
         state.video = video;
         state.can_play = can_play;
@@ -290,7 +290,9 @@ impl Player {
         self.session = None;
         self.subtitle_files.clear();
         self.hint = None;
-        self.playing_list = None;
+        if self.playing_list.take().is_some() {
+            self.reset_tree_after_stop();
+        }
         self.ab = Loop::Off;
         self.interaction.scrub = None;
         self.preview.clear();
@@ -507,7 +509,7 @@ impl Player {
         for action in self.desktop.drain() {
             self.window_request
                 .get_or_insert(crate::WindowRequest::Raise);
-            self.dispatch(action)
+            self.handle_action(action)
         }
         if let Some(e) = self.session.as_mut().and_then(Session::poll) {
             self.event(e)
@@ -697,6 +699,29 @@ impl Player {
         self.dispatch(Action::Volume(self.lib.volume.saturating_add_signed(delta)));
     }
     pub fn dispatch(&mut self, a: Action) {
+        use Action::*;
+        if self.menu.panel == Panel::Help
+            && !matches!(
+                a,
+                Key(_)
+                    | Pointer(..)
+                    | Surface(..)
+                    | Scroll(_)
+                    | Motion
+                    | Leave
+                    | ControlsHover(_)
+                    | ControlsFocus(_)
+                    | CancelSeek
+                    | ExitFullscreen
+                    | Help
+            )
+        {
+            return;
+        }
+        self.handle_action(a)
+    }
+
+    pub(crate) fn handle_action(&mut self, a: Action) {
         use Action::*;
         if let Scroll(n) = a {
             if !n.is_finite() || n == 0. {
