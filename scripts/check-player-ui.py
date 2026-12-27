@@ -31,6 +31,12 @@ def controls_visible(image):
 
 
 def check_media_keys(screen, name, props, status, win, clips):
+    for key in ("alt+Right", "shift+Right", "ctrl+Left", "Left", "Right"):
+        xdo("key", "--clearmodifiers", key)
+        sleep(.3)
+        expected = {"Left": 0, "Right": 15}.get(key, 12)
+        actual = props.Get(interface, "Position") / 1e6
+        check(abs(actual - expected) < .1, f"{name} {key} 后位置为 {actual}，期望 {expected}")
     XK.load_keysym_group("xf86")
 
     def press(key, expected, clip=None, modifier=None):

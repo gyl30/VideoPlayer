@@ -55,6 +55,13 @@ pub fn help() -> impl Iterator<Item = String> {
     })
 }
 
+pub fn chord(name: &str, ctrl: bool, shift: bool, alt: bool) -> String {
+    let ctrl = if ctrl { "Ctrl+" } else { "" };
+    let alt = if alt { "Alt+" } else { "" };
+    let shift = if shift && name != "?" { "Shift+" } else { "" };
+    format!("{ctrl}{alt}{shift}{name}")
+}
+
 pub fn lookup(normalized: &str) -> Option<Action> {
     let key = match normalized {
         "escape" => "Esc",
@@ -91,6 +98,25 @@ pub fn lookup(normalized: &str) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn modified_keys_do_not_trigger_plain_shortcuts() {
+        let press =
+            |name, ctrl, shift, alt| lookup(&chord(name, ctrl, shift, alt).to_ascii_lowercase());
+        for key in ["Right", "Left", "Space", "F", "F11", "MediaPlay"] {
+            assert!(press(key, false, true, false).is_none(), "Shift+{key}");
+            assert!(press(key, false, false, true).is_none(), "Alt+{key}");
+        }
+        assert!(matches!(press("Right", false, false, false), Some(Forward)));
+        assert!(matches!(press("?", false, true, false), Some(Help)));
+        assert!(matches!(press("/", false, true, false), Some(Help)));
+        assert!(matches!(press("s", true, true, false), Some(Screenshot)));
+        assert!(matches!(
+            press("[", true, false, false),
+            Some(AudioDelay(-100))
+        ));
+        assert_eq!(chord("Tab", false, true, false), "Shift+Tab");
+    }
+
     #[test]
     fn media_keys_do_not_claim_unrelated_shortcuts() {
         for key in [

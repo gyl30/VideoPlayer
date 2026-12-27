@@ -586,35 +586,21 @@ fn bind_input(
             gdk::Key::space => "Space".into(),
             gdk::Key::Return | gdk::Key::KP_Enter => "Enter".into(),
             gdk::Key::BackSpace => "Backspace".into(),
-            gdk::Key::ISO_Left_Tab => "Shift+Tab".into(),
+            gdk::Key::ISO_Left_Tab => "Tab".into(),
             _ => match key.to_unicode().filter(|c| !c.is_control()) {
                 Some(c) => c.to_string(),
                 None => key.name().unwrap_or_default().to_string(),
             },
         };
-        if name.starts_with("Audio")
-            && state.intersects(
-                gdk::ModifierType::SHIFT_MASK
-                    | gdk::ModifierType::ALT_MASK
-                    | gdk::ModifierType::SUPER_MASK,
-            )
-        {
+        if state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK) {
             return glib::Propagation::Proceed;
         }
-        let name = if state.contains(gdk::ModifierType::CONTROL_MASK) {
-            let shift = if state.contains(gdk::ModifierType::SHIFT_MASK) {
-                "Shift+"
-            } else {
-                ""
-            };
-            format!("Ctrl+{shift}{}", name.to_ascii_uppercase())
-        } else if state.contains(gdk::ModifierType::SHIFT_MASK)
-            && matches!(key, gdk::Key::Up | gdk::Key::Down | gdk::Key::F10)
-        {
-            format!("Shift+{name}")
-        } else {
-            name
-        };
+        let name = ui::shortcuts::chord(
+            &name,
+            state.contains(gdk::ModifierType::CONTROL_MASK),
+            key == gdk::Key::ISO_Left_Tab || state.contains(gdk::ModifierType::SHIFT_MASK),
+            false,
+        );
         session.borrow_mut().dispatch(Action::Key(name));
         glib::Propagation::Stop
     });

@@ -240,9 +240,6 @@ impl Viewer {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let mods = stroke.modifiers;
-        if mods.alt && stroke.key.starts_with("xf86audio") {
-            return;
-        }
         if self.player.text_input()
             && !mods.control
             && !mods.platform
@@ -252,14 +249,12 @@ impl Viewer {
             self.player.dispatch(Action::Text(text.clone()));
             return;
         }
-        let mut key = String::new();
-        if mods.control || mods.platform {
-            key.push_str("Ctrl+");
-        }
-        if mods.shift && stroke.key != "?" {
-            key.push_str("Shift+");
-        }
-        key.push_str(&stroke.key);
+        let key = ui::shortcuts::chord(
+            &stroke.key,
+            mods.control || mods.platform,
+            mods.shift,
+            mods.alt,
+        );
         self.player.dispatch(Action::Key(key));
     }
 

@@ -209,13 +209,12 @@ impl Viewer {
                         }
                         _ => key.symbol_or_name(),
                     };
-                    let ctrl = if modifiers.command { "Ctrl+" } else { "" };
-                    let shift = if modifiers.shift && name != "?" {
-                        "Shift+"
-                    } else {
-                        ""
-                    };
-                    Action::Key(format!("{ctrl}{shift}{name}"))
+                    Action::Key(ui::shortcuts::chord(
+                        name,
+                        modifiers.command,
+                        modifiers.shift,
+                        modifiers.alt,
+                    ))
                 }
                 Event::Text(text)
                 | Event::Paste(text)

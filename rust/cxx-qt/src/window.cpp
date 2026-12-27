@@ -442,15 +442,17 @@ class Window final : public QWidget
     void keyPressEvent(QKeyEvent* event) override
     {
         QString key = QKeySequence(event->keyCombination()).toString(QKeySequence::PortableText);
-        if (event->key() == Qt::Key_Backtab)
+        const auto modifiers = event->modifiers();
+        const bool plain = modifiers == Qt::NoModifier;
+        if ((plain || modifiers == Qt::ShiftModifier) && event->key() == Qt::Key_Backtab)
             key = "Shift+Tab";
-        if (event->key() == Qt::Key_Question)
+        if ((plain || modifiers == Qt::ShiftModifier) && event->key() == Qt::Key_Question)
             key = "?";
-        if (event->key() == Qt::Key_PageDown)
+        if (plain && event->key() == Qt::Key_PageDown)
             key = "PageDown";
-        if (event->key() == Qt::Key_PageUp)
+        if (plain && event->key() == Qt::Key_PageUp)
             key = "PageUp";
-        if (event->key() == Qt::Key_Escape)
+        if (plain && event->key() == Qt::Key_Escape)
             key = "Escape";
         const auto text = event->text();
         controller.key(key.toStdString(), !text.isEmpty() && text.front().isPrint() ? text.toStdString() : std::string());

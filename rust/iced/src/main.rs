@@ -115,7 +115,7 @@ fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message
             ..
         }) => {
             use keyboard::{Key, key::Named};
-            let mut name = match key {
+            let name = match key {
                 Key::Named(Named::ArrowLeft) => "Left".to_owned(),
                 Key::Named(Named::ArrowRight) => "Right".to_owned(),
                 Key::Named(Named::ArrowUp) => "Up".to_owned(),
@@ -124,15 +124,12 @@ fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message
                 Key::Character(value) => value.to_string(),
                 _ => return None,
             };
-            if modifiers.alt() && name.starts_with("Media") {
-                return None;
-            }
-            if modifiers.shift() && name != "?" {
-                name.insert_str(0, "Shift+");
-            }
-            if modifiers.command() {
-                name.insert_str(0, "Ctrl+");
-            }
+            let name = ui::shortcuts::chord(
+                &name,
+                modifiers.command(),
+                modifiers.shift(),
+                modifiers.alt(),
+            );
             let typed = text.filter(|s| !modifiers.command() && !s.chars().any(char::is_control));
             Some(Message::Key(name, typed.map(|s| s.to_string())))
         }

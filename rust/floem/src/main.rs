@@ -417,23 +417,7 @@ fn handle_key(actions: Actions, event: &KeyEvent, editing: bool) {
         Key::Named(name) => format!("{name:?}").trim_start_matches("Arrow").to_owned(),
         _ => return,
     };
-    if event.modifiers.alt() && name.starts_with("Media") {
-        return;
-    }
-    let key = if ctrl {
-        format!(
-            "Ctrl+{}{name}",
-            if event.modifiers.shift() {
-                "Shift+"
-            } else {
-                ""
-            }
-        )
-    } else if event.modifiers.shift() && name != "?" {
-        format!("Shift+{name}")
-    } else {
-        name
-    };
+    let key = ui::shortcuts::chord(&name, ctrl, event.modifiers.shift(), event.modifiers.alt());
     dispatch(actions, Action::Key(key));
 }
 

@@ -743,7 +743,7 @@ fn upload(cx: &mut Cx, picture: ImageRef, texture: &mut Option<Texture>, frame: 
 }
 
 fn key_name(key: &KeyEvent) -> String {
-    let mut name = match key.key_code {
+    let name = match key.key_code {
         KeyCode::LBracket => "[".into(),
         KeyCode::RBracket => "]".into(),
         KeyCode::ReturnKey => "Enter".into(),
@@ -755,14 +755,12 @@ fn key_name(key: &KeyEvent) -> String {
             .trim_start_matches("Key")
             .to_string(),
     };
-    let ctrl = key.modifiers.control || key.modifiers.logo;
-    if key.modifiers.shift && (ctrl || matches!(name.as_str(), "Tab" | "Up" | "Down" | "F10")) {
-        name.insert_str(0, "Shift+");
-    }
-    if ctrl {
-        name.insert_str(0, "Ctrl+");
-    }
-    name
+    player_core::ui::shortcuts::chord(
+        &name,
+        key.modifiers.control || key.modifiers.logo,
+        key.modifiers.shift,
+        key.modifiers.alt,
+    )
 }
 fn main() {
     app_main()

@@ -192,24 +192,17 @@ impl Keyboard {
                 {
                     return Some(Action::Text(text.to_string()));
                 }
-                let mut name = match &event.logical_key {
+                let name = match &event.logical_key {
                     Key::Character(value) => value.to_string(),
                     Key::Named(key) => format!("{key:?}").trim_start_matches("Arrow").to_owned(),
                     _ => return None,
                 };
-                if name.starts_with("Media")
-                    && (self.modifiers.shift_key() || self.modifiers.alt_key())
-                {
-                    return None;
-                }
-                if self.modifiers.shift_key()
-                    && (ctrl || matches!(name.as_str(), "Tab" | "Up" | "Down" | "F10"))
-                {
-                    name.insert_str(0, "Shift+");
-                }
-                if ctrl {
-                    name.insert_str(0, "Ctrl+");
-                }
+                let name = player_core::ui::shortcuts::chord(
+                    &name,
+                    ctrl,
+                    self.modifiers.shift_key(),
+                    self.modifiers.alt_key(),
+                );
                 return Some(Action::Key(name));
             }
             _ => {}
