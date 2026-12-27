@@ -158,23 +158,24 @@ impl WindowTracker {
             *placement = Some(self.restore(*placement)?);
             self.mapped = true;
         }
-        let mut state_changed = false;
+        let mut refresh = false;
         while let Some(event) = self.conn.poll_for_event()? {
             match event {
-                Event::ConfigureNotify(_) => (),
-                Event::PropertyNotify(e) if e.atom == self.state => state_changed = true,
-                _ => continue,
+                Event::ConfigureNotify(_) => refresh = true,
+                Event::PropertyNotify(e) if e.atom == self.state => refresh = true,
+                _ => (),
             }
-            self.changed = Some(Instant::now());
         }
-        if !state_changed
-            && !self
+        if !refresh {
+            if self
                 .changed
                 .is_some_and(|t| t.elapsed() >= Duration::from_millis(120))
-        {
+            {
+                self.changed = None;
+                return Ok(true);
+            }
             return Ok(false);
         }
-        self.changed = None;
         let states = self
             .conn
             .get_property(false, self.id, self.state, AtomEnum::ATOM, 0, 64)?
@@ -208,7 +209,14 @@ impl WindowTracker {
         };
         let new = Placement { normal, maximized };
         *placement = Some(new);
-        Ok(previous != new)
+        if previous.maximized != maximized {
+            self.changed = None;
+            return Ok(true);
+        }
+        if previous != new {
+            self.changed = Some(Instant::now());
+        }
+        Ok(false)
     }
 }
 

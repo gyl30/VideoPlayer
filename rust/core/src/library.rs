@@ -309,6 +309,14 @@ fn normal_speed() -> usize {
     2
 }
 
+#[cfg(target_os = "linux")]
+fn window_placement<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<player_x11::Placement>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -321,6 +329,7 @@ pub struct Library {
     pub volume: u32,
     pub playlist_width: u32,
     #[cfg(target_os = "linux")]
+    #[serde(default, deserialize_with = "window_placement")]
     pub window: Option<player_x11::Placement>,
     #[serde(flatten)]
     speed: Speed,
@@ -420,6 +429,25 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn invalid_geometry_preserves_playlists_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::default();
+        let file = dir.path().join("movie.webm");
+        lib.list_mut().files.push(file.clone());
+        lib.history.record(&file, lib.lists[0].id);
+        let mut json = serde_json::to_value(&lib).unwrap();
+        json["window"] = serde_json::json!({
+            "normal": {"x": 50000, "y": 0, "width": 900, "height": 600}, "maximized": false
+        });
+        fs::write(dir.path().join("library.json"), json.to_string()).unwrap();
+        let restored = Library::load(dir.path());
+        assert!(restored.window.is_none());
+        assert_eq!(restored.list().files, lib.list().files);
+        assert_eq!(restored.history.paths, lib.history.paths);
+    }
+
     #[test]
     fn scan_disambiguates_transport_streams_and_subtitles() {
         let tmp = tempfile::tempdir().unwrap();

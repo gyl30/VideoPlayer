@@ -163,7 +163,9 @@ impl Editor {
             change.apply(&mut player.lib);
         }
         if let Some(session) = &player.session {
-            player.playing_list = player.lib.follow_playing(&session.path, player.playing_list);
+            player.playing_list = player
+                .lib
+                .follow_playing(&session.path, player.playing_list);
         }
         player.save();
         player.show(Panel::List);
