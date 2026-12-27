@@ -22,6 +22,7 @@ pub(crate) struct Interaction {
     pub(super) controls_focus: bool,
     pub(super) scrub: Option<f64>,
     restore_playlist: bool,
+    pub(crate) hidden_list_scroll: Option<usize>,
     cursor: Option<TreeCursor>,
     slide: Option<Instant>,
     pub(crate) closing: Option<crate::menu::Menu>,
@@ -50,6 +51,9 @@ impl Interaction {
 impl Player {
     pub(crate) fn replace_panel(&mut self, target: Panel) {
         let was_open = self.menu.panel.is_playlist();
+        if self.menu.panel == Panel::List && !target.is_playlist() {
+            self.interaction.hidden_list_scroll = Some(self.menu.scroll);
+        }
         let animate = self.state.fullscreen && (was_open != target.is_playlist());
         self.interaction.split_grab = None;
         self.interaction.split_hover = false;
@@ -175,6 +179,12 @@ impl Player {
             }
             return;
         }
+        if self.menu.panel == Panel::List && self.interaction.split_grab.is_none() {
+            self.cache_rows();
+            if self.list_bar_event(event, x, y) {
+                return;
+            }
+        }
         if event == Leave {
             self.menu.cancel_hover();
             self.dirty |= std::mem::take(&mut self.interaction.split_hover);
@@ -268,7 +278,7 @@ impl Player {
             .unwrap()
             .iter()
             .position(|row| matches!(row.choice, Choice::Branch(i) if i == list));
-        self.menu.fit(Layout::new(self).capacity);
+        self.menu.reveal_focus(Layout::new(self).capacity);
         self.dirty = true;
         self.menu.list_keyboard_focus = true;
         self.persist();
@@ -294,6 +304,7 @@ impl Player {
 
     pub(crate) fn clear_cursor(&mut self) {
         self.interaction.cursor = None;
+        self.interaction.hidden_list_scroll = None;
         self.menu.marked.clear();
         self.menu.anchor = None;
     }
@@ -410,7 +421,7 @@ impl Player {
                     Choice::Branch(_) => {}
                     Choice::Play { list, file } if key == "left" => {
                         self.menu.focus = self.menu.focus.map(|i| i.saturating_sub(file + 1));
-                        self.menu.fit(Layout::new(self).capacity);
+                        self.menu.reveal_focus(Layout::new(self).capacity);
                         self.browse_list(list);
                     }
                     _ => return false,
@@ -431,7 +442,7 @@ impl Player {
                     )
                 {
                     self.menu.focus = Some(i);
-                    self.menu.fit(Layout::new(self).capacity);
+                    self.menu.reveal_focus(Layout::new(self).capacity);
                 }
             }
             "delete" => {
@@ -461,7 +472,7 @@ impl Player {
                     }
                     self.select_tree_row(j, SurfaceEvent::Range);
                     self.menu.focus = Some(j);
-                    self.menu.fit(Layout::new(self).capacity);
+                    self.menu.reveal_focus(Layout::new(self).capacity);
                 }
             }
             _ => return false,

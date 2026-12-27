@@ -88,6 +88,7 @@ impl Canvas {
         i: usize,
     ) -> Result<()> {
         let index = i + menu.first_row();
+        let width = l.w - l.list_bar_width(menu, &p.lib.theme);
         let y = l.rows_top + l.row * i as f64;
         let center = y + l.row / 2.;
         let focused = menu.focus == Some(index) && menu.list_keyboard_focus;
@@ -114,8 +115,12 @@ impl Canvas {
             self.color(if selected { active } else { hover });
             let x = l.x + 8. + radius;
             self.cr.save()?;
-            self.cr
-                .rectangle(x, y + radius, l.w - 20. - 2. * radius, l.row - 2. * radius);
+            self.cr.rectangle(
+                x,
+                y + radius,
+                width - 20. - 2. * radius,
+                l.row - 2. * radius,
+            );
             if radius > 0. {
                 self.cr.set_line_join(cairo::LineJoin::Round);
                 self.cr.set_line_width(2. * radius);
@@ -127,7 +132,7 @@ impl Canvas {
         if focused && !selected && menu.hovered.is_none() {
             self.color(colors.accent);
             self.cr.set_line_width(2.);
-            self.cr.rectangle(l.x + 9., y + 1., l.w - 22., l.row - 2.);
+            self.cr.rectangle(l.x + 9., y + 1., width - 22., l.row - 2.);
             self.cr.stroke()?;
         }
         let icon = match row.choice {
@@ -157,13 +162,13 @@ impl Canvas {
             &row.label,
             l.x + 43.,
             center,
-            l.w - if context { 93. } else { 65. },
+            width - if context { 93. } else { 65. },
             12.,
             color,
         );
         self.bold(false);
         if context {
-            self.text("•••", l.x + l.w - 40., center, 28., 12., fg);
+            self.text("•••", l.x + width - 40., center, 28., 12., fg);
         }
         Ok(())
     }

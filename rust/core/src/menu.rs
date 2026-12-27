@@ -275,6 +275,9 @@ impl Player {
         if self.menu.nested() && layout.back_hit(x, y) {
             return self.back_panel();
         }
+        if self.menu.panel == List && layout.on_list_bar(self, x, y) {
+            return;
+        }
         let Some(i) = layout.hit(x, y) else {
             self.show(Closed);
             return;
@@ -310,6 +313,9 @@ impl Player {
                 self.menu.marked.clear();
                 self.menu.anchor = None;
             }
+        } else if self.menu.panel == List {
+            self.menu.marked.clear();
+            self.menu.anchor = None;
         } else if i == layout.capacity {
             self.page(false)
         } else if i == layout.capacity + 2 {

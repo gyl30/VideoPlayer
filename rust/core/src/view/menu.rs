@@ -101,6 +101,9 @@ impl Canvas {
         if rows.is_empty() {
             c.text("暂无可用条目", l.x + 16., 70., l.w - 32., 14., fg)
         }
+        if menu.panel == Panel::List {
+            c.list_bar(p, menu, &l)?;
+        }
         for (i, row) in rows
             .iter()
             .skip(menu.first_row())
@@ -224,7 +227,7 @@ impl Canvas {
             .saturating_sub(menu.pinned())
             .div_ceil(l.capacity)
             .max(1);
-        if pages > 1 {
+        if menu.panel != Panel::List && pages > 1 {
             for (i, text) in [
                 "‹ 上页".into(),
                 format!("{} / {pages}", menu.scroll / l.capacity + 1),

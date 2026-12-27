@@ -24,7 +24,10 @@ fn fuzz_menu_navigation() {
         p.resize(640, 318);
         p.dispatch(Action::Playlist);
         for step in 0..128 {
-            match rng.random_range(0..6) {
+            let previous_focus = p.menu.focus;
+            let previous_panel = p.menu.panel;
+            let operation = rng.random_range(0..6);
+            match operation {
                 0 => p.resize(rng.random_range(500..=1000), rng.random_range(238..=568)),
                 1 => p.dispatch(Action::Scroll(if rng.random() { 1. } else { -1. })),
                 2 if p.menu.nested() => p.dispatch(Action::Key("Escape".into())),
@@ -40,12 +43,20 @@ fn fuzz_menu_navigation() {
                 p.menu.panel
             );
             let first = p.menu.first_row();
-            assert!(
-                focus < p.menu.pinned() || (first..first + cap).contains(&focus),
-                "{msg}"
-            );
-            // 页码和第一行必须对应，否则换页会跳过或重复显示条目。
-            assert_eq!(start % cap, 0, "{msg}");
+            if p.menu.panel == Panel::List {
+                assert!(start <= 41usize.saturating_sub(cap), "{msg}");
+                if operation <= 1 {
+                    assert_eq!(p.menu.focus, previous_focus, "{msg}");
+                } else if previous_panel == Panel::List && operation != 2 {
+                    assert!(
+                        focus < p.menu.pinned() || (first..first + cap).contains(&focus),
+                        "{msg}"
+                    );
+                }
+            } else {
+                assert!((first..first + cap).contains(&focus), "{msg}");
+                assert_eq!(start % cap, 0, "{msg}");
+            }
         }
         if p.menu.nested() {
             p.dispatch(Action::Key("Escape".into()));
@@ -917,4 +928,62 @@ fn tree_context_actions_are_scoped_to_the_right_clicked_source() {
     let saved = Library::load(dir.path());
     assert_eq!(saved.lists[0].files, [shared, other.clone()]);
     assert_eq!(saved.lists[1].files, [other]);
+}
+
+#[test]
+fn scrolling_the_tree_preserves_selection_and_keeps_the_last_file_reachable() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("list_scroll", dir.path().into(), vec![]);
+    let files: Vec<_> = (1..=40)
+        .map(|i| dir.path().join(format!("{i}.webm")))
+        .collect();
+    p.lib.list_mut().files = files.clone();
+    p.resize(1000, 510);
+    p.dispatch(Action::Playlist);
+    let pointer = |event, x, y| Action::Surface(event, x, y / 510.);
+    p.dispatch(Action::Pointer(0.85, 103. / 510.));
+    p.dispatch(Action::Scroll(-1.));
+    p.dispatch(pointer(Move, 0.85, 69.));
+    assert_eq!(p.state().accessible_text, files[2].to_string_lossy());
+    p.dispatch(pointer(Move, 0.982, 130.));
+    p.dispatch(pointer(Down, 0.982, 130.));
+    p.dispatch(Action::Pointer(0.982, 130. / 510.));
+    p.dispatch(pointer(Move, 0.982, 500.));
+    p.dispatch(pointer(Up, 0.982, 500.));
+    assert!(p.state().playlist_open);
+    p.dispatch(pointer(Move, 0.85, 477.));
+    assert_eq!(p.state().accessible_text, files[39].to_string_lossy());
+    p.dispatch(Action::Key("Delete".into()));
+    assert_eq!(Library::load(dir.path()).list().files, &files[1..]);
+}
+
+#[test]
+fn playlist_scrollbar_follows_pointer_and_keyboard_reveals_focused_row() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("list_scrollbar", dir.path().into(), vec![]);
+    p.lib.list_mut().files = (1..=40)
+        .map(|i| dir.path().join(format!("{i}.webm")))
+        .collect();
+    p.resize(1000, 510);
+    p.dispatch(Action::Playlist);
+    let pixel = |p: &mut Player, y: usize| p.frame().unwrap().rgba[(y * 1000 + 982) * 4];
+    let bg = pixel(&mut p, 130);
+    p.dispatch(Action::Surface(Move, 0.85, 0.2));
+    assert!(pixel(&mut p, 130) > bg);
+    p.dispatch(Action::Key("End".into()));
+    assert!(pixel(&mut p, 450) > bg);
+    p.dispatch(Action::Surface(Move, 0.85, 477. / 510.));
+    assert!(p.state().accessible_text.ends_with("/40.webm"));
+    p.dispatch(Action::Key("PageUp".into()));
+    assert!(p.state().accessible_text.ends_with("/27.webm"));
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Surface(Move, 0.85, 69. / 510.));
+    assert!(p.state().accessible_text.ends_with("/27.webm"));
+    p.dispatch(Action::Key("Home".into()));
+    assert!(pixel(&mut p, 130) > bg);
+    p.dispatch(Action::Surface(Leave, 0., 0.));
+    assert!(pixel(&mut p, 130) > bg);
 }

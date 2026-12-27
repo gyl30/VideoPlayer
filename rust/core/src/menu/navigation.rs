@@ -7,6 +7,7 @@ pub(crate) struct Menu {
     pub panel: Panel,
     pub rows_cache: Option<Vec<Row>>,
     pub scroll: usize,
+    pub(crate) list_bar: crate::view::ListBarState,
     pub hovered: Option<usize>,
     pub(crate) help: crate::view::HelpWindow,
     pub(crate) main: Option<Box<Menu>>,
@@ -44,6 +45,13 @@ impl Menu {
         self.pinned() + self.scroll
     }
     pub(crate) fn fit(&mut self, capacity: usize) {
+        if self.panel == Panel::List {
+            if let Some(rows) = &self.rows_cache {
+                let last = rows.len().saturating_sub(self.pinned() + capacity);
+                self.scroll = self.scroll.min(last);
+            }
+            return;
+        }
         if self.panel == Panel::Help {
             self.scroll = self
                 .scroll
@@ -57,7 +65,21 @@ impl Menu {
     }
     fn reveal(&mut self, index: usize, capacity: usize) {
         self.focus = Some(index);
+        self.reveal_focus(capacity);
+    }
+    pub(crate) fn reveal_focus(&mut self, capacity: usize) {
+        if self.panel == Panel::List
+            && let Some(index) = self.focus
+        {
+            let row = index.saturating_sub(self.pinned());
+            self.scroll = self.scroll.clamp((row + 1).saturating_sub(capacity), row);
+        }
         self.fit(capacity);
+    }
+    pub(crate) fn scroll_list(&mut self, amount: isize, capacity: usize) {
+        self.scroll = self.scroll.saturating_add_signed(amount);
+        self.fit(capacity);
+        self.hovered = None;
     }
 }
 impl Player {
@@ -94,6 +116,7 @@ impl Player {
         self.menu.cancel_hover();
         self.menu.hovered = None;
         self.menu.help = Default::default();
+        self.menu.list_bar = Default::default();
         self.menu.panel = panel;
         self.menu.rows_cache = None;
         self.menu.scroll = 0;
@@ -144,7 +167,23 @@ impl Player {
                 .or_else(|| rows.iter().position(|r| r.enabled));
             self.menu.rows_cache = Some(rows);
             if let Some(i) = index {
-                self.menu.reveal(i, Layout::new(self).capacity);
+                let cap = Layout::new(self).capacity;
+                if panel == Panel::List {
+                    let initial = if self.session.is_some() {
+                        i.saturating_sub(self.menu.pinned())
+                    } else {
+                        0
+                    };
+                    self.menu.scroll = self
+                        .interaction
+                        .hidden_list_scroll
+                        .take()
+                        .unwrap_or(initial);
+                    self.menu.focus = Some(i);
+                    self.menu.fit(cap);
+                } else {
+                    self.menu.reveal(i, cap);
+                }
             }
         }
         self.dirty = true;
@@ -228,6 +267,11 @@ impl Player {
             self.scroll_help(if down { 3 } else { -3 });
             return;
         }
+        if self.menu.panel == Panel::List {
+            self.menu.scroll_list(if down { 3 } else { -3 }, cap);
+            self.dirty = true;
+            return;
+        }
         let last = count.saturating_sub(self.menu.pinned() + 1) / cap;
         let page = self.menu.scroll / cap;
         let next = if down {
@@ -307,6 +351,17 @@ impl Player {
         let rows = m.rows_cache.as_ref().unwrap();
         match key {
             "escape" | "esc" | "left" | "backspace" => self.back_panel(),
+            "pageup" | "pagedown" if m.panel == Panel::List => {
+                let first = m.pinned();
+                let current = m.focus.unwrap_or(first).max(first);
+                let next = if key == "pagedown" {
+                    (current + cap).min(rows.len() - 1)
+                } else {
+                    current.saturating_sub(cap).max(first)
+                };
+                m.reveal(next, cap);
+                self.select_focused_file();
+            }
             "pageup" | "pagedown" => self.page(key == "pagedown"),
             "up" | "down" | "home" | "end" | "tab" | "shift+tab" => {
                 let reverse = matches!(key, "up" | "end" | "shift+tab");

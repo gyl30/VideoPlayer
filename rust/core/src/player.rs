@@ -505,7 +505,9 @@ impl Player {
             self.persist();
         }
         self.poll_picker();
-        self.poll_submenu(Instant::now());
+        let now = Instant::now();
+        self.poll_submenu(now);
+        self.dirty |= self.menu.list_bar.expire(now);
         for action in self.desktop.drain() {
             self.window_request
                 .get_or_insert(crate::WindowRequest::Raise);

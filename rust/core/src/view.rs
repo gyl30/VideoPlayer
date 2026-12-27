@@ -2,8 +2,10 @@ mod empty;
 mod help;
 pub(crate) use help::HelpWindow;
 mod info;
+mod list_bar;
 mod menu;
 mod playlist;
+pub(crate) use list_bar::ListBarState;
 mod title;
 use crate::{Frame, Player, engine::Picture, menu::Panel, player::clock};
 use anyhow::Result;
@@ -101,7 +103,11 @@ impl Layout {
         };
         let count = menu.rows_cache.as_ref().map_or(1, |rows| rows.len().max(1));
         let needed = rows_top + count as f64 * row + 8.;
-        let capacity = if popup && needed <= height {
+        let capacity = if menu.panel == Panel::List {
+            ((height - rows_top - Self::LIST_MARGIN) / row)
+                .floor()
+                .max(1.) as usize
+        } else if popup && needed <= height {
             count
         } else {
             ((height - rows_top - 42.) / row).floor().max(1.) as usize
