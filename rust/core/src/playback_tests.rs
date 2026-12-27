@@ -1408,3 +1408,38 @@ fn play_uses_the_clicked_file_or_falls_back_from_an_empty_list() {
     wait_for(&mut p, |p| p.has_video());
     assert_eq!(p.state().title, "b.webm");
 }
+
+#[cfg(unix)]
+#[test]
+fn forwarded_file_waits_for_playlist_name_and_uses_the_confirmed_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("第二次打开.webm");
+    fixture(&file, RED);
+    let mut p = Player::create("launch_name", dir.path().into(), vec![]);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.937, 29. / 540.));
+    p.dispatch(Action::Text("刚创建".into()));
+    assert!(p.text_input());
+
+    let request = serde_json::to_vec(&[&file]).unwrap();
+    std::os::unix::net::UnixDatagram::unbound()
+        .unwrap()
+        .send_to(&request, dir.path().join("open.sock"))
+        .unwrap();
+    p.tick();
+    assert!(matches!(
+        p.take_window_request(),
+        Some(crate::WindowRequest::Raise)
+    ));
+    assert!(p.text_input());
+    assert!(!p.state().playing);
+    p.dispatch(Action::Key("Enter".into()));
+    wait_for(&mut p, |p| p.has_video());
+    assert!(p.state().playlist_open);
+    assert_eq!(p.state().title, "第二次打开.webm");
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.list().name, "刚创建");
+    assert_eq!(saved.list().files, [file]);
+    assert!(saved.lists[0].files.is_empty());
+}

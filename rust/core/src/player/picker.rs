@@ -130,6 +130,37 @@ impl Player {
         });
     }
 
+    pub(crate) fn receive_launch(&mut self, paths: Vec<PathBuf>) {
+        self.window_request
+            .get_or_insert(crate::WindowRequest::Raise);
+        if paths.is_empty() {
+            return;
+        }
+        if self.pending_launches.len() >= 64 {
+            return self.toast("待打开的文件请求过多");
+        }
+        self.pending_launches.push(paths);
+    }
+
+    pub(super) fn poll_launches(&mut self) {
+        use crate::menu::Panel;
+
+        for paths in self.desktop.drain() {
+            self.receive_launch(paths);
+        }
+        // 编辑器和弹窗持有列表快照，等它们关闭再切换媒体。
+        if self.dialog.is_some() || !matches!(self.menu.panel, Panel::Closed | Panel::List) {
+            return;
+        }
+        for paths in std::mem::take(&mut self.pending_launches) {
+            let sidebar = self.menu.panel == Panel::List;
+            self.open_files(paths);
+            if sidebar && self.menu.panel == Panel::Closed {
+                self.show(Panel::List);
+            }
+        }
+    }
+
     pub(super) fn poll_picker(&mut self) {
         let Some(rx) = &self.dialog else { return };
         let selection = match rx.try_recv() {

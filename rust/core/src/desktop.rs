@@ -1,4 +1,3 @@
-use crate::Action;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::{Path, PathBuf};
 
@@ -158,7 +157,7 @@ impl Desktop {
             service: crate::mpris::Service::new(_id).ok(),
         }
     }
-    pub fn drain(&self) -> Vec<Action> {
+    pub fn drain(&self) -> Vec<Vec<PathBuf>> {
         let mut out = vec![];
         #[cfg(unix)]
         {
@@ -172,7 +171,7 @@ impl Desktop {
                     && let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(&buf[..n])
                     && paths.iter().all(|p| p.is_absolute())
                 {
-                    out.push(Action::Files(paths))
+                    out.push(paths)
                 }
             }
         }

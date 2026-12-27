@@ -121,6 +121,7 @@ impl Snapshot {
 pub enum Request {
     Window(WindowRequest),
     Action(Action),
+    Open(PathBuf),
     Order(Order),
     Fullscreen(bool),
     Shuffle(bool),
@@ -145,12 +146,19 @@ impl Remote {
     }
 }
 
-struct Root(Remote);
+struct Root {
+    remote: Remote,
+    desktop_entry: String,
+}
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl Root {
     #[zbus(property)]
     fn identity(&self) -> &str {
         "视频播放器"
+    }
+    #[zbus(property)]
+    fn desktop_entry(&self) -> &str {
+        &self.desktop_entry
     }
     #[zbus(property)]
     fn can_quit(&self) -> bool {
@@ -161,10 +169,10 @@ impl Root {
         true
     }
     fn raise(&self) {
-        self.0.send(Request::Window(WindowRequest::Raise))
+        self.remote.send(Request::Window(WindowRequest::Raise))
     }
     fn quit(&self) {
-        self.0.send(Request::Window(WindowRequest::Quit))
+        self.remote.send(Request::Window(WindowRequest::Quit))
     }
     #[zbus(property)]
     fn can_set_fullscreen(&self) -> bool {
@@ -172,11 +180,11 @@ impl Root {
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn fullscreen(&self) -> bool {
-        self.0.state().fullscreen
+        self.remote.state().fullscreen
     }
     #[zbus(property)]
     fn set_fullscreen(&self, v: bool) {
-        self.0.send(Request::Fullscreen(v))
+        self.remote.send(Request::Fullscreen(v))
     }
     #[zbus(property)]
     fn has_track_list(&self) -> bool {
@@ -231,7 +239,7 @@ impl Remote {
             && u.scheme() == "file"
             && let Ok(path) = u.to_file_path()
         {
-            self.command(Action::Files(vec![path]))
+            self.send(Request::Open(path))
         }
     }
     #[zbus(signal)]
@@ -343,12 +351,25 @@ impl Service {
             tx,
             snapshot: Arc::default(),
         };
+        let desktop_entry = format!("player-{id}");
+        let file = format!("applications/{desktop_entry}.desktop");
+        let installed = std::iter::once(gst::glib::user_data_dir())
+            .chain(gst::glib::system_data_dirs())
+            .any(|dir| dir.join(&file).is_file());
+        let root = Root {
+            remote: remote.clone(),
+            desktop_entry: if installed {
+                desktop_entry
+            } else {
+                String::new()
+            },
+        };
         let connection = Builder::session()?
             .name(format!(
                 "org.mpris.MediaPlayer2.VideoPlayer_{}",
                 id.replace('-', "_")
             ))?
-            .serve_at(OBJECT, Root(remote.clone()))?
+            .serve_at(OBJECT, root)?
             .serve_at(OBJECT, remote.clone())?
             .build()?;
         let (inhibit, rx) = mpsc::channel();
@@ -466,6 +487,7 @@ impl Player {
                     }
                 }
                 Request::Action(a) => self.handle_action(a),
+                Request::Open(path) => self.receive_launch(vec![path]),
                 Request::Fullscreen(value) => {
                     if self.state.fullscreen != value {
                         self.handle_action(Action::Fullscreen)

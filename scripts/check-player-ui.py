@@ -288,6 +288,45 @@ def check_media_keys(screen, name, props, status, win, clips):
     press("Pause", "Stopped")
 
 
+def check_launch(name, exe, player, props, status, win, clips, snap):
+    def metadata():
+        return props.Get(interface, "Metadata")
+
+    def playing(clip):
+        return metadata().get("xesam:url") == clip.as_uri() and status() == "Playing"
+
+    def visible():
+        return win.get_attributes().map_state == X.IsViewable
+
+    root = props.GetAll("org.mpris.MediaPlayer2")
+    expected = "VideoPlayer" if name == "cpp" else f"player-{name}"
+    check(root.get("DesktopEntry") == expected, f"{name} 缺少对应桌面文件标识 {expected}")
+    original_id = metadata()["mpris:trackid"]
+    xdo("key", "shift+slash")
+    wait(lambda: snap("launch-help"), lambda image: max(image.getpixel((555, 300))) < 55)
+    player.OpenUri(clips[1].as_uri())
+    sleep(.5)
+    check(status() == "Paused" and metadata()["mpris:trackid"] == original_id,
+          f"{name} 在帮助窗口关闭前切换了媒体")
+    xdo("key", "Escape")
+    wait(lambda: playing(clips[1]))
+    check(metadata()["mpris:trackid"] != original_id, f"{name} 不同文件的曲目标识相同")
+    xdo("windowminimize", win.id)
+    wait(visible, lambda mapped: not mapped)
+    player.OpenUri(clips[0].as_uri())
+    wait(lambda: playing(clips[0]))
+    wait(visible)
+    check(metadata()["mpris:trackid"] == original_id, f"{name} 再次打开同一文件时曲目标识改变")
+    xdo("windowactivate", "--sync", win.id, "windowfocus", win.id, "key", "shift+slash")
+    wait(lambda: snap("launch-help-again"), lambda image: max(image.getpixel((555, 300))) < 55)
+    sp.run([exe, clips[2].as_uri()], check=True, timeout=10)
+    sleep(.5)
+    check(playing(clips[0]), f"{name} 第二实例提前切换了媒体")
+    xdo("key", "Escape")
+    wait(lambda: playing(clips[2]))
+    print(name, "桌面标识、恢复窗口、曲目标识、帮助窗口期间延迟打开及单实例转发通过", flush=True)
+
+
 def check_mpris(name, player, props, status):
     from statistics import linear_regression
     from gi.repository import GLib
@@ -376,6 +415,11 @@ def capture(folder, name, screen, bus, clips, mode=None):
         os.environ["VK_ICD_FILENAMES"] = "/dev/null"
     else:
         os.environ.pop("VK_ICD_FILENAMES", None)
+    if mode == "launch" and not qt:
+        applications = folder / "XDG_DATA_HOME" / "applications"
+        applications.mkdir(exist_ok=True)
+        (applications / f"player-{name}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName=VideoPlayer {name}\nExec=player-{name} %U\n")
     with child(folder / f"{name}.log", exe, *clips) as process:
         wait(lambda: bus.name_has_owner(dest))
         obj = bus.get_object(dest, "/org/mpris/MediaPlayer2")
@@ -444,6 +488,8 @@ def capture(folder, name, screen, bus, clips, mode=None):
             elif mode == "drop":
                 from check_xdnd import check_drop
                 check_drop(name, screen, props, win, clips)
+            elif mode == "launch":
+                check_launch(name, exe, player, props, status, win, clips, snap)
             elif mode == "mpris":
                 check_mpris(name, player, props, status)
             else:
@@ -585,6 +631,7 @@ if __name__ == "__main__":
     modes.add_argument("--menus", dest="mode", action="store_const", const="menus", help="用鼠标选速并检查历史菜单位置")
     modes.add_argument("--volume", dest="mode", action="store_const", const="volume", help="检查音量拖动、静音和增益")
     modes.add_argument("--drop", dest="mode", action="store_const", const="drop", help="检查 X11 拖放追加和播放顺序")
+    modes.add_argument("--launch", dest="mode", action="store_const", const="launch", help="检查桌面曲目标识、激活和延迟打开")
     modes.add_argument("--mpris", dest="mode", action="store_const", const="mpris", help="检查桌面控制、通知和实际倍速")
     parser.add_argument("names", nargs="*", help="要检查的前端，默认全部")
     args = parser.parse_args()

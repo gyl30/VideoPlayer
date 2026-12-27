@@ -73,6 +73,21 @@ X11 下首次打开时窗口居中，重启时恢复位置、尺寸和最大化�
 
 点击或拖动音量条可调到 100%。滚轮和上下键每次增减 5 个百分点，最高 150%。超过 100% 时，警示色从左侧显示放大的部分。静音后再次点击静音按钮可恢复原音量。如果静音后直接按上键，音量会从 0% 调到 5%。重启时最高恢复到 100%。
 
+### Linux 桌面入口
+
+把所选的 Rust 可执行文件放到桌面会话的 PATH 后，可从仓库模板生成独立的桌面入口。以下命令使用 GTK4，替换 `player-gtk4` 可切换到其他前端。
+
+```sh
+app=player-gtk4
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+mkdir -p "$data/applications"
+sed -e "s/^Name=.*/Name=VideoPlayer ($app)/" -e "s/^Exec=.*/Exec=$app %U/" \
+    -e "s/^Icon=.*/Icon=$app/" packaging/VideoPlayer.desktop > "$data/applications/$app.desktop"
+install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
+```
+
+启动时，播放器在 XDG 应用目录查找同名桌面文件。找到后，MPRIS 的 `DesktopEntry` 返回对应的可执行文件名，未安装时为空。通过 MPRIS 打开本地文件会恢复最小化的窗口。打开文件对话框、菜单或编辑列表时，来自 MPRIS 和第二实例的文件会等操作结束后再打开。
+
 ### 管理播放列表
 
 按 Ctrl+P 显示播放列表。拖动列表左侧的分隔条可将宽度调到 220 至 480 像素。窗口变窄时，列表会临时收窄，尽量给视频留出 320 像素。拉宽窗口后恢复原来的列表宽度。全屏时列表浮在视频上方，退出全屏会恢复原先的列表显隐状态。

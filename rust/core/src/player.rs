@@ -61,6 +61,7 @@ pub struct Player {
     pub(crate) desktop: Desktop,
     pub(crate) window_request: Option<crate::WindowRequest>,
     dialog: Option<mpsc::Receiver<picker::Selection>>,
+    pending_launches: Vec<Vec<PathBuf>>,
     pub(crate) interaction: interaction::Interaction,
     last_motion: Instant,
     volume_before_mute: u32,
@@ -108,6 +109,7 @@ impl Player {
             preview: Preview::default(),
             size: (960, 540),
             dialog: None,
+            pending_launches: Vec::new(),
             interaction: Default::default(),
             last_motion: Instant::now(),
             volume_before_mute: library::DEFAULT_VOLUME,
@@ -508,11 +510,7 @@ impl Player {
         let now = Instant::now();
         self.poll_submenu(now);
         self.dirty |= self.menu.list_bar.expire(now);
-        for action in self.desktop.drain() {
-            self.window_request
-                .get_or_insert(crate::WindowRequest::Raise);
-            self.handle_action(action)
-        }
+        self.poll_launches();
         if let Some(e) = self.session.as_mut().and_then(Session::poll) {
             self.event(e)
         }
