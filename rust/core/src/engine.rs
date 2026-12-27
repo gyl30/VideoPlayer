@@ -1,3 +1,4 @@
+mod audio;
 mod decoder;
 mod details;
 mod text;
@@ -154,6 +155,7 @@ pub struct Session {
     pipeline: gst::Element,
     bus: gst::Bus,
     sink: gst_app::AppSink,
+    gain: Option<audio::Gain>,
     pub path: PathBuf,
     pub sub: Option<crate::subtitle::ExternalSubtitle>,
     pub paused: bool,
@@ -263,21 +265,17 @@ impl Session {
         if let Some(s) = &sub {
             pipeline.set_property("suburi", uri(s.path())?)
         }
-        if !preview && let Ok(filter) = gst::ElementFactory::make("scaletempo").build() {
-            pipeline.set_property("audio-filter", filter);
-        }
-        #[cfg(test)]
-        pipeline.set_property(
-            "audio-sink",
-            gst::ElementFactory::make("fakesink")
-                .property("sync", true)
-                .build()?,
-        );
+        let gain = if preview {
+            None
+        } else {
+            audio::Gain::attach(&pipeline)
+        };
         let bus = pipeline.bus().context("缺少消息总线")?;
         let mut s = Self {
             pipeline,
             bus,
             sink,
+            gain,
             path,
             sub,
             paused,
@@ -319,11 +317,15 @@ impl Session {
     }
 
     pub fn apply(&self, lib: &Library, opts: &Options) {
+        if let Some(gain) = &self.gain {
+            gain.set(lib.volume);
+        } else if self.decode != Decode::Preview {
+            self.pipeline
+                .set_property("volume", f64::from(audio::gain(lib.volume)));
+        }
+        // GStreamer 的正偏移推后画面，播放器的正延迟推后声音。
         self.pipeline
-            .set_property("volume", (lib.volume as f64 / 100.).powi(3));
-        self.pipeline.set_property("mute", lib.volume == 0);
-        self.pipeline
-            .set_property("av-offset", i64::from(opts.audio_delay) * 1_000_000);
+            .set_property("av-offset", -i64::from(opts.audio_delay) * 1_000_000);
         self.pipeline
             .set_property("text-offset", i64::from(opts.sub_delay) * 1_000_000);
         set_flag(

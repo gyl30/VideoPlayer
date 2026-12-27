@@ -1215,5 +1215,9 @@ fn paused_subtitles_follow_fullscreen_controls_and_visibility() {
     wait_for(&mut p, |p| bottom(p).is_some_and(|y| y < 444));
     p.dispatch(Action::ExitFullscreen);
     wait_for(&mut p, |p| bottom(p).is_some_and(|y| y > 460));
+    p.dispatch(Action::SubtitleDelay(2500));
+    wait_for(&mut p, |p| bottom(p).is_none());
+    p.dispatch(Action::SubtitleDelay(0));
+    wait_for(&mut p, |p| bottom(p).is_some_and(|y| y > 460));
     assert!(p.state.paused);
 }

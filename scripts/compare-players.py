@@ -4,6 +4,8 @@
 从仓库根目录运行 python3 scripts/compare-players.py。需要 Xvfb、xdotool、
 python3-dbus、python3-xlib、pulseaudio、pulseaudio-utils 和 GStreamer 的
 VP8/Vorbis 插件。可用 VP_CPP_PLAYER 和 VP_RUST_PLAYER 指定其他构建产物。
+设置 VP_COMPARE_DELAY_MS=200 或 -200 可检查声音推后或提前。
+设置 VP_COMPARE_GAIN=1 可单独检查音量档位和放大后的峰值。
 设置 VP_COMPARE_HDR=1 可单独验证 PQ 和 HLG 输出，需要 ffmpeg 生成测试片。
 每次运行在一个临时目录保留媒体、日志和逐次采样。CPU 秒和末次 RSS 仅供
 排查异常，受构建模式、软件渲染和系统负载影响。
@@ -12,6 +14,7 @@ VP8/Vorbis 插件。可用 VP_CPP_PLAYER 和 VP_RUST_PLAYER 指定其他构建�
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -167,6 +170,13 @@ def compare_one(base, name, exe, service, bus, screen):
         player.SetPosition(track, 250_000)
         row("Rewind", 250, "red")
 
+        delay = int(os.getenv("VP_COMPARE_DELAY_MS", "0"))
+        check(delay in (-200, 0, 200), "VP_COMPARE_DELAY_MS 只接受 -200、0 或 200")
+        if delay:
+            key = "bracketright" if delay > 0 else "bracketleft"
+            sp.run(["xdotool", "windowfocus", str(window.id), "key", "--repeat", "2",
+                    "--delay", "120", f"ctrl+{key}"], check=True, timeout=5)
+            sleep(.25)
         with child(base / f"{name}.monitor", "parec", "--device=compare.monitor",
                    "--raw", "--format=u8", "--channels=1", "--rate=8000",
                    "--latency-msec=10", "--process-time-msec=10", capture=True) as recorder:
@@ -187,11 +197,45 @@ def compare_one(base, name, exe, service, bus, screen):
                 check(abs(t - (750 + 1000 * i)) <= 300, "画面切换时间与测试片不符")
             delta = [a - v for a, v in zip(audio, video)]
             print(f"{name} audio_minus_video_ms={delta}", flush=True)
-            check(max(map(abs, delta)) <= 150, "虚拟声卡和窗口的切换时差超过 150 毫秒")
+            check(max(abs(d - delay) for d in delta) <= 150, f"音画时差偏离目标 {delay} 毫秒超过 150 毫秒")
         player.Stop()
         state("Stopped")
         dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
         check(app.wait(timeout=5) == 0, f"{name} 异常退出")
+
+
+def compare_gain(base, players, bus):
+    tone = base / "tone.wav"
+    sp.run(["gst-launch-1.0", "-q", "audiotestsrc", "freq=1000", "volume=0.5", "num-buffers=750",
+            "!", "audio/x-raw,format=S16LE,rate=48000,channels=2", "!", "wavenc", "!", "filesink",
+            f"location={tone}"], timeout=15, check=True)
+    for name, exe, service in players:
+        with child(base / f"{name}.log", exe, tone) as app:
+            await_value(lambda: bus.name_has_owner(service))
+            obj = bus.get_object(service, "/org/mpris/MediaPlayer2")
+            props = dbus.Interface(obj, dbus.PROPERTIES_IFACE)
+            await_value(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda v: v == "Playing")
+            for volume, expected in [(100, .5), (5, .5 / 128), (80, .256), (125, .9416), (150, 1.), (0, 0.)]:
+                props.Set(PLAYER, "Volume", dbus.Double(volume / 100))
+                await_value(lambda: props.Get(PLAYER, "Volume"), lambda v: round(v * 100) == volume)
+                sleep(.48)
+                with child(base / f"{name}.monitor", "parec", "--device=compare.monitor", "--raw",
+                           "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=10",
+                           capture=True) as recorder:
+                    os.set_blocking(recorder.stdout.fileno(), False)
+                    samples = bytearray()
+                    target_bytes = 4800 * 2 * 2
+
+                    def recorded():
+                        samples.extend(recorder.stdout.read() or b"")
+                        return len(samples) >= target_bytes
+
+                    await_value(recorded)
+                peak = max(abs(x) for x, in struct.iter_unpack("<h", samples[:target_bytes])) / 32767
+                print(f"{name} 音量 {volume}% 峰值 {peak:.6f}", flush=True)
+                check(abs(peak - expected) <= .001, f"{name} 音量 {volume}% 实际峰值异常")
+            dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
+            check(app.wait(timeout=5) == 0, f"{name} 异常退出")
 
 
 def compare_hdr(base, players, screen):
@@ -241,7 +285,9 @@ def compare(base):
     ]
     if os.getenv("VP_COMPARE_HDR") == "1":
         return compare_hdr(base, players, display.Display())
-    fixture(base / TRACK)
+    gain = os.getenv("VP_COMPARE_GAIN") == "1"
+    if not gain:
+        fixture(base / TRACK)
     with child(base / "pulse.log", "pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no",
                "--exit-idle-time=-1", f"--load=module-native-protocol-unix socket={socket}",
                "--load=module-null-sink sink_name=compare rate=48000"):
@@ -251,6 +297,8 @@ def compare(base):
         with child(base / "silent.log", "pacat", "--playback", "--latency-msec=10", "--raw", "/dev/zero"):
             sleep(2.1)
             bus = dbus.SessionBus()
+            if gain:
+                return compare_gain(base, players, bus)
             screen = display.Display()
             print("player\taction\ttarget_ms\tobserved_ms\tcolor", flush=True)
             for name, exe, service in players:
