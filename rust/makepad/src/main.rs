@@ -448,6 +448,15 @@ impl App {
         }
     }
 
+    fn close_main_window(cx: &mut Cx) {
+        // Makepad 1.0 的 X11 事件循环在 Quit 关闭显示连接后还会绘制一次。
+        // CloseWindow 会先移除对应的 OpenGL 窗口。
+        #[cfg(target_os = "linux")]
+        cx.push_unique_platform_op(CxOsOp::CloseWindow(CxWindowPool::id_zero()));
+        #[cfg(not(target_os = "linux"))]
+        cx.quit();
+    }
+
     fn title_action(&mut self, cx: &mut Cx, button: title::Button) {
         let id = CxWindowPool::id_zero();
         match button {
@@ -456,7 +465,9 @@ impl App {
                 cx.push_unique_platform_op(CxOsOp::RestoreWindow(id))
             }
             title::Button::Maximize => cx.push_unique_platform_op(CxOsOp::MaximizeWindow(id)),
-            title::Button::Close if !self.player.handle_close_request() => cx.quit(),
+            title::Button::Close if !self.player.handle_close_request() => {
+                Self::close_main_window(cx)
+            }
             title::Button::Close => {}
         }
     }
@@ -599,7 +610,7 @@ impl App {
                 }
             }
             Some(player_core::WindowRequest::Quit) => {
-                cx.quit();
+                Self::close_main_window(cx);
                 return;
             }
             None => {}
