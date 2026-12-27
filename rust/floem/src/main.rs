@@ -217,9 +217,11 @@ impl Session {
             // Floem 0.2 只允许在创建窗口时指定全屏与置顶，切换窗口时保留播放会话和最后一帧。
             if flags != (state.fullscreen, state.on_top) {
                 if !flags.0
-                    && let Some(bounds) = window.bounds_of_content_on_screen()
+                    && let Some(size) = window.root_view().and_then(|root| root.get_size())
+                    && size.width > 0.
+                    && size.height > 0.
                 {
-                    self.size = bounds.size();
+                    self.size = size;
                 }
                 let config = self.config();
                 new_window(move |id| self.view(id), Some(config));

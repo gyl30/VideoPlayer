@@ -199,6 +199,11 @@ impl AppMain for App {
         self.ui.handle_event(cx, event, &mut Scope::empty());
         match event {
             Event::Startup => self.timer = cx.start_interval(0.033),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Event::WindowCloseRequested(request) if self.player.state().fullscreen => {
+                request.accept_close.set(false);
+                self.player.dispatch(Command::ExitFullscreen);
+            }
             Event::Actions(actions) => self.buttons(actions),
             Event::KeyDown(key) => self.player.dispatch(Command::Key(key_name(key))),
             Event::TextInput(text) => self.player.dispatch(Command::Text(text.input.clone())),
@@ -786,6 +791,12 @@ fn key_name(key: &KeyEvent) -> String {
         key.modifiers.alt,
     )
 }
-fn main() {
-    app_main()
+fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
+        eprintln!("Makepad 需要 X11 或 XWayland。当前未设置 DISPLAY。");
+        return std::process::ExitCode::FAILURE;
+    }
+    app_main();
+    std::process::ExitCode::SUCCESS
 }
