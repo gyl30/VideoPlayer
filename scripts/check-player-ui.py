@@ -145,6 +145,58 @@ def check_panels(name, win, props, snap):
     print(name, "快捷键说明滚动、底栏拦截、悬停展开子菜单、切换列表循环通过", flush=True)
 
 
+def check_tree_scroll(name, win, props, status, clips, snap):
+    def move(x, y):
+        xdo("mousemove", "--window", win.id, x, y, "sleep", ".17")
+
+    def active():
+        return props.Get(interface, "Metadata").get("xesam:url")
+
+    def thumb(tag, top):
+        def at_position(image):
+            pixels = [y for y in range(98, 542) if min(image.getpixel((982, y))) > 55]
+            return bool(pixels) and abs(pixels[0] - top) <= 1 and abs(len(pixels) - 138) <= 2
+
+        wait(lambda: snap(tag), at_position)
+
+    move(885, 615)
+    xdo("click", 1)
+    move(850, 290)
+    thumb("tree-top", 111)
+    xdo("click", 5)
+    thumb("tree-wheel", 143)
+    move(982, 172)
+    xdo("mousedown", 1)
+    move(982, 522)
+    xdo("mouseup", 1)
+    thumb("tree-end", 400)
+    check(active() == clips[0].as_uri() and status() == "Paused", f"{name} 滚动影响播放")
+    move(820, 520)
+    xdo("click", "--repeat", 2, "--delay", 80, 1)
+    wait(status, lambda value: value == "Playing")
+    wait(active, lambda uri: uri == clips[-1].as_uri())
+    print(name, "滚轮 3 行、拖到底、播放第 40 项通过", flush=True)
+
+
+def check_help_window(name, win, props, snap):
+    xdo("key", "shift+slash")
+    wait(lambda: snap("help-center"), lambda im: max(im.getpixel((550, 300))) < 55)
+    xdo("mousemove", "--window", win.id, 403, 139, "sleep", ".2", "mousedown", 1)
+    for x in [433, 473, 523]:
+        xdo("mousemove", "--window", win.id, x, 139, "sleep", ".13")
+    xdo("mouseup", 1)
+    moved = wait(lambda: snap("help-moved"),
+                 lambda im: min(im.getpixel((290, 360))) > 100 and max(im.getpixel((840, 360))) < 60)
+    edges = [x for x in range(1000) if max(moved.getpixel((x, 360))) < 60]
+    check(edges and abs(edges[0] - 360) <= 2 and abs(edges[-1] - 879) <= 2,
+          f"{name} 拖动帮助窗口后边界错误 {edges[:1]} {edges[-1:]}")
+    xdo("key", "alt+F4")
+    sleep(.5)
+    check(props.Get(interface, "PlaybackStatus") == "Paused", f"{name} 关闭帮助未保持暂停")
+    check(min(snap("help-closed").getpixel((600, 360))) > 100, f"{name} 未关闭快捷键说明")
+    print(name, "关闭帮助后保持暂停", flush=True)
+
+
 def check_volume(name, props, win):
     def expect(action, low, high=None):
         sleep(.25)
@@ -381,6 +433,10 @@ def capture(folder, name, screen, bus, clips, mode=None):
                 check_panels(name, win, props, snap)
             elif mode == "menus":
                 check_menus(name, win, props, snap)
+            elif mode == "tree-scroll":
+                check_tree_scroll(name, win, props, status, clips, snap)
+            elif mode == "help-window":
+                check_help_window(name, win, props, snap)
             elif mode == "playlist":
                 check_playlist(name, win, props, status, clips, snap)
             elif mode == "volume":
@@ -487,7 +543,8 @@ def run(folder, names, mode=None):
     for key in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]:
         (folder / key).mkdir(mode=0o700)
         os.environ[key] = str(folder / key)
-    clips = [folder / f"{i}-观测.webm" for i in range(1, 4)]
+    count = 40 if mode == "tree-scroll" else 3
+    clips = [folder / f"{i}-观测.webm" for i in range(1, count + 1)]
     if mode == "audio":
         source = ["audiotestsrc", "wave=silence", "num-buffers=2000", "!", "opusenc"]
     else:
@@ -498,6 +555,8 @@ def run(folder, names, mode=None):
     for f in clips[1:]:
         shutil.copyfile(clips[0], f)
     wm = ["openbox"] if shutil.which("openbox") else ["compiz", "--sm-disable", "core", "composite", "opengl", "place"]
+    if mode == "help-window" and wm[0] == "compiz":
+        wm.append("move")
     with child(folder / "wm.log", *wm):
         sleep(.7)
         screen, bus = display.Display(), dbus.SessionBus()
@@ -519,6 +578,8 @@ if __name__ == "__main__":
     modes.add_argument("--media-keys", dest="mode", action="store_const", const="keys", help="仅检查媒体键和焦点切换")
     modes.add_argument("--close-fullscreen", dest="mode", action="store_const", const="close", help="全屏时关闭窗口并核对暂停位置")
     modes.add_argument("--audio", dest="mode", action="store_const", const="audio", help="检查纯音频文件的占位画面")
+    modes.add_argument("--tree-scroll", dest="mode", action="store_const", const="tree-scroll", help="长列表滚动和拖动滚动条")
+    modes.add_argument("--help-window", dest="mode", action="store_const", const="help-window", help="拖动及关闭快捷键说明")
     modes.add_argument("--playlist", dest="mode", action="store_const", const="playlist", help="检查列表折叠和文件激活")
     modes.add_argument("--panels", dest="mode", action="store_const", const="panels", help="检查快捷键对话框和悬停子菜单")
     modes.add_argument("--menus", dest="mode", action="store_const", const="menus", help="用鼠标选速并检查历史菜单位置")
