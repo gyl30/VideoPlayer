@@ -80,9 +80,10 @@ impl Player {
         self.menu.focus = None;
         match panel {
             Panel::Organize => {
+                let list = self.browsed_index();
                 self.menu
                     .editor
-                    .get_or_insert_with(|| Box::new(super::editor::Editor::new(&self.lib)));
+                    .get_or_insert_with(|| Box::new(super::editor::Editor::new(&self.lib, list)));
             }
             Panel::TransferTo(..) => {}
             _ => self.menu.editor = None,
@@ -109,10 +110,11 @@ impl Player {
                     if panel != Panel::List {
                         return None;
                     }
-                    let active = self.lib.active;
-                    let entry = self.lib.list();
+                    let active = self.browsed_index();
+                    let entry = &self.lib.lists[active];
+                    let selected = self.browsed_file(active).unwrap_or(entry.selected);
                     rows.iter().position(|r| match r.choice {
-                        Choice::Play { list, file } => list == active && file == entry.selected,
+                        Choice::Play { list, file } => list == active && file == selected,
                         Choice::Branch(list) => {
                             list == active && (entry.collapsed || entry.files.is_empty())
                         }
@@ -266,7 +268,7 @@ impl Player {
                 "home" | "end" | "tab" | "shift+tab" | "shift+up" | "shift+down" => {
                     self.menu.list_keyboard_focus = true;
                 }
-                "space" | " " if self.session.is_some() => return false,
+                "space" | " " => return false,
                 "left" | "right" | "up" | "down" | "pageup" | "pagedown"
                     if self.session.is_some() && !self.menu.list_keyboard_focus =>
                 {
@@ -329,7 +331,7 @@ impl Player {
                     if key != "right" || matches!(choice, Choice::Show(_)) {
                         self.pick(choice)
                     } else if let Some(index) = m.focus {
-                        self.context_at(index)
+                        self.context_at(index, false)
                     }
                 }
             }

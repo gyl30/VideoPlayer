@@ -47,7 +47,7 @@ pub struct Player {
     pub(crate) lib: Library,
     pub(crate) session: Option<Session>,
     pub(crate) subtitle_files: Vec<PathBuf>,
-    // 浏览列表由 lib.active 指定。当前媒体被移出所有列表后，仍可继续播放。
+    // 浏览项和活动列表可独立变化，当前媒体被移出所有列表后仍可继续播放。
     pub(crate) playing_list: Option<library::ListId>,
     pub(crate) opts: Options,
     pub(crate) menu: crate::menu::Menu,
@@ -188,11 +188,12 @@ impl Player {
         let editing = self.text_input();
         let video = self.has_video();
         let list = self.navigation_list().map(|i| &self.lib.lists[i]);
+        let can_play = self.session.is_some() || self.play_target().is_some();
         let state = &mut self.state;
         state.menu_open = self.menu.panel != Panel::Closed;
         state.muted = self.lib.volume == 0;
         state.video = video;
-        state.can_play = self.session.is_some() || !self.lib.list().files.is_empty();
+        state.can_play = can_play;
         state.can_seek = dur > 0.;
         (state.can_previous, state.can_next) = list
             .map(|list| list.navigation(self.lib.order))
@@ -296,7 +297,14 @@ impl Player {
         self.state.title.clear();
         self.dirty = true;
     }
+    fn play_target(&self) -> Option<usize> {
+        let browsed = self.browsed_index();
+        [browsed, self.lib.active]
+            .into_iter()
+            .find(|&i| !self.lib.lists[i].files.is_empty())
+    }
     pub(crate) fn choose_file(&mut self, index: usize) {
+        self.clear_cursor();
         let order = self.lib.order;
         let list = self.lib.list_mut();
         if index >= list.files.len() {
@@ -701,7 +709,7 @@ impl Player {
         }
         match (&a, &self.session) {
             (Play, Some(s)) if !s.paused => return,
-            (Play, None) if self.lib.list().files.is_empty() => return,
+            (Play, None) if self.play_target().is_none() => return,
             (Pause, Some(s)) if s.paused => return,
             (Pause, None) => return,
             _ => {}
@@ -811,8 +819,10 @@ impl Player {
             Step(forward) => self.step(forward),
             LoopMark => self.mark(),
             Screenshot => self.screenshot(),
-            Open => self.choose(Picker::AppendFiles(self.lib.list().id)),
-            Folder => self.choose(Picker::AppendFolder(self.lib.list().id)),
+            Open => self.choose(Picker::AppendFiles(self.lib.lists[self.browsed_index()].id)),
+            Folder => self.choose(Picker::AppendFolder(
+                self.lib.lists[self.browsed_index()].id,
+            )),
             Files(p) => self.open_files(p),
             DropFiles(p) => self.drop_files(p),
             Toggle | Play | Pause => {
@@ -822,8 +832,14 @@ impl Player {
                     } else if s.paused {
                         self.save()
                     }
-                } else {
-                    self.play_selected(self.lib.active, StartFrom::Resume)
+                } else if let Some(list) = self.play_target() {
+                    self.lib.active = list;
+                    if let Some(file) = self.browsed_file(list) {
+                        self.choose_file(file);
+                    } else {
+                        self.clear_cursor();
+                        self.play_selected(list, StartFrom::Resume)
+                    }
                 }
             }
             Previous => self.advance(false, false),

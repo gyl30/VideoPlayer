@@ -27,10 +27,7 @@ impl Change {
             return 0;
         };
         if let Some((op, target)) = self.destination {
-            let previous = std::mem::replace(&mut lib.active, index);
-            let count = lib.transfer(target, &self.paths, op);
-            lib.active = previous;
-            count
+            lib.transfer(index, target, &self.paths, op)
         } else {
             let list = &mut lib.lists[index];
             let before = list.files.len();
@@ -47,7 +44,7 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn new(lib: &Library) -> Self {
+    pub(super) fn new(lib: &Library, current: usize) -> Self {
         let mut preview = Library::default();
         preview.lists.clear();
         preview.lists.extend(lib.lists.iter().map(|list| {
@@ -57,7 +54,7 @@ impl Editor {
             copy.collapsed = list.collapsed;
             copy
         }));
-        preview.active = lib.active;
+        preview.active = current;
         Self {
             preview,
             selected: HashSet::new(),
@@ -167,6 +164,7 @@ impl Editor {
                 .lib
                 .follow_playing(&session.path, player.playing_list);
         }
+        player.clear_cursor();
         player.save();
         player.show(Panel::List);
     }

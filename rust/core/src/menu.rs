@@ -31,6 +31,8 @@ pub enum Panel {
     Manage,
     Organize,
     ListActions(usize),
+    ListContext(usize),
+    FileContext(usize),
     TransferTo(Transfer, Option<usize>),
     Batch,
     Delete(usize),
@@ -79,6 +81,8 @@ impl Panel {
                 | Organize
                 | Item(_)
                 | ListActions(_)
+                | ListContext(_)
+                | FileContext(_)
                 | TransferTo(..)
                 | Delete(_)
                 | Name(_)
@@ -114,7 +118,7 @@ pub enum Choice {
     External(std::path::PathBuf),
     Switch(usize),
     Remove(usize),
-    Mark(usize),
+    Mark { list: usize, file: usize },
     MarkAll,
     RemoveMarked,
     Width(i32),
@@ -126,8 +130,9 @@ pub enum Choice {
 impl Choice {
     pub(crate) fn path<'a>(&self, lib: &'a library::Library) -> Option<&'a std::path::PathBuf> {
         match *self {
-            Choice::Play { list, file } => lib.lists.get(list)?.files.get(file),
-            Choice::Mark(i) => lib.list().files.get(i),
+            Choice::Play { list, file } | Choice::Mark { list, file } => {
+                lib.lists.get(list)?.files.get(file)
+            }
             Choice::Recent(i) => lib.history.paths.get(i),
             _ => None,
         }
@@ -148,7 +153,7 @@ impl Choice {
     pub fn context(&self, panel: Panel) -> Option<Panel> {
         match (panel, self) {
             (List, Self::Play { file, .. }) => Some(Item(*file)),
-            (List, Self::Branch(list)) => Some(ListActions(*list)),
+            (List, Self::Branch(list)) => Some(ListContext(*list)),
             (Manage, Self::Switch(i)) => Some(ListActions(*i)),
             _ => None,
         }
@@ -291,7 +296,7 @@ impl Player {
                 if x > 1. - 48. / self.size.0 as f64
                     && row.choice.context(self.menu.panel).is_some()
                 {
-                    self.context_at(index)
+                    self.context_at(index, false)
                 } else if self.menu.panel == List
                     && (matches!(row.choice, Choice::Play { .. })
                         || matches!(row.choice, Choice::Branch(_)) && !layout.branch_hit(x))
@@ -301,6 +306,9 @@ impl Player {
                 } else {
                     self.pick(row.choice.clone())
                 }
+            } else if self.menu.panel == List {
+                self.menu.marked.clear();
+                self.menu.anchor = None;
             }
         } else if i == layout.capacity {
             self.page(false)
@@ -314,6 +322,8 @@ impl Player {
     }
     fn rows_for(&self, panel: Panel) -> Vec<Row> {
         use Choice::*;
+        let source = self.browsed_index();
+        let browsed = &self.lib.lists[source];
         let mut r = Vec::new();
         let mut add = |name: &str, choice: Choice| {
             let selected = match &choice {
@@ -351,8 +361,11 @@ impl Player {
                             .as_ref()
                             .is_some_and(|s| entry.files.get(*file) == Some(&s.path))
                 }
-                Mark(i) => self.menu.marked.contains(&self.lib.list().files[*i]),
-                Switch(i) => self.lib.active == *i,
+                Mark { list, file } => self
+                    .menu
+                    .marked
+                    .contains(&self.lib.lists[*list].files[*file]),
+                Switch(i) => source == *i,
                 _ => false,
             };
             let enabled = match &choice {
@@ -372,7 +385,7 @@ impl Player {
                 RemoveMarked | Show(TransferTo(_, None)) => !self.menu.marked.is_empty(),
                 Move(i, down) => {
                     if *down {
-                        *i + 1 < self.lib.list().files.len()
+                        *i + 1 < browsed.files.len()
                     } else {
                         *i > 0
                     }
@@ -572,18 +585,32 @@ impl Player {
                     add("移动所选到…", Show(TransferTo(Transfer::Move, None)));
                 }
                 add("返回列表", Back);
-                for (i, path) in self.lib.list().files.iter().enumerate() {
+                for (i, path) in browsed.files.iter().enumerate() {
                     add(
                         &path.file_name().unwrap_or_default().to_string_lossy(),
-                        Mark(i),
+                        Mark {
+                            list: source,
+                            file: i,
+                        },
                     );
                 }
+            }
+            FileContext(i) => {
+                add("从播放列表移除", Remove(i));
+                add("返回列表", Back);
+            }
+            ListContext(i) => {
+                let id = self.lib.lists[i].id;
+                add("重命名播放列表", Show(Name(Some(i))));
+                add("打开文件到该播放列表", Pick(Picker::AppendFiles(id)));
+                add("打开文件夹到该播放列表", Pick(Picker::AppendFolder(id)));
+                add("返回列表", Back);
             }
             Item(i) => {
                 add(
                     "播放",
                     Play {
-                        list: self.lib.active,
+                        list: source,
                         file: i,
                     },
                 );
@@ -608,7 +635,7 @@ impl Player {
                     .menu
                     .editor
                     .as_ref()
-                    .map_or(self.lib.list().id, |edit| edit.source());
+                    .map_or(browsed.id, |edit| edit.source());
                 for list in &self.lib.lists {
                     if list.id != source {
                         add(&list.name, SendTo(list.id));
@@ -618,7 +645,7 @@ impl Player {
             }
             Organize => return self.menu.editor.as_ref().unwrap().rows(),
             Manage => {
-                let i = self.lib.active;
+                let i = source;
                 add("新建播放列表", Show(Name(None)));
                 add("重命名当前列表", Show(Name(Some(i))));
                 add("当前列表上移", MoveList(i, false));
@@ -662,6 +689,7 @@ impl Player {
             _ => {}
         }
         self.menu.rows_cache = None;
+        let browsed = self.browsed_index();
         let from = self.menu.panel;
         self.menu.panel = Closed;
         match c {
@@ -748,16 +776,17 @@ impl Player {
                     return self.edit(editor::Edit::Transfer(op, target));
                 }
                 let paths = match index {
-                    Some(i) => [self.lib.list().files[i].clone()].into(),
+                    Some(i) => [self.lib.lists[browsed].files[i].clone()].into(),
                     None => std::mem::take(&mut self.menu.marked),
                 };
-                let count = self.lib.transfer(target, &paths, op);
+                let count = self.lib.transfer(browsed, target, &paths, op);
                 if op == Transfer::Move
-                    && self.playing_list == Some(self.lib.list().id)
+                    && self.playing_list == Some(self.lib.lists[browsed].id)
                     && let Some(s) = &self.session
                     && paths.contains(&s.path)
                 {
                     self.playing_list = self.lib.follow_playing(&s.path, Some(target));
+                    self.clear_cursor();
                 }
                 self.show(List);
                 self.save();
@@ -768,6 +797,7 @@ impl Player {
             }
             External(p) => self.dispatch(Action::Files(vec![p])),
             Switch(i) => {
+                self.clear_cursor();
                 if self.lib.active != i {
                     self.lib.active = i;
                     self.persist();
@@ -775,8 +805,13 @@ impl Player {
                 self.show(List)
             }
             DropList(i) => {
+                let active = self.lib.list().id;
+                self.clear_cursor();
                 let removed = self.lib.lists.remove(i);
-                self.lib.active = i.min(self.lib.lists.len() - 1);
+                self.lib.active = self
+                    .lib
+                    .index_of(active)
+                    .unwrap_or_else(|| i.min(self.lib.lists.len() - 1));
                 if self.playing_list == Some(removed.id)
                     && let Some(s) = &self.session
                 {
@@ -795,6 +830,7 @@ impl Player {
                     if let Some(i) = index {
                         self.lib.lists[i].name = name
                     } else {
+                        self.clear_cursor();
                         self.lib.lists.push(library::List::new(name));
                         self.lib.active = self.lib.lists.len() - 1
                     }
@@ -808,13 +844,14 @@ impl Player {
                 } else {
                     i.saturating_sub(1)
                 };
+                let active = self.lib.list().id;
                 self.lib.lists.swap(i, j);
-                self.lib.active = j;
+                self.lib.active = self.lib.index_of(active).unwrap();
                 self.persist();
                 self.show(Manage);
             }
             Move(i, down) => {
-                let l = self.lib.list_mut();
+                let l = &mut self.lib.lists[browsed];
                 let j = if down {
                     (i + 1).min(l.files.len() - 1)
                 } else {
@@ -837,23 +874,23 @@ impl Player {
                     .clamp(220, 480);
                 self.menu.panel = Manage;
             }
-            Mark(i) => {
-                let path = &self.lib.list().files[i];
+            Mark { list, file } => {
+                let path = &self.lib.lists[list].files[file];
                 if !self.menu.marked.remove(path) {
                     self.menu.marked.insert(path.clone());
                 }
                 self.menu.panel = Batch;
             }
             MarkAll => {
-                if self.menu.marked.len() == self.lib.list().files.len() {
+                if self.menu.marked.len() == self.lib.lists[browsed].files.len() {
                     self.menu.marked.clear();
                 } else {
-                    self.menu.marked = self.lib.list().files.iter().cloned().collect();
+                    self.menu.marked = self.lib.lists[browsed].files.iter().cloned().collect();
                 }
                 self.menu.panel = Batch;
             }
             Remove(i) => {
-                self.remove_files([self.lib.list().files[i].clone()].into());
+                self.remove_files([self.lib.lists[browsed].files[i].clone()].into());
             }
             RemoveMarked => {
                 let marked = std::mem::take(&mut self.menu.marked);
@@ -865,12 +902,14 @@ impl Player {
         }
     }
     fn remove_files(&mut self, paths: std::collections::HashSet<std::path::PathBuf>) {
-        self.lib.list_mut().remove(&paths);
-        if self.playing_list == Some(self.lib.list().id)
+        let browsed = self.browsed_index();
+        self.lib.lists[browsed].remove(&paths);
+        if self.playing_list == Some(self.lib.lists[browsed].id)
             && let Some(s) = &self.session
             && paths.contains(&s.path)
         {
             self.playing_list = self.lib.follow_playing(&s.path, None);
+            self.clear_cursor();
         }
         self.show(List);
         self.save();

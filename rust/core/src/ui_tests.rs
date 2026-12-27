@@ -862,3 +862,51 @@ fn help_can_scroll_and_close_without_triggering_playback_shortcuts() {
     p.dispatch(Action::Pointer(0.74, 0.18));
     assert!(!p.state.menu_open);
 }
+
+#[test]
+fn tree_blank_click_clears_selection_without_closing_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("blank_click", dir.path().into(), vec![]);
+    let file = dir.path().join("文件.webm");
+    p.lib.list_mut().files.push(file.clone());
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.85, 103. / 540.));
+    p.dispatch(Action::Pointer(0.85, 0.6));
+    for event in [
+        player_ui::SurfaceEvent::Double,
+        player_ui::SurfaceEvent::Context,
+    ] {
+        p.dispatch(Action::Surface(event, 0.85, 0.6));
+    }
+    p.dispatch(Action::Key("Delete".into()));
+    assert!(p.state().playlist_open);
+    assert_eq!(p.lib.list().files, [file]);
+    assert!(!p.state().playing);
+}
+
+#[test]
+fn tree_context_actions_are_scoped_to_the_right_clicked_source() {
+    use player_ui::SurfaceEvent::Context;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("tree_context", dir.path().into(), vec![]);
+    let shared = dir.path().join("重复.webm");
+    let other = dir.path().join("另一项.webm");
+    p.lib.list_mut().files = vec![shared.clone(), other.clone()];
+    let mut second = library::List::new("另一组".into());
+    second.files = vec![shared.clone(), other.clone()];
+    p.lib.lists.push(second);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Surface(Context, 0.85, 171. / 540.));
+    assert_eq!(p.rows()[0].label, "重命名播放列表");
+    p.dispatch(Action::Key("Escape".into()));
+    p.dispatch(Action::Pointer(0.85, 103. / 540.));
+    p.dispatch(Action::Key("Ctrl+A".into()));
+    p.dispatch(Action::Surface(Context, 0.85, 205. / 540.));
+    assert_eq!(p.rows()[0].label, "从播放列表移除");
+    p.dispatch(Action::Pointer(0.85, 60. / 540.));
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.lists[0].files, [shared, other.clone()]);
+    assert_eq!(saved.lists[1].files, [other]);
+}

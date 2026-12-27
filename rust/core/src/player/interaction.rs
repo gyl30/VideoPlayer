@@ -1,11 +1,20 @@
 use super::{Loop, Player};
 use crate::{
     Action,
+    library::ListId,
     menu::{Choice, Panel},
     view::Layout,
 };
 use player_ui::SurfaceEvent;
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+struct TreeCursor {
+    list: ListId,
+    file: Option<PathBuf>,
+}
 
 #[derive(Default)]
 pub(crate) struct Interaction {
@@ -13,6 +22,7 @@ pub(crate) struct Interaction {
     pub(super) controls_focus: bool,
     pub(super) scrub: Option<f64>,
     restore_playlist: bool,
+    cursor: Option<TreeCursor>,
     slide: Option<Instant>,
     pub(crate) closing: Option<crate::menu::Menu>,
     split_grab: Option<f64>,
@@ -225,7 +235,7 @@ impl Player {
             && row.enabled
         {
             match (event, &row.choice) {
-                (Context, _) => self.context_at(i),
+                (Context, _) => self.context_at(i, true),
                 (Double, Choice::Branch(_) | Choice::Play { .. })
                     if self.menu.panel == Panel::List =>
                 {
@@ -260,8 +270,35 @@ impl Player {
         self.persist();
     }
 
+    pub(crate) fn browsed_index(&self) -> usize {
+        self.interaction
+            .cursor
+            .as_ref()
+            .and_then(|cursor| self.lib.index_of(cursor.list))
+            .unwrap_or(self.lib.active)
+    }
+
+    pub(crate) fn browsed_file(&self, index: usize) -> Option<usize> {
+        let cursor = self.interaction.cursor.as_ref()?;
+        let entry = &self.lib.lists[index];
+        let path = cursor.file.as_ref()?;
+        if cursor.list != entry.id {
+            return None;
+        }
+        entry.files.iter().position(|p| p == path)
+    }
+
+    pub(crate) fn clear_cursor(&mut self) {
+        self.interaction.cursor = None;
+        self.menu.marked.clear();
+        self.menu.anchor = None;
+    }
+
     fn browse_list(&mut self, list: usize) {
-        self.lib.active = list;
+        self.interaction.cursor = Some(TreeCursor {
+            list: self.lib.lists[list].id,
+            file: None,
+        });
         self.menu.marked.clear();
         self.menu.anchor = None;
     }
@@ -278,7 +315,7 @@ impl Player {
         match row.choice {
             Choice::Branch(list) => self.browse_list(list),
             Choice::Play { list, file } => {
-                if self.lib.active != list {
+                if self.browsed_index() != list {
                     self.browse_list(list);
                 }
                 self.select_file(file, event);
@@ -288,10 +325,15 @@ impl Player {
     }
 
     fn select_file(&mut self, file: usize, event: SurfaceEvent) {
-        let files = &self.lib.list().files;
+        let list = &self.lib.lists[self.browsed_index()];
+        let files = &list.files;
         let Some(path) = files.get(file) else {
             return;
         };
+        self.interaction.cursor = Some(TreeCursor {
+            list: list.id,
+            file: Some(path.clone()),
+        });
         let m = &mut self.menu;
         if event == SurfaceEvent::Range {
             let anchor = m.anchor.unwrap_or(file).min(files.len() - 1);
@@ -311,24 +353,27 @@ impl Player {
         self.dirty = true;
     }
 
-    pub(crate) fn context_at(&mut self, i: usize) {
+    pub(crate) fn context_at(&mut self, i: usize, popup: bool) {
         let Some(row) = self.menu.rows_cache.as_ref().and_then(|rows| rows.get(i)) else {
             return;
         };
         if let Some(mut panel) = row.choice.context(self.menu.panel) {
             self.menu.focus = Some(i);
             match row.choice {
-                Choice::Play { list, .. } | Choice::Branch(list) if self.lib.active != list => {
-                    self.browse_list(list)
+                Choice::Branch(list) => self.browse_list(list),
+                Choice::Play { list, file } => {
+                    if list != self.browsed_index()
+                        || !self.menu.marked.contains(&self.lib.lists[list].files[file])
+                    {
+                        self.select_tree_row(i, SurfaceEvent::Down);
+                    }
+                    if self.menu.marked.len() > 1 {
+                        panel = Panel::Batch;
+                    } else if popup {
+                        panel = Panel::FileContext(file);
+                    }
                 }
                 _ => {}
-            }
-            if let Panel::Item(file) = panel {
-                if !self.menu.marked.contains(&self.lib.list().files[file]) {
-                    self.select_file(file, SurfaceEvent::Down);
-                } else if self.menu.marked.len() > 1 {
-                    panel = Panel::Batch;
-                }
             }
             self.push_panel(panel);
         }
@@ -338,12 +383,13 @@ impl Player {
         if matches!(key, "menu" | "shift+f10")
             && let Some(i) = self.menu.focus
         {
-            self.context_at(i);
+            self.context_at(i, true);
             return true;
         }
         if self.menu.panel != Panel::List {
             return false;
         }
+        let browsed = self.browsed_index();
         match key {
             "left" | "right" => {
                 let Some(row) = self
@@ -367,15 +413,18 @@ impl Player {
                 }
             }
             "ctrl+a" => {
-                if self.lib.list().collapsed {
+                if self.lib.lists[browsed].collapsed {
                     return true;
                 }
-                self.menu.marked = self.lib.list().files.iter().cloned().collect();
-                if self.menu.focused_file().is_none_or(|(list, _)| list != self.lib.active)
+                self.menu.marked = self.lib.lists[browsed].files.iter().cloned().collect();
+                if self
+                    .menu
+                    .focused_file()
+                    .is_none_or(|(list, _)| list != browsed)
                     && let Some(rows) = &self.menu.rows_cache
-                    && let Some(i) = rows
-                        .iter()
-                        .position(|r| matches!(r.choice, Choice::Play { list, .. } if list == self.lib.active))
+                    && let Some(i) = rows.iter().position(
+                        |r| matches!(r.choice, Choice::Play { list, .. } if list == browsed),
+                    )
                 {
                     self.menu.focus = Some(i);
                     self.menu.fit(Layout::new(self).capacity);
@@ -385,7 +434,7 @@ impl Player {
                 if self
                     .menu
                     .focused_file()
-                    .is_some_and(|(list, _)| list == self.lib.active)
+                    .is_some_and(|(list, _)| list == browsed)
                     && !self.menu.marked.is_empty()
                 {
                     self.pick(Choice::RemoveMarked)

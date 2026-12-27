@@ -69,7 +69,7 @@ impl Canvas {
             Panel::Manage => "管理播放列表",
             Panel::Organize => "整理列表文件",
             Panel::Batch => "批量管理文件",
-            Panel::ListActions(i) => &p.lib.lists[i].name,
+            Panel::ListActions(i) | Panel::ListContext(i) => &p.lib.lists[i].name,
             Panel::TransferTo(crate::library::Transfer::Copy, _) => "复制到播放列表",
             Panel::TransferTo(crate::library::Transfer::Move, _) => "移动到播放列表",
             Panel::Delete(_) => "删除播放列表",
@@ -81,7 +81,7 @@ impl Canvas {
             Panel::Order => "播放顺序",
             Panel::Theme => "界面风格",
             Panel::Picture => "画面",
-            Panel::Item(_) => "管理文件",
+            Panel::Item(_) | Panel::FileContext(_) => "管理文件",
             Panel::Help | Panel::Closed => unreachable!(),
         };
         c.block(l.x, 0., l.w, h, bg);

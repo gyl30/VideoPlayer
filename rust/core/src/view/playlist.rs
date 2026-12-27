@@ -92,7 +92,7 @@ impl Canvas {
         let center = y + l.row / 2.;
         let focused = menu.focus == Some(index) && menu.list_keyboard_focus;
         let hovered = menu.hovered == Some(index);
-        let marked = matches!(row.choice, Choice::Play {list, ..} if list == p.lib.active)
+        let marked = matches!(row.choice, Choice::Play {list, ..} if list == p.browsed_index())
             && row
                 .choice
                 .path(&p.lib)

@@ -1249,9 +1249,9 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
     assert!(rows[p.menu.pinned() + 1].selected);
     assert!(!rows[p.menu.pinned() + 3].selected);
     keys(&mut p, &["Ctrl+P", "Ctrl+P"]);
-    assert_eq!(p.menu.focused_file(), Some((1, 0)));
+    assert_eq!(p.menu.focused_file(), Some((1, 1)));
     keys(&mut p, &["Ctrl+A"]);
-    assert_eq!(p.menu.focused_file(), Some((1, 0)));
+    assert_eq!(p.menu.focused_file(), Some((1, 1)));
     keys(&mut p, &["End"]);
     let extra = dir.path().join("追加.webm");
     std::fs::copy(&b, &extra).unwrap();
@@ -1309,4 +1309,58 @@ fn info_panel_wraps_untrusted_titles_and_uses_theme_colors() {
             assert!(has_accent, "{theme} 媒体信息缺少强调色标签");
         }
     }
+}
+
+#[test]
+fn tree_selection_does_not_retarget_drops_and_survives_hiding_the_sidebar() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c] = ["a.webm", "b.webm", "c.webm"].map(|name| dir.path().join(name));
+    fixture(&a, RED);
+    for file in [&b, &c] {
+        std::fs::copy(&a, file).unwrap();
+    }
+    let mut p = Player::create("drop_source", dir.path().into(), vec![a.clone()]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Pause);
+    let mut other = library::List::new("浏览".into());
+    other.files = vec![a.clone(), b.clone()];
+    p.lib.lists.push(other);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.85, 205. / 540.));
+    p.dispatch(Action::DropFiles(vec![c.clone()]));
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.list().files, [a.clone(), c]);
+    assert_eq!(saved.lists[1].files, [a, b]);
+    assert!(p.state().paused);
+    p.dispatch(Action::Stop);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Play);
+    wait_for(&mut p, |p| p.has_video());
+    assert_eq!(p.state().title, "b.webm");
+    assert_eq!(Library::load(dir.path()).list().name, "浏览");
+}
+
+#[test]
+fn play_uses_the_clicked_file_or_falls_back_from_an_empty_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.webm");
+    let b = dir.path().join("b.webm");
+    fixture(&a, RED);
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("tree_play", dir.path().into(), vec![a, b]);
+    p.dispatch(Action::Stop);
+    p.lib.lists.push(library::List::new("空".into()));
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.85, 137. / 540.));
+    p.dispatch(Action::Toggle);
+    wait_for(&mut p, |p| p.has_video());
+    assert_eq!(p.state().title, "b.webm");
+    p.dispatch(Action::Stop);
+    p.dispatch(Action::Pointer(0.85, 171. / 540.));
+    assert!(p.state().can_play);
+    keys(&mut p, &["Space"]);
+    wait_for(&mut p, |p| p.has_video());
+    assert_eq!(p.state().title, "b.webm");
 }

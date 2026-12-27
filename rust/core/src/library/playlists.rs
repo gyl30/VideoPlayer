@@ -118,13 +118,18 @@ impl Library {
         Some(list.id)
     }
 
-    pub fn transfer(&mut self, target: ListId, marked: &HashSet<PathBuf>, op: Transfer) -> usize {
-        let Some(to) = self.index_of(target).filter(|&i| i != self.active) else {
+    pub fn transfer(
+        &mut self,
+        from: usize,
+        target: ListId,
+        marked: &HashSet<PathBuf>,
+        op: Transfer,
+    ) -> usize {
+        let Some(to) = self.index_of(target).filter(|&i| i != from) else {
             return 0;
         };
         // 按源列表顺序收集，目标已有的文件执行移动时仍须从源列表移除。
-        let files: Vec<_> = self
-            .list()
+        let files: Vec<_> = self.lists[from]
             .files
             .iter()
             .filter(|p| marked.contains(*p))
@@ -133,9 +138,9 @@ impl Library {
         let count = files.len();
         let before = self.lists[to].files.len();
         if op == Transfer::Move {
-            let source = self.list().id;
+            let source = self.lists[from].id;
             for path in &files {
-                if let Some(position) = self.list_mut().positions.remove(path) {
+                if let Some(position) = self.lists[from].positions.remove(path) {
                     self.lists[to]
                         .positions
                         .entry(path.clone())
@@ -147,7 +152,7 @@ impl Library {
                     *id = target;
                 }
             }
-            self.list_mut().remove(marked);
+            self.lists[from].remove(marked);
         }
         self.lists[to].add(files);
         match op {
@@ -247,7 +252,11 @@ mod tests {
                 } else {
                     marked.len()
                 };
-                assert_eq!(lib.transfer(id, &marked, op), count, "VP_UI_SEED={seed}");
+                assert_eq!(
+                    lib.transfer(lib.active, id, &marked, op),
+                    count,
+                    "VP_UI_SEED={seed}"
+                );
                 assert_eq!(lib.lists[1].files, expected, "VP_UI_SEED={seed}");
                 let source: Vec<_> = files
                     .iter()
