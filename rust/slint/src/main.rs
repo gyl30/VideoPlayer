@@ -296,6 +296,14 @@ fn main() -> Result<(), slint::PlatformError> {
     let player = Rc::new(RefCell::new(Player::new("slint")));
     let viewer = Viewer::new()?;
     let input = bind_input(&viewer, player.clone());
+    let session = player.clone();
+    viewer.window().on_close_requested(move || {
+        if session.borrow_mut().exit_fullscreen_on_close() {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
     let timer = Timer::default();
     let weak = viewer.as_weak();
     let mut previous = player_core::State::default();

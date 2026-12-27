@@ -53,6 +53,14 @@ impl Player {
             None
         };
     }
+    pub fn exit_fullscreen_on_close(&mut self) -> bool {
+        if !self.state.fullscreen {
+            return false;
+        }
+        self.dispatch(Action::ExitFullscreen);
+        true
+    }
+
     pub(super) fn set_fullscreen(&mut self, fullscreen: bool) {
         if self.state.fullscreen == fullscreen {
             return;

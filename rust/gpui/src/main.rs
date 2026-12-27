@@ -114,6 +114,12 @@ impl Viewer {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let viewer = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            viewer
+                .update(cx, |this, _| !this.player.exit_fullscreen_on_close())
+                .unwrap_or(true)
+        });
         cx.observe_window_activation(window, |this, window, cx| {
             cx.notify();
             if !window.is_window_active() {

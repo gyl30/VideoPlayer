@@ -22,6 +22,19 @@ fn app() -> Element {
     let mut state = use_signal(|| player.peek().state().clone());
     let window = desktop::use_window();
     let title_window = window.clone();
+    let closing = window.clone();
+    desktop::use_wry_event_handler(move |event, _| {
+        if let desktop::tao::event::Event::WindowEvent {
+            window_id,
+            event: desktop::WindowEvent::CloseRequested,
+            ..
+        } = event
+            && *window_id == closing.id()
+            && player.write().exit_fullscreen_on_close()
+        {
+            closing.set_close_behavior(desktop::WindowCloseBehaviour::WindowHides);
+        }
+    });
     let mut maximized = use_signal(|| false);
     desktop::use_asset_handler("frame", move |_, responder| {
         let data = web::pixels(player.write().frame());
@@ -83,6 +96,10 @@ fn app() -> Element {
                 }
                 if snapshot.fullscreen != state.peek().fullscreen {
                     window.set_fullscreen(snapshot.fullscreen);
+                    if !snapshot.fullscreen {
+                        window.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
+                        window.set_visible(true);
+                    }
                 }
                 if snapshot.on_top != state.peek().on_top {
                     window.set_always_on_top(snapshot.on_top);

@@ -69,6 +69,7 @@ mod ffi {
     }
 
     enum Command {
+        ExitFullscreen,
         Move,
         Down,
         Up,
@@ -323,6 +324,7 @@ impl ffi::Controller {
         use ui::SurfaceEvent as E;
         let surface = |event| Action::Surface(event, x, y);
         let action = match command {
+            C::ExitFullscreen => Action::ExitFullscreen,
             C::Move => surface(E::Move),
             C::Down => surface(E::Down),
             C::Up => surface(E::Up),

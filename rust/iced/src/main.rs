@@ -53,6 +53,7 @@ enum Message {
     Tick,
     DroppedFile(std::path::PathBuf),
     Opened(window::Id, Size),
+    CloseRequested(window::Id),
     Backend(bool, Option<u32>),
     Resize(Size),
     Maximized(bool),
@@ -67,6 +68,7 @@ enum Message {
 
 fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message> {
     match event {
+        Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested(id)),
         Event::Window(window::Event::Opened { size, .. }) => Some(Message::Opened(id, size)),
         Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
         Event::Window(window::Event::FileDropped(path)) => Some(Message::DroppedFile(path)),
@@ -192,6 +194,11 @@ impl Viewer {
         let was_full = self.player.state().fullscreen;
         let was_top = self.player.state().on_top;
         match message {
+            Message::CloseRequested(id) => {
+                if !self.player.exit_fullscreen_on_close() {
+                    return window::close(id);
+                }
+            }
             Message::DroppedFile(path) => self.dropped.push(path),
             Message::Tick => {
                 if let Some(action) = self.dropped.take() {
@@ -537,6 +544,7 @@ fn main() -> iced::Result {
         })
         .subscription(Viewer::subscription)
         .window(window::Settings {
+            exit_on_close_request: false,
             decorations: false,
             size: Size::new(1000., 650.),
             min_size: Some(Size::new(ui::layout::MIN_WIDTH as f32, 320.)),

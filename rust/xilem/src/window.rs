@@ -43,8 +43,12 @@ impl WindowInput {
 
     pub fn dispatch(&mut self, player: &mut Player) {
         for event in self.pending.drain(..) {
-            self.events
-                .handle(&event, self.viewport, self.scale.max(1.), player);
+            if matches!(event, WindowEvent::CloseRequested) {
+                player.exit_fullscreen_on_close();
+            } else {
+                self.events
+                    .handle(&event, self.viewport, self.scale.max(1.), player);
+            }
         }
         if let Some(action) = self.events.dropped.take() {
             player.dispatch(action);
@@ -199,6 +203,10 @@ impl ApplicationHandler<MasonryUserEvent> for Desktop {
         }
         match event {
             _ if captured => {}
+            WindowEvent::CloseRequested if self.driver.input.borrow().viewport.fullscreen => {
+                self.driver.input.borrow_mut().pending.push(event);
+                return;
+            }
             WindowEvent::KeyboardInput { .. } => {
                 self.driver.input.borrow_mut().pending.push(event);
                 return;

@@ -76,7 +76,7 @@ fn state(session: Session<'_>, window: tauri::Window) -> (State, bool) {
             let _ = window.set_focus();
         }
         Some(player_core::WindowRequest::Quit) => {
-            let _ = window.close();
+            let _ = window.destroy();
             return (state, false);
         }
         None => {}
@@ -109,6 +109,15 @@ fn main() -> tauri::Result<()> {
             window_action
         ])
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window
+                    .state::<Mutex<Player>>()
+                    .lock()
+                    .unwrap()
+                    .exit_fullscreen_on_close()
+            {
+                api.prevent_close();
+            }
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 window
                     .state::<Mutex<Player>>()

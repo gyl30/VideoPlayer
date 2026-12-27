@@ -430,6 +430,9 @@ impl eframe::App for Viewer {
                 }
             }
         }
+        if ctx.input(|i| i.viewport().close_requested()) && self.player.exit_fullscreen_on_close() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         self.input(ctx);
         self.player.attach_winit_window(player_core::x11_id(frame));
         self.player.tick();
@@ -439,6 +442,7 @@ impl eframe::App for Viewer {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             Some(player_core::WindowRequest::Quit) => {
+                self.player.dispatch(Action::ExitFullscreen);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}

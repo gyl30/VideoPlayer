@@ -198,6 +198,14 @@ fn open(app: &gtk::Application) {
     ime.set_client_widget(Some(&window));
     let session = player.clone();
     ime.connect_commit(move |_, text| session.borrow_mut().dispatch(Action::Text(text.into())));
+    let session = player.clone();
+    window.connect_close_request(move |_| {
+        if session.borrow_mut().exit_fullscreen_on_close() {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
     window.present();
 
     let weak = window.downgrade();
@@ -245,7 +253,7 @@ fn open(app: &gtk::Application) {
         match request {
             Some(player_core::WindowRequest::Raise) => window.present(),
             Some(player_core::WindowRequest::Quit) => {
-                window.close();
+                window.destroy();
                 return glib::ControlFlow::Break;
             }
             None => {}

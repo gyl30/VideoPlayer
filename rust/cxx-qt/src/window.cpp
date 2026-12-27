@@ -2,6 +2,7 @@
 #include "player-cxx-qt/src/main.cxxqt.h"
 #include <QApplication>
 #include <QBoxLayout>
+#include <QCloseEvent>
 #include <QColor>
 #include <QDropEvent>
 #include <QInputMethodEvent>
@@ -241,6 +242,17 @@ class Window final : public QWidget
 
     void send(Command command, double x = 0, double y = 0) { controller.dispatch(command, x, y); }
 
+    void closeEvent(QCloseEvent* event) override
+    {
+        if (isFullScreen())
+        {
+            event->ignore();
+            send(Command::ExitFullscreen);
+            return;
+        }
+        QWidget::closeEvent(event);
+    }
+
     void updateButtons(const rust::Vec<Button>& items)
     {
         for (size_t i = 0; i < items.size(); ++i)
@@ -283,7 +295,7 @@ class Window final : public QWidget
         auto state = controller.update_ui(video->width(), video->height(), width(), WindowStatus{xid, wayland, isActiveWindow(), isMaximized()});
         if (state.quit)
         {
-            close();
+            QApplication::exit(0);
             return;
         }
         if (state.raise)
