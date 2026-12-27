@@ -696,3 +696,24 @@ fn sidebar_header_opens_name_and_media_pickers() {
     p.dispatch(Action::Pointer(0.87, 29. / 540.));
     assert!(p.rows().iter().any(|r| r.label.contains("打开文件夹")));
 }
+
+#[test]
+fn cancelling_a_header_action_returns_to_the_browsed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("sidebar_cancel", dir.path().into(), vec![]);
+    p.lib.list_mut().files = (0..36)
+        .map(|i| dir.path().join(format!("{i}.webm")))
+        .collect();
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Key("End".into()));
+    let first = p.menu.first_row();
+    assert!(p.menu.scroll > 0);
+    for x in [0.869, 0.903, 0.937, 0.971] {
+        p.dispatch(Action::Pointer(x, 29. / 540.));
+        assert!(p.menu.nested());
+        p.dispatch(Action::Key("Escape".into()));
+        assert_eq!(p.menu.first_row(), first);
+        assert_eq!(p.menu.focused_file(), Some((0, 35)));
+    }
+}

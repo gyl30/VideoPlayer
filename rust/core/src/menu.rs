@@ -242,7 +242,6 @@ impl Player {
         if self.menu.panel == List
             && let Some(index) = layout.playlist_header(x, y)
         {
-            self.menu.focus = Some(index);
             return self.push_panel(LIST_TOOLS[index].panel);
         }
         if self.menu.nested() && layout.back_hit(x, y) {
