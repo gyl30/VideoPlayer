@@ -1,5 +1,7 @@
 #[path = "../../desktop/caption.rs"]
 mod caption;
+#[cfg(target_os = "linux")]
+mod close;
 #[path = "../../desktop/pointer.rs"]
 mod pointer;
 #[path = "../../desktop/track.rs"]
@@ -485,6 +487,9 @@ impl App {
 
     #[cfg(target_os = "linux")]
     fn sync_window_events(&mut self) {
+        if close::take_request() {
+            self.player.exit_fullscreen_on_close();
+        }
         if let Some(target) = &mut self.drop_target {
             match target.poll(player_core::accepts_drop) {
                 Ok(Some(paths)) => self.player.dispatch(Command::DropFiles(paths)),
@@ -713,6 +718,7 @@ impl App {
         let Some(xid) = main_xid() else {
             return;
         };
+        close::set_fullscreen(xid, self.fullscreen);
         if let Err(error) = player_x11::set_fullscreen_xid(xid, self.fullscreen)
             .and_then(|()| player_x11::set_above_xid(xid, self.top))
         {

@@ -147,7 +147,12 @@ for id in "$@"; do
     call "$interface.Stop" >/dev/null
     expect_property PlaybackStatus Stopped
     call org.mpris.MediaPlayer2.Raise >/dev/null
-    call org.mpris.MediaPlayer2.Quit >/dev/null
+    if [[ $id == makepad ]]; then
+        # 退出全屏后，窗口管理器的关闭请求应恢复为退出应用。
+        xdotool windowactivate --sync "$window" key alt+F4
+    else
+        call org.mpris.MediaPlayer2.Quit >/dev/null
+    fi
     for _ in {1..30}; do
         if ! kill -0 "$pid" 2>/dev/null; then break; fi
         sleep .1
