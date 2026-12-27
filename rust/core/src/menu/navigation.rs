@@ -10,7 +10,7 @@ pub(crate) struct Menu {
     pub hovered: Option<usize>,
     pub anchor: Option<usize>,
     pub focus: Option<usize>,
-    pub(super) list_keyboard_focus: bool,
+    pub(crate) list_keyboard_focus: bool,
     pub draft: String,
     pub(super) editor: Option<Box<super::editor::Editor>>,
     pub cleared_history: crate::library::ClearedHistory,
@@ -18,13 +18,13 @@ pub(crate) struct Menu {
     stack: Vec<(Panel, usize, Option<usize>)>,
 }
 impl Menu {
-    pub fn file_at(&self, row: usize) -> Option<usize> {
+    pub fn file_at(&self, row: usize) -> Option<(usize, usize)> {
         match self.rows_cache.as_ref()?.get(row)?.choice {
-            Choice::Play(index) if self.panel == Panel::List => Some(index),
+            Choice::Play { list, file } if self.panel == Panel::List => Some((list, file)),
             _ => None,
         }
     }
-    pub fn focused_file(&self) -> Option<usize> {
+    pub fn focused_file(&self) -> Option<(usize, usize)> {
         self.file_at(self.focus?)
     }
     pub fn nested(&self) -> bool {
@@ -86,6 +86,20 @@ impl Player {
                                 | Panel::List
                         )
                 })
+                .or_else(|| {
+                    if panel != Panel::List {
+                        return None;
+                    }
+                    let active = self.lib.active;
+                    let entry = self.lib.list();
+                    rows.iter().position(|r| match r.choice {
+                        Choice::Play { list, file } => list == active && file == entry.selected,
+                        Choice::Branch(list) => {
+                            list == active && (entry.collapsed || entry.files.is_empty())
+                        }
+                        _ => false,
+                    })
+                })
                 .or_else(|| rows.iter().position(|r| r.enabled));
             self.menu.rows_cache = Some(rows);
             if let Some(i) = index {
@@ -112,8 +126,10 @@ impl Player {
         }
     }
     fn select_focused_file(&mut self) {
-        if let Some(file) = self.menu.focused_file() {
-            self.select_file(file, player_ui::SurfaceEvent::Down);
+        if self.menu.panel == Panel::List
+            && let Some(row) = self.menu.focus
+        {
+            self.select_tree_row(row, player_ui::SurfaceEvent::Down);
         }
     }
     pub(crate) fn page(&mut self, down: bool) {
@@ -231,8 +247,8 @@ impl Player {
                 {
                     if key != "right" || matches!(choice, Choice::Show(_)) {
                         self.pick(choice)
-                    } else if let Some(panel) = choice.context(m.panel) {
-                        self.push_panel(panel)
+                    } else if let Some(index) = m.focus {
+                        self.context_at(index)
                     }
                 }
             }

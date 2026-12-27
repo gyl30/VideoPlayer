@@ -214,19 +214,68 @@ impl Player {
         {
             match (event, &row.choice) {
                 (Context, _) => self.context_at(i),
-                (Double, Choice::Play(file)) if self.menu.panel == Panel::List => {
-                    self.pick(Choice::Play(*file))
-                }
-                (Range | Toggle, Choice::Play(file)) => {
+                (Double, Choice::Branch(_) | Choice::Play { .. })
+                    if self.menu.panel == Panel::List =>
+                {
                     self.menu.focus = Some(i);
-                    self.select_file(*file, event);
+                    self.pick(row.choice.clone())
+                }
+                (Range | Toggle, Choice::Play { .. }) if self.menu.panel == Panel::List => {
+                    self.menu.focus = Some(i);
+                    self.select_tree_row(i, event);
                 }
                 _ => {}
             }
         }
     }
 
-    pub(crate) fn select_file(&mut self, file: usize, event: SurfaceEvent) {
+    pub(crate) fn fold_list(&mut self, list: usize, collapsed: bool) {
+        self.browse_list(list);
+        self.lib.lists[list].collapsed = collapsed;
+        self.menu.rows_cache = None;
+        self.menu.hovered = None;
+        self.cache_rows();
+        self.menu.focus = self
+            .menu
+            .rows_cache
+            .as_ref()
+            .unwrap()
+            .iter()
+            .position(|row| matches!(row.choice, Choice::Branch(i) if i == list));
+        self.menu.fit(Layout::new(self).capacity);
+        self.dirty = true;
+        self.menu.list_keyboard_focus = true;
+        self.persist();
+    }
+
+    fn browse_list(&mut self, list: usize) {
+        self.lib.active = list;
+        self.menu.marked.clear();
+        self.menu.anchor = None;
+    }
+
+    pub(crate) fn select_tree_row(&mut self, index: usize, event: SurfaceEvent) {
+        let Some(row) = self
+            .menu
+            .rows_cache
+            .as_ref()
+            .and_then(|rows| rows.get(index))
+        else {
+            return;
+        };
+        match row.choice {
+            Choice::Branch(list) => self.browse_list(list),
+            Choice::Play { list, file } => {
+                if self.lib.active != list {
+                    self.browse_list(list);
+                }
+                self.select_file(file, event);
+            }
+            _ => {}
+        }
+    }
+
+    fn select_file(&mut self, file: usize, event: SurfaceEvent) {
         let files = &self.lib.list().files;
         let Some(path) = files.get(file) else {
             return;
@@ -256,6 +305,12 @@ impl Player {
         };
         if let Some(mut panel) = row.choice.context(self.menu.panel) {
             self.menu.focus = Some(i);
+            match row.choice {
+                Choice::Play { list, .. } | Choice::Branch(list) if self.lib.active != list => {
+                    self.browse_list(list)
+                }
+                _ => {}
+            }
             if let Panel::Item(file) = panel {
                 if !self.menu.marked.contains(&self.lib.list().files[file]) {
                     self.select_file(file, SurfaceEvent::Down);
@@ -278,13 +333,37 @@ impl Player {
             return false;
         }
         match key {
+            "left" | "right" => {
+                let Some(row) = self
+                    .menu
+                    .focus
+                    .and_then(|i| self.menu.rows_cache.as_ref()?.get(i))
+                else {
+                    return false;
+                };
+                match row.choice {
+                    Choice::Branch(list) if self.lib.lists[list].collapsed == (key == "right") => {
+                        self.fold_list(list, key == "left")
+                    }
+                    Choice::Branch(_) => {}
+                    Choice::Play { list, file } if key == "left" => {
+                        self.menu.focus = self.menu.focus.map(|i| i.saturating_sub(file + 1));
+                        self.menu.fit(Layout::new(self).capacity);
+                        self.browse_list(list);
+                    }
+                    _ => return false,
+                }
+            }
             "ctrl+a" => {
+                if self.lib.list().collapsed {
+                    return true;
+                }
                 self.menu.marked = self.lib.list().files.iter().cloned().collect();
                 if self.menu.focused_file().is_none()
                     && let Some(rows) = &self.menu.rows_cache
                     && let Some(i) = rows
                         .iter()
-                        .position(|r| matches!(r.choice, Choice::Play(_)))
+                        .position(|r| matches!(r.choice, Choice::Play { list, .. } if list == self.lib.active))
                 {
                     self.menu.focus = Some(i);
                     self.menu.fit(Layout::new(self).capacity);
@@ -304,11 +383,13 @@ impl Player {
                 } else {
                     i + 1
                 };
-                if let Some(file) = self.menu.file_at(j) {
-                    if let Some(start) = self.menu.focused_file() {
+                if let Some((list, _)) = self.menu.file_at(j) {
+                    if let Some((source, start)) = self.menu.focused_file()
+                        && source == list
+                    {
                         self.menu.anchor.get_or_insert(start);
                     }
-                    self.select_file(file, SurfaceEvent::Range);
+                    self.select_tree_row(j, SurfaceEvent::Range);
                     self.menu.focus = Some(j);
                     self.menu.fit(Layout::new(self).capacity);
                 }

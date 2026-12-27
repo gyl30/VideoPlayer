@@ -1225,3 +1225,31 @@ fn paused_subtitles_follow_fullscreen_controls_and_visibility() {
     wait_for(&mut p, |p| bottom(p).is_some_and(|y| y > 460));
     assert!(p.state.paused);
 }
+
+#[test]
+fn sidebar_browsing_another_list_preserves_the_playing_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("正在播放.webm");
+    let b = dir.path().join("另一个.webm");
+    fixture(&a, RED);
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("sidebar_play", dir.path().into(), vec![a.clone()]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Pause);
+    let mut second = library::List::new("另一组".into());
+    second.files = vec![a, b];
+    p.lib.lists.push(second);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.85, 252. / 540.));
+    assert!(p.state().paused);
+    assert_eq!(p.state().title, "正在播放.webm");
+    let rows = p.rows();
+    assert!(rows[3].selected);
+    assert!(!rows[5].selected);
+    p.dispatch(Action::Key("Enter".into()));
+    wait_for(&mut p, |p| {
+        p.has_video() && p.state().title == "另一个.webm"
+    });
+    assert!(p.rows()[6].selected);
+}

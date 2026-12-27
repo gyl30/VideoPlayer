@@ -60,7 +60,8 @@ pub enum Choice {
     Back,
     Note,
     Rate(f64),
-    Play(usize),
+    Branch(usize),
+    Play { list: usize, file: usize },
     Recent(usize),
     Clear { with_progress: bool },
     UndoClear,
@@ -91,7 +92,8 @@ pub enum Choice {
 impl Choice {
     pub(crate) fn path<'a>(&self, lib: &'a library::Library) -> Option<&'a std::path::PathBuf> {
         match *self {
-            Choice::Play(i) | Choice::Mark(i) => lib.list().files.get(i),
+            Choice::Play { list, file } => lib.lists.get(list)?.files.get(file),
+            Choice::Mark(i) => lib.list().files.get(i),
             Choice::Recent(i) => lib.history.paths.get(i),
             _ => None,
         }
@@ -99,7 +101,8 @@ impl Choice {
 
     pub fn context(&self, panel: Panel) -> Option<Panel> {
         match (panel, self) {
-            (List, Self::Play(i)) => Some(Item(*i)),
+            (List, Self::Play { file, .. }) => Some(Item(*file)),
+            (List, Self::Branch(list)) => Some(ListActions(*list)),
             (Manage, Self::Switch(i)) => Some(ListActions(*i)),
             _ => None,
         }
@@ -203,6 +206,11 @@ impl Player {
             }
             return;
         }
+        if self.menu.panel == List
+            && let Some(panel) = layout.playlist_header(x, y)
+        {
+            return self.push_panel(panel);
+        }
         if self.menu.nested() && layout.back_hit(x, y) {
             return self.back_panel();
         }
@@ -228,11 +236,12 @@ impl Player {
                     && row.choice.context(self.menu.panel).is_some()
                 {
                     self.context_at(index)
-                } else if let Choice::Play(i) = row.choice
-                    && self.menu.panel == List
+                } else if self.menu.panel == List
+                    && (matches!(row.choice, Choice::Play { .. })
+                        || matches!(row.choice, Choice::Branch(_)) && !layout.branch_hit(x))
                 {
                     self.menu.list_keyboard_focus = false;
-                    self.select_file(i, player_ui::SurfaceEvent::Down);
+                    self.select_tree_row(index, player_ui::SurfaceEvent::Down);
                 } else {
                     self.pick(row.choice.clone())
                 }
@@ -274,10 +283,14 @@ impl Player {
                     .session
                     .as_ref()
                     .is_some_and(|s| s.chapter_at(s.position) == Some(*i)),
-                Play(i) => {
+                Play { list, file } => {
+                    let entry = &self.lib.lists[*list];
                     self.menu.panel == List
-                        && self.lib.list().selected == *i
-                        && (self.session.is_none() || self.playing_list == Some(self.lib.list().id))
+                        && self.playing_list == Some(entry.id)
+                        && self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| entry.files.get(*file) == Some(&s.path))
                 }
                 Mark(i) => self.menu.marked.contains(&self.lib.list().files[*i]),
                 Switch(i) => self.lib.active == *i,
@@ -476,12 +489,16 @@ impl Player {
             List => {
                 add("管理播放列表", Show(Manage));
                 add("批量管理文件…", Show(Batch));
-                add("打开媒体", Show(OpenMedia));
-                for (i, path) in self.lib.list().files.iter().enumerate() {
-                    add(
-                        &path.file_name().unwrap_or_default().to_string_lossy(),
-                        Play(i),
-                    )
+                for (list, entry) in self.lib.lists.iter().enumerate() {
+                    add(&entry.name, Branch(list));
+                    if !entry.collapsed {
+                        for (file, path) in entry.files.iter().enumerate() {
+                            add(
+                                &path.file_name().unwrap_or_default().to_string_lossy(),
+                                Play { list, file },
+                            );
+                        }
+                    }
                 }
             }
             Batch => {
@@ -503,7 +520,13 @@ impl Player {
                 }
             }
             Item(i) => {
-                add("播放", Play(i));
+                add(
+                    "播放",
+                    Play {
+                        list: self.lib.active,
+                        file: i,
+                    },
+                );
                 add("上移", Move(i, false));
                 add("下移", Move(i, true));
                 if self.lib.lists.len() > 1 {
@@ -575,19 +598,21 @@ impl Player {
             Show(Closed) => return self.show(Closed),
             Show(panel) => return self.push_panel(panel),
             Back => return self.back_panel(),
+            Branch(list) => return self.fold_list(list, !self.lib.lists[list].collapsed),
             Note => return,
             _ => {}
         }
         let from = self.menu.panel;
         self.menu.panel = Closed;
         match c {
-            Show(_) | Back | Note => unreachable!(),
+            Show(_) | Back | Note | Branch(_) => unreachable!(),
             Do(a) => self.dispatch(a),
             Edit(action) => self.edit(action),
 
             Rate(rate) => self.change_rate(rate),
-            Play(i) => {
-                self.choose_file(i);
+            Play { list, file } => {
+                self.lib.active = list;
+                self.choose_file(file);
                 if matches!(from, Item(_)) {
                     self.back_panel();
                 } else {

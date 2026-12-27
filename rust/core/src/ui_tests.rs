@@ -637,3 +637,58 @@ fn repeated_playlist_names_keep_distinct_identities() {
     assert_eq!(saved.lists[1].name, name);
     assert_ne!(saved.lists[0].id, saved.lists[1].id);
 }
+
+#[test]
+fn sidebar_folds_each_list_and_scopes_selection_to_its_source() {
+    use player_ui::SurfaceEvent::{Context, Double, Toggle};
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("sidebar_tree", dir.path().into(), vec![]);
+    let shared = dir.path().join("重复.webm");
+    let other = dir.path().join("另一项.webm");
+    p.lib.list_mut().files = vec![shared.clone()];
+    let mut second = library::List::new("另一组".into());
+    second.files = vec![shared.clone(), other.clone()];
+    p.lib.lists.push(second);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    let row = |i| playlist_row_center(540, i);
+    let labels = |p: &Player| p.rows().into_iter().map(|r| r.label).collect::<Vec<_>>();
+    assert!(labels(&p).ends_with(&["另一组".into(), "重复.webm".into(), "另一项.webm".into()]));
+    p.dispatch(Action::Surface(Double, 0.85, row(4)));
+    assert_eq!(labels(&p).last().unwrap(), "另一组");
+    let saved = Library::load(dir.path());
+    assert!(!saved.lists[0].collapsed);
+    assert!(saved.lists[1].collapsed);
+    p.dispatch(Action::Key("Right".into()));
+    assert_eq!(labels(&p).last().unwrap(), "另一项.webm");
+    assert!(!Library::load(dir.path()).lists[1].collapsed);
+    p.dispatch(Action::Key("Enter".into()));
+    assert_eq!(labels(&p).last().unwrap(), "另一组");
+    p.dispatch(Action::Pointer(0.76, row(4)));
+    assert_eq!(labels(&p).last().unwrap(), "另一项.webm");
+    p.dispatch(Action::Surface(Context, 0.85, row(4)));
+    assert!(labels(&p).iter().any(|label| label == "重命名播放列表"));
+    p.dispatch(Action::Key("Escape".into()));
+    p.dispatch(Action::Pointer(0.85, row(3)));
+    p.dispatch(Action::Surface(Toggle, 0.85, row(6)));
+    p.dispatch(Action::Key("Delete".into()));
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.lists[0].files, std::slice::from_ref(&shared));
+    assert_eq!(saved.lists[1].files, [shared]);
+    assert!(!p.state().playing);
+}
+
+#[test]
+fn sidebar_header_opens_name_and_media_pickers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("sidebar_header", dir.path().into(), vec![]);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.895, 22. / 540.));
+    assert!(p.text_input());
+    p.dispatch(Action::Text("新建".into()));
+    p.dispatch(Action::Key("Enter".into()));
+    assert!(p.rows().iter().any(|r| r.label == "新建"));
+    p.dispatch(Action::Pointer(0.94, 22. / 540.));
+    assert!(p.rows().iter().any(|r| r.label.contains("打开文件夹")));
+}
