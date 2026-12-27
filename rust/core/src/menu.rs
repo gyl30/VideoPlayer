@@ -141,7 +141,8 @@ impl Player {
             self.toast(buttons[next].tooltip(&self.state));
             return;
         }
-        if let Some(button) = self.state.focus
+        if self.menu.panel == Closed
+            && let Some(button) = self.state.focus
             && matches!(
                 key.as_str(),
                 "space" | " " | "enter" | "return" | "escape" | "esc"
@@ -154,8 +155,14 @@ impl Player {
             }
             return;
         }
-        if let Some(action) = player_ui::shortcuts::lookup(&key) {
-            self.dispatch(action)
+        match player_ui::shortcuts::lookup(&key) {
+            Some(Action::Playlist) => {
+                self.dispatch(Action::Playlist);
+                self.menu.list_keyboard_focus = self.menu.panel == List;
+            }
+            Some(Action::Scroll(step)) => self.step_volume(step),
+            Some(action) => self.dispatch(action),
+            None => {}
         }
     }
     pub(crate) fn click(&mut self, x: f64, y: f64) {
@@ -168,11 +175,12 @@ impl Player {
             return;
         }
         let layout = view::Layout::new(self);
-        if std::mem::take(&mut self.interaction.split_click) || layout.split_hit(self, x) {
+        if std::mem::take(&mut self.interaction.split_click) || layout.split_grab(x).is_some() {
             return;
         }
         if layout.in_viewport(self, x) {
-            let width = (layout.x - 6.).max(1.);
+            self.menu.list_keyboard_focus = false;
+            let width = layout.viewport_width();
             if self.session.is_none()
                 && let Some(target) = view::OpenTarget::hit(
                     (width as u32, self.size.1),
@@ -212,6 +220,7 @@ impl Player {
                 } else if let Choice::Play(i) = row.choice
                     && self.menu.panel == List
                 {
+                    self.menu.list_keyboard_focus = false;
                     self.select_file(i, player_ui::SurfaceEvent::Down);
                 } else {
                     self.pick(row.choice.clone())

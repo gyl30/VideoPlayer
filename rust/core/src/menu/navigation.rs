@@ -10,6 +10,7 @@ pub(crate) struct Menu {
     pub hovered: Option<usize>,
     pub anchor: Option<usize>,
     pub focus: Option<usize>,
+    pub(super) list_keyboard_focus: bool,
     pub draft: String,
     pub cleared_history: crate::library::ClearedHistory,
     pub marked: HashSet<PathBuf>,
@@ -143,6 +144,20 @@ impl Player {
     pub(super) fn navigate(&mut self, key: &str) -> bool {
         if self.menu.panel == Panel::Closed {
             return false;
+        }
+        if self.menu.panel == Panel::List {
+            match key {
+                "home" | "end" | "tab" | "shift+tab" | "shift+up" | "shift+down" => {
+                    self.menu.list_keyboard_focus = true;
+                }
+                "space" | " " if self.session.is_some() => return false,
+                "left" | "right" | "up" | "down" | "pageup" | "pagedown"
+                    if self.session.is_some() && !self.menu.list_keyboard_focus =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
         }
         self.cache_rows();
         let cap = Layout::new(self).capacity;

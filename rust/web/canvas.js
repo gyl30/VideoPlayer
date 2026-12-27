@@ -17,7 +17,12 @@ function attachCanvas(send, read) {
     };
     canvas.onpointerup = e => { if (e.button === 0) surface("Up", e); };
     canvas.onpointermove = e => surface("Move", e);
-    canvas.onpointerleave = canvas.onpointercancel = e => surface("Leave", e);
+    canvas.onpointercancel = e => surface("Leave", e);
+    canvas.onpointerleave = e => {
+        // WebKit 释放指针捕获时，鼠标仍在画布内也会发送 pointerleave。
+        if (e.pointerType === "mouse" && document.elementFromPoint(e.clientX, e.clientY) === canvas) return;
+        surface("Leave", e);
+    };
     canvas.onclick = e => {
         if (e.detail < 2 && !e.ctrlKey && !e.shiftKey) send({ Pointer: position(e) });
     };

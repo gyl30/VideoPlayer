@@ -29,7 +29,7 @@ pub struct WindowInput {
     pub viewport: Viewport,
     pub title: String,
     pub on_top: bool,
-    scale: f64,
+    pub(super) scale: f64,
     pub editing: bool,
     pub wayland: bool,
     pub events: winit_input::Input,

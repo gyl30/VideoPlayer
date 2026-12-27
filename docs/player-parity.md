@@ -19,6 +19,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 解码器故障 | H.264 硬解出帧后，向总线注入来自该解码器的错误，要求软解出帧，保留暂停、位置及第二音轨 | 见下方双音轨样片 |
 | 连播与逐帧 | 共享内核检查章节、A–B 循环、变帧率逐帧、暂停续播、缩略图预览和切轨 | `cargo test --locked -p player-core player::tests` |
 | 列表与历史 | 浏览另一列表时保持上下项和断点归属，移动、复制、删除、撤销和随机回退 | [随机操作重放](rust-player.md#重放随机界面和播放列表操作) |
+| 播放列表侧栏 | 检查分隔条两侧的点击、拖动、悬停、缩窗后恢复宽度，以及选中其他文件后暂停和续播当前文件 | `cargo test --locked -p player-core splitter` 和 `cargo test --locked -p player-core playlist_shortcuts` |
 
 先构建 `build/VideoPlayer` 和 Cargo 工作区。桌面脚本自行创建隔离的 Xvfb 和 D-Bus 会话。Wayland 另需 Cage，Xilem 和 Dioxus 的辅助组件仍需虚拟 X11 显示，脚本从客户端协议中确认主窗口建立了 Wayland 表面。桌面脚本均可传入前端名缩小范围。
 
@@ -52,6 +53,7 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 ## 渲染与可访问性边界
 
 - 四种主题的按钮位置、长标题滚动和失焦样式已在 X11 下按 Qt 对照。空窗口的标题栏背景渐变一致，文字、图标和按钮边缘仍有像素差异。Wayland 脚本未覆盖焦点切换的像素对照。
+- X11 深色主题下，Qt 和 11 个 Rust 前端的播放列表分隔条宽度均为 7 像素，包含 1 像素左边框。用 GTK4 对照其他主题时，Qt 普通窗口还有左右和底部外框，浅色和 macOS 为 1 像素，XP 为 4 像素，分隔条的绝对位置和高度会相应变化。
 - X11 下已检查 Floem、Makepad 全屏静止时隐藏光标、移入其他窗口后恢复。Floem 原生 Wayland 下尚未实现该行为。
 
 - 常规等比或拉伸播放时，GTK4 的 GDK 纹理持有紧密排列的 BGRA 映射，egui 转为 RGB 颜色后交给 OpenGL 缩放。环境光使用 32×32 背景。叠层、特殊画幅和其余九个前端仍由 Cairo 合成。硬解帧可能回读到系统内存，HDR 色调映射仍使用 CPU。

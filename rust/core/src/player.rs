@@ -560,6 +560,10 @@ impl Player {
             s.apply(&self.lib, &self.opts)
         }
     }
+    pub(crate) fn step_volume(&mut self, step: f64) {
+        let delta = if step > 0. { 5 } else { -5 };
+        self.dispatch(Action::Volume(self.lib.volume.saturating_add_signed(delta)));
+    }
     pub fn dispatch(&mut self, a: Action) {
         use Action::*;
         let (t, d) = self.times();
@@ -623,11 +627,7 @@ impl Player {
             }
             Pointer(x, y) => self.click(x, y),
             Scroll(n) if self.menu.panel != Panel::Closed => self.page(n < 0.),
-            Scroll(n) => self.dispatch(Volume(self.lib.volume.saturating_add_signed(if n > 0. {
-                5
-            } else {
-                -5
-            }))),
+            Scroll(n) => self.step_volume(n),
             History => self.show(Panel::History),
             Help => self.show(Panel::Help),
             CycleOrder => {

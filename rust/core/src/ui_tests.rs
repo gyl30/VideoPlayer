@@ -276,7 +276,7 @@ fn sidebar_selects_without_playing_and_persists_drag_width() {
     p.dispatch(Action::Pointer(0.737, 0.4));
     p.dispatch(Action::Surface(Move, 0.63, 0.4));
     p.dispatch(Action::Surface(Up, 0.63, 0.4));
-    assert_eq!(Library::load(dir.path()).playlist_width, 370);
+    assert_eq!(Library::load(dir.path()).playlist_width, 367);
     let file_y = |index: usize| (156. + index as f64 * 32.) / 540.;
     p.dispatch(Action::Pointer(0.8, file_y(1)));
     assert!(!p.state.playing);
@@ -326,6 +326,90 @@ fn fullscreen_popup_and_footer_stay_above_the_toolbar() {
     p.dispatch(Action::Help);
     let l = view::Layout::new(&p);
     assert_eq!(l.hit(0.99, 534. / 650.), Some(l.capacity + 2));
+}
+
+#[test]
+fn splitter_preserves_grab_point_and_restores_width_after_resize() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("split_width", dir.path().into(), vec![]);
+    let edge = |p: &mut Player| {
+        let frame = p.frame().unwrap();
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .position(|px| px[0] != 0)
+            .unwrap()
+    };
+    let drag = |p: &mut Player, start: f64, end: f64| {
+        let width = p.size.0 as f64;
+        for (event, x) in [(Down, start), (Move, end), (Up, end)] {
+            p.dispatch(Action::Surface(event, x / width, 0.4));
+        }
+    };
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    assert_eq!(edge(&mut p), 733);
+    drag(&mut p, 736., 601.);
+    assert_eq!(edge(&mut p), 598);
+    p.resize(680, 540);
+    assert_eq!(edge(&mut p), 320);
+    p.set_fullscreen(true);
+    p.dispatch(Action::Playlist);
+    assert_eq!(edge(&mut p), 285);
+    p.set_fullscreen(false);
+    p.resize(1000, 540);
+    assert_eq!(edge(&mut p), 598);
+    for (start, end, expected) in [(599., 395., 513), (517., 890., 773), (774., 714., 713)] {
+        drag(&mut p, start, end);
+        assert_eq!(edge(&mut p), expected);
+    }
+    assert_eq!(Library::load(dir.path()).playlist_width, 280);
+}
+
+#[test]
+fn splitter_and_first_playlist_column_have_distinct_hits() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("split_edges", dir.path().into(), vec![]);
+    p.lib.list_mut().files.push(dir.path().join("edge.webm"));
+    p.resize(696, 540);
+    p.dispatch(Action::Playlist);
+    let y = playlist_row_center(540, 3);
+    let first = 436. / 696.;
+    p.dispatch(Action::Surface(Down, first, y));
+    p.dispatch(Action::Pointer(first, y));
+    p.dispatch(Action::Surface(Up, first, y));
+    assert_eq!(p.menu.marked.len(), 1);
+    p.resize(680, 540);
+    p.dispatch(Action::Surface(Down, 413. / 680., y));
+    p.dispatch(Action::Surface(Move, 393. / 680., y));
+    p.dispatch(Action::Surface(Up, 393. / 680., y));
+    assert_eq!(Library::load(dir.path()).playlist_width, 280);
+}
+
+#[test]
+fn splitter_highlights_only_while_hovered() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("split_hover", dir.path().into(), vec![]);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    for (event, x, fill) in [
+        (Move, 0.733, 48),
+        (Move, 0.74, 31),
+        (Move, 0.739, 48),
+        (Leave, 0., 31),
+    ] {
+        p.dispatch(Action::Surface(event, x, 0.5));
+        let frame = p.frame().unwrap();
+        let start = (1000 * 270 + 733) * 4;
+        let strip = &frame.rgba[start..start + 7 * 4];
+        assert_eq!(strip[..4], [42, 42, 42, 255]);
+        assert_eq!(strip[4..], [fill, fill, fill, 255].repeat(6));
+    }
 }
 
 #[test]

@@ -300,15 +300,20 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
     } else {
         0.
     };
-    let picture = sized_box(described_image(
-        app.frame.clone().into(),
-        state.accessible_text.clone(),
-    ))
-    .expand()
-    .prop(Padding::bottom(bottom));
+    let input = app.input.borrow();
+    let mut brush = ImageBrush::new(app.frame.clone());
+    if input.scale == 1.
+        && input.viewport.width == f64::from(app.frame.width)
+        && input.viewport.content().picture_height() == f64::from(app.frame.height)
+    {
+        brush = brush.with_quality(ImageQuality::Low);
+    }
+    let picture = sized_box(described_image(brush, state.accessible_text.clone()))
+        .expand()
+        .prop(Padding::bottom(bottom));
     let panel = state.controls.then(|| controls(app));
     let video = zstack((picture, panel)).alignment(UnitPoint::BOTTOM);
-    let tip = app.input.borrow().events.chrome.visual.tooltip();
+    let tip = input.events.chrome.visual.tooltip();
     let hint = (!state.fullscreen && !tip.is_empty()).then(|| {
         sized_box(
             label(tip)
@@ -318,7 +323,7 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
         .prop(Padding::from_vh(5., 10.))
         .prop(Background::Color(rgb(0x2a2a2a)))
     });
-    let corner = if app.input.borrow().viewport.title.left {
+    let corner = if input.viewport.title.left {
         UnitPoint::TOP_LEFT
     } else {
         UnitPoint::TOP_RIGHT

@@ -3,6 +3,9 @@ pub struct Colors {
     pub background: u32,
     pub seek_row: u32,
     pub slider_groove: u32,
+    pub splitter: u32,
+    pub splitter_border: u32,
+    pub splitter_hover: u32,
     pub text: u32,
     pub accent: u32,
     pub selected: u32,
@@ -20,10 +23,19 @@ impl Colors {
             "macos" => (0xd6d6d6, 0xececec),
             _ => (0x171717, 0x555555),
         };
+        let (splitter, splitter_border, splitter_hover) = match name {
+            "light" => (0xf7f8f9, 0xe1e4e7, 0xdfe2e5),
+            "xp" => (0xece9d8, 0xaca899, 0xc1d2ee),
+            "macos" => (0xd6dde5, 0x8a8a8a, 0xb9c6d6),
+            _ => (0x1f1f1f, 0x2a2a2a, 0x303030),
+        };
         Self {
             background,
             seek_row,
             slider_groove,
+            splitter,
+            splitter_border,
+            splitter_hover,
             text,
             accent,
             selected,

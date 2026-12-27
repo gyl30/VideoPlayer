@@ -533,6 +533,50 @@ fn keys(p: &mut Player, sequence: &[&str]) {
 }
 
 #[test]
+fn playlist_shortcuts_keep_playback_separate_from_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.mkv", "b.mkv"].map(|name| dir.path().join(name));
+    fixture(
+        &a,
+        &RED.replace("webmmux", "matroskamux name=chapters")
+            .replace("buffers=120", "buffers=600"),
+    );
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("playlist_keys", dir.path().into(), vec![a, b]);
+    wait_for(&mut p, |p| {
+        p.has_video() && !p.state.timeline.chapters.is_empty()
+    });
+    p.dispatch(Action::Toggle);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.85, 188. / 540.));
+    keys(&mut p, &["Space"]);
+    assert_eq!(p.state.title, "a.mkv");
+    assert!(!p.state.paused);
+    keys(&mut p, &[" "]);
+    assert!(p.state.paused);
+    keys(&mut p, &["PageDown"]);
+    assert_eq!(p.times().0, 4.);
+    keys(&mut p, &["Right"]);
+    assert_eq!(p.times().0, 19.);
+    keys(&mut p, &["Left", "PageUp"]);
+    assert_eq!(p.times().0, 0.);
+    let volume = p.state.volume;
+    keys(&mut p, &["Up"]);
+    assert_eq!(p.state.volume, volume + 5);
+    keys(&mut p, &["Down"]);
+    assert_eq!(p.state.volume, volume);
+    assert!(p.state.playlist_open);
+    keys(&mut p, &["Enter"]);
+    assert_eq!(p.state.title, "b.mkv");
+    keys(&mut p, &["End", "Up"]);
+    assert_eq!(p.state.volume, volume);
+    p.dispatch(Action::Pointer(0.2, 0.5));
+    keys(&mut p, &["Up"]);
+    assert_eq!(p.state.volume, volume + 5);
+}
+
+#[test]
 fn append_targets_the_original_list_while_playing() {
     use crate::menu::Choice;
     let tmp = tempfile::tempdir().unwrap();

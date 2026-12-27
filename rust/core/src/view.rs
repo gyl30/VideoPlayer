@@ -24,7 +24,8 @@ fn overlay_bottom(p: &Player) -> f64 {
 
 pub struct Layout {
     pub capacity: usize,
-    pub(crate) x: f64,
+    x: f64,
+    splitter: Option<f64>,
     w: f64,
     h: f64,
     surface_height: f64,
@@ -33,6 +34,14 @@ pub struct Layout {
     offset: f64,
 }
 impl Layout {
+    const SPLITTER: f64 = 7.;
+    const MIN_VIDEO: f64 = 320.;
+
+    fn sidebar_width(width: f64, requested: f64) -> f64 {
+        let limit = (width - Self::MIN_VIDEO - Self::SPLITTER).clamp(220., 480.);
+        requested.clamp(220., limit)
+    }
+
     pub fn new(p: &Player) -> Self {
         Self::for_menu(p, &p.menu)
     }
@@ -49,11 +58,10 @@ impl Layout {
                 | Panel::Audio
                 | Panel::Sub
         );
+        let split = menu.panel.is_playlist() && !p.state.fullscreen;
         let w = width.min(match menu.panel {
-            Panel::Name(_) => 340.,
-            panel if panel.is_playlist() => {
-                (p.lib.playlist_width as f64).min((width - 250.).max(220.))
-            }
+            _ if split => Self::sidebar_width(width, p.lib.playlist_width as f64),
+            panel if panel.is_playlist() => p.lib.playlist_width as f64,
             Panel::Main => 250.,
             Panel::Speed => 168.,
             _ if popup => 264.,
@@ -85,6 +93,7 @@ impl Layout {
         Self {
             capacity,
             x: width - w,
+            splitter: split.then_some(width - w - Self::SPLITTER),
             w,
             h: height,
             surface_height: p.size.1 as f64,
@@ -93,25 +102,43 @@ impl Layout {
             offset,
         }
     }
-    pub fn in_viewport(&self, p: &Player, x: f64) -> bool {
-        p.menu.panel == Panel::List && !p.state.fullscreen && x * (p.size.0 as f64) < self.x - 6.
+    pub fn viewport_width(&self) -> f64 {
+        self.splitter.unwrap_or(self.x + self.w).max(1.)
     }
-    pub fn split_hit(&self, p: &Player, x: f64) -> bool {
-        p.menu.panel.is_playlist()
-            && !p.state.fullscreen
-            && (x * p.size.0 as f64 - self.x + 3.).abs() <= 5.
+    fn x_range(&self, left: f64, right: f64) -> std::ops::Range<f64> {
+        let width = self.x + self.w;
+        left / width..right / width
+    }
+    pub fn in_viewport(&self, p: &Player, x: f64) -> bool {
+        p.menu.panel == Panel::List
+            && self
+                .splitter
+                .is_some_and(|left| self.x_range(0., left).contains(&x))
+    }
+    pub fn split_grab(&self, x: f64) -> Option<f64> {
+        self.x_range(self.splitter?, self.x)
+            .contains(&x)
+            .then_some(self.x - x * (self.x + self.w))
+    }
+    pub fn dragged_width(&self, x: f64, grab: f64) -> u32 {
+        let width = self.x + self.w;
+        Self::sidebar_width(width, width * (1. - x) - grab).round() as u32
     }
     pub fn back_hit(&self, x: f64, y: f64) -> bool {
-        (0.0..44.).contains(&(x * (self.x + self.w) - self.x - self.offset))
+        let left = self.x + self.offset;
+        self.x_range(left, left + 44.).contains(&x)
             && (self.top..self.top + 44.).contains(&(y * self.surface_height))
     }
     pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
-        let x = x * (self.x + self.w) - self.x - self.offset;
+        let left = self.x + self.offset;
         let y = y * self.surface_height - self.top;
-        if !(0.0..=self.w).contains(&x) || !(44. ..self.h - self.top).contains(&y) {
+        if !self.x_range(left, left + self.w).contains(&x)
+            || !(44. ..self.h - self.top).contains(&y)
+        {
             return None;
         }
         if y >= 44. + self.row * self.capacity as f64 && y >= self.h - self.top - 40. {
+            let x = x * (self.x + self.w) - left;
             return Some(self.capacity + (3. * x / self.w) as usize);
         }
         let i = ((y - 44.) / self.row) as usize;
@@ -234,12 +261,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     }
     let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
     let c = Canvas::new(&canvas)?;
-    let split = p.menu.panel.is_playlist() && !p.state.fullscreen;
-    let viewport = if split {
-        (Layout::new(p).x - 6.).max(1.)
-    } else {
-        w
-    };
+    let viewport = Layout::new(p).viewport_width();
     c.cr.save()?;
     c.cr.rectangle(0., 0., viewport, h);
     c.cr.clip();

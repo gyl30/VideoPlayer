@@ -15,7 +15,8 @@ pub(crate) struct Interaction {
     restore_playlist: bool,
     slide: Option<Instant>,
     pub(crate) closing: Option<crate::menu::Menu>,
-    splitting: bool,
+    split_grab: Option<f64>,
+    pub(crate) split_hover: bool,
     pub(crate) split_click: bool,
     pub(crate) open_hover: Option<crate::view::OpenTarget>,
 }
@@ -40,7 +41,8 @@ impl Player {
     pub(crate) fn replace_panel(&mut self, target: Panel) {
         let was_open = self.menu.panel.is_playlist();
         let animate = self.state.fullscreen && (was_open != target.is_playlist());
-        self.interaction.splitting = false;
+        self.interaction.split_grab = None;
+        self.interaction.split_hover = false;
         self.interaction.split_click = false;
         self.interaction.slide = animate.then(Instant::now);
         self.interaction.closing = if animate && target == Panel::Closed {
@@ -141,10 +143,11 @@ impl Player {
 
     pub(super) fn surface_event(&mut self, event: SurfaceEvent, x: f64, y: f64) {
         use SurfaceEvent::*;
-        if matches!(event, Up | Leave) && std::mem::take(&mut self.interaction.splitting) {
+        if matches!(event, Up | Leave) && self.interaction.split_grab.take().is_some() {
             self.persist();
         }
         if event == Leave {
+            self.dirty |= std::mem::take(&mut self.interaction.split_hover);
             self.dirty |= self.interaction.open_hover.take().is_some();
             self.dirty |= self.menu.hovered.take().is_some();
             return;
@@ -171,16 +174,21 @@ impl Player {
             return;
         }
         if event == Down {
-            self.interaction.splitting = layout.split_hit(self, x);
-            self.interaction.split_click = self.interaction.splitting;
+            self.interaction.split_grab = layout.split_grab(x);
+            self.interaction.split_click = self.interaction.split_grab.is_some();
             return;
         }
-        if self.interaction.splitting && event == Move {
-            let width = self.size.0;
-            self.lib.playlist_width = ((width as f64 * (1. - x)).round() as u32)
-                .clamp(220, width.saturating_sub(250).clamp(220, 480));
+        if event == Move
+            && let Some(grab) = self.interaction.split_grab
+        {
+            self.lib.playlist_width = layout.dragged_width(x, grab);
             self.dirty = true;
             return;
+        }
+        if matches!(event, Move | Up) {
+            let hover = layout.split_grab(x).is_some();
+            self.dirty |= self.interaction.split_hover != hover;
+            self.interaction.split_hover = hover;
         }
         let index = layout
             .hit(x, y)

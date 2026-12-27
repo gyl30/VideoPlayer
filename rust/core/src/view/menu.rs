@@ -10,9 +10,14 @@ impl Canvas {
         let rows = menu.rows_cache.as_ref().unwrap();
         self.cr.save()?;
         self.cr.translate(l.offset, l.top);
-        if menu.panel.is_playlist() && !p.state.fullscreen {
-            self.block(l.x - 6., 0., 6., h, colors.seek_row);
-            self.block(l.x - 4., h * 0.5 - 18., 2., 36., colors.disabled);
+        if let Some(left) = l.splitter {
+            let fill = if p.interaction.split_hover {
+                colors.splitter_hover
+            } else {
+                colors.splitter
+            };
+            self.block(left, 0., 1., h, colors.splitter_border);
+            self.block(left + 1., 0., Layout::SPLITTER - 1., h, fill);
         }
         let h = h - l.top;
         let title = match menu.panel {
