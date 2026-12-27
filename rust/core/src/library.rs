@@ -9,10 +9,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MEDIA: &[&str] = &[
-    "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape", "mp4", "mkv", "avi", "mov",
-    "flv", "webm", "m4v", "wmv", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "3gp", "ogv", "rm",
-    "rmvb",
+pub const AUDIO: &[&str] = &[
+    "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape",
+];
+pub const VIDEO: &[&str] = &[
+    "mp4", "mkv", "avi", "mov", "flv", "webm", "m4v", "wmv", "ts", "mts", "m2ts", "mpg", "mpeg",
+    "vob", "3gp", "ogv", "rm", "rmvb",
 ];
 pub const SUBS: &[&str] = &["srt", "ass", "ssa", "vtt"];
 pub fn extension(p: &Path) -> String {
@@ -33,7 +35,7 @@ pub fn argument(s: &str) -> Option<PathBuf> {
 
 pub fn media(path: &Path) -> bool {
     let ext = extension(path);
-    if !MEDIA.contains(&ext.as_str()) || !path.is_file() {
+    if !(VIDEO.contains(&ext.as_str()) || AUDIO.contains(&ext.as_str())) || !path.is_file() {
         return false;
     }
     if ext != "ts" {
@@ -149,6 +151,8 @@ pub struct List {
     #[serde(default)]
     pub id: ListId,
     pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
     pub files: Vec<PathBuf>,
     pub selected: usize,
     pub positions: HashMap<PathBuf, u64>,

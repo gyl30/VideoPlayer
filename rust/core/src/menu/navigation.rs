@@ -12,6 +12,7 @@ pub(crate) struct Menu {
     pub focus: Option<usize>,
     pub(super) list_keyboard_focus: bool,
     pub draft: String,
+    pub(super) editor: Option<Box<super::editor::Editor>>,
     pub cleared_history: crate::library::ClearedHistory,
     pub marked: HashSet<PathBuf>,
     stack: Vec<(Panel, usize, Option<usize>)>,
@@ -54,6 +55,15 @@ impl Player {
         self.menu.rows_cache = None;
         self.menu.scroll = 0;
         self.menu.focus = None;
+        match panel {
+            Panel::Organize => {
+                self.menu
+                    .editor
+                    .get_or_insert_with(|| Box::new(super::editor::Editor::new(&self.lib)));
+            }
+            Panel::TransferTo(..) => {}
+            _ => self.menu.editor = None,
+        }
         if let Panel::Name(index) = panel {
             self.menu.draft = index
                 .map(|i| self.lib.lists[i].name.clone())

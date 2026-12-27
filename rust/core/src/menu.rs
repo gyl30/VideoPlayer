@@ -1,3 +1,4 @@
+mod editor;
 mod navigation;
 use crate::{
     Action, Player, library,
@@ -27,6 +28,7 @@ pub enum Panel {
     Theme,
     Help,
     Manage,
+    Organize,
     ListActions(usize),
     TransferTo(Transfer, Option<usize>),
     Batch,
@@ -38,7 +40,14 @@ impl Panel {
     pub(crate) fn is_playlist(self) -> bool {
         matches!(
             self,
-            List | Batch | Manage | Item(_) | ListActions(_) | TransferTo(..) | Delete(_) | Name(_)
+            List | Batch
+                | Manage
+                | Organize
+                | Item(_)
+                | ListActions(_)
+                | TransferTo(..)
+                | Delete(_)
+                | Name(_)
         )
     }
 }
@@ -46,6 +55,7 @@ impl Panel {
 #[derive(Clone)]
 pub enum Choice {
     Show(Panel),
+    Edit(editor::Edit),
     Do(Action),
     Back,
     Note,
@@ -554,13 +564,19 @@ impl Player {
                 add("返回列表管理", Back);
             }
             TransferTo(_, _) => {
+                let source = self
+                    .menu
+                    .editor
+                    .as_ref()
+                    .map_or(self.lib.list().id, |edit| edit.source());
                 for list in &self.lib.lists {
-                    if list.id != self.lib.list().id {
+                    if list.id != source {
                         add(&list.name, SendTo(list.id));
                     }
                 }
                 add("取消", Back);
             }
+            Organize => return self.menu.editor.as_ref().unwrap().rows(),
             Manage => {
                 let i = self.lib.active;
                 add("新建播放列表", Show(Name(None)));
@@ -569,6 +585,7 @@ impl Player {
                 add("当前列表下移", MoveList(i, true));
                 add("加宽列表", Width(40));
                 add("缩窄列表", Width(-40));
+                add("整理列表文件…", Show(Organize));
                 if self.lib.lists.len() > 1 {
                     add("删除当前列表…", Show(Delete(i)))
                 }
@@ -609,6 +626,7 @@ impl Player {
         match c {
             Show(_) | Back | Note => unreachable!(),
             Do(a) => self.dispatch(a),
+            Edit(action) => self.edit(action),
 
             Rate(rate) => self.change_rate(rate),
             Play(i) => {
@@ -687,6 +705,9 @@ impl Player {
             Pick(picker) => self.choose(picker),
             SendTo(target) => {
                 let TransferTo(op, index) = from else { return };
+                if self.menu.editor.is_some() {
+                    return self.edit(editor::Edit::Transfer(op, target));
+                }
                 let paths = match index {
                     Some(i) => [self.lib.list().files[i].clone()].into(),
                     None => std::mem::take(&mut self.menu.marked),
@@ -728,16 +749,9 @@ impl Player {
             ConfirmName => {
                 if let Name(index) = from {
                     let name = self.menu.draft.trim().to_string();
-                    if name.is_empty()
-                        || self
-                            .lib
-                            .lists
-                            .iter()
-                            .enumerate()
-                            .any(|(i, l)| Some(i) != index && l.name == name)
-                    {
+                    if name.is_empty() {
                         self.menu.panel = from;
-                        return self.toast("名称不能为空或与现有列表重复");
+                        return self.toast("名称不能为空");
                     }
                     if let Some(i) = index {
                         self.lib.lists[i].name = name

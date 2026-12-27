@@ -24,7 +24,9 @@ impl Picker {
                 .pick_file()
                 .map(|p| vec![p]),
             Self::AppendFiles(_) => dialog
-                .add_filter("媒体文件", library::MEDIA)
+                .add_filter("媒体文件", &[library::VIDEO, library::AUDIO].concat())
+                .add_filter("视频文件", library::VIDEO)
+                .add_filter("音频文件", library::AUDIO)
                 .add_filter("所有文件", &["*"])
                 .pick_files(),
         }

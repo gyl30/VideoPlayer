@@ -568,3 +568,72 @@ fn fuzz_playlist_delete_selection() {
         p.dispatch(Action::Key("Escape".into()));
     }
 }
+
+#[test]
+fn playlist_editor_discards_changes_or_commits_without_losing_new_files() {
+    fn choose(p: &mut Player, text: &str) {
+        let rows = p.rows();
+        let i = rows
+            .iter()
+            .position(|r| r.enabled && r.label.trim().starts_with(text))
+            .unwrap();
+        p.key("Home");
+        for _ in rows[..i].iter().filter(|r| r.enabled) {
+            p.key("Down");
+        }
+        p.key("Enter");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, incoming] = ["a.webm", "b.webm", "later.webm"].map(|name| dir.path().join(name));
+    std::fs::write(&incoming, []).unwrap();
+    let mut p = Player::create("editor", dir.path().into(), vec![]);
+    p.lib.list_mut().files = vec![a.clone(), b.clone()];
+    p.lib.lists.push(library::List::new("目标".into()));
+    p.persist();
+    p.key("Ctrl+P");
+    choose(&mut p, "管理播放列表");
+    for commit in [false, true] {
+        choose(&mut p, "整理列表文件");
+        choose(&mut p, "b.webm");
+        choose(&mut p, "移动所选到");
+        choose(&mut p, "目标");
+        choose(&mut p, "a.webm");
+        choose(&mut p, "移除所选");
+        choose(&mut p, "▾  目标");
+        assert!(!p.rows().iter().any(|r| r.label.contains("webm")));
+        assert_eq!(
+            Library::load(dir.path()).list().files,
+            [a.clone(), b.clone()]
+        );
+        if commit {
+            p.dispatch(Action::DropFiles(vec![incoming.clone()]));
+            choose(&mut p, "保存更改");
+        } else {
+            p.key("Escape");
+            assert_eq!(p.lib.list().files, [a.clone(), b.clone()]);
+            assert!(!p.lib.lists[1].collapsed);
+        }
+    }
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.list().files, [incoming]);
+    assert_eq!(saved.lists[1].files, [b]);
+    assert!(saved.lists[1].collapsed);
+}
+
+#[test]
+fn repeated_playlist_names_keep_distinct_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("same_name", dir.path().into(), vec![]);
+    let name = p.lib.list().name.clone();
+    for key in ["Ctrl+P", "Home", "Enter", "Home", "Enter"] {
+        p.key(key);
+    }
+    p.dispatch(Action::Text(name.clone()));
+    p.key("Enter");
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.lists.len(), 2);
+    assert_eq!(saved.lists[0].name, name);
+    assert_eq!(saved.lists[1].name, name);
+    assert_ne!(saved.lists[0].id, saved.lists[1].id);
+}

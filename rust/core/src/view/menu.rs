@@ -28,6 +28,7 @@ impl Canvas {
             Panel::Speed => "播放速度",
             Panel::List => &p.lib.list().name,
             Panel::Manage => "管理播放列表",
+            Panel::Organize => "整理列表文件",
             Panel::Batch => "批量管理文件",
             Panel::ListActions(i) => &p.lib.lists[i].name,
             Panel::TransferTo(crate::library::Transfer::Copy, _) => "复制到播放列表",
