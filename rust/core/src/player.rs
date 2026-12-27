@@ -511,6 +511,22 @@ impl Player {
         #[cfg(target_os = "linux")]
         self.media_keys();
         self.sync();
+        if let Some(s) = &self.session
+            && let Some(pic) = &s.picture
+            && s.has_text()
+        {
+            let w = view::Layout::new(self).viewport_width();
+            let h = self.size.1 as f64;
+            let display = view::picture_size(pic, w, h, self.fit);
+            let covered = if self.state.fullscreen && self.state.controls {
+                player_ui::layout::BAR_HEIGHT as f64
+            } else {
+                0.
+            };
+            if let Some(s) = &mut self.session {
+                s.layout_text((w, h), display, covered, self.opts.sub_delay, &self.lib);
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some(service) = &self.desktop.service {
             service.refresh(self)

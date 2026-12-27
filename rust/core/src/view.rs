@@ -13,6 +13,21 @@ use pangocairo::{
 use std::path::Path;
 pub use title::TitleBar;
 
+pub(crate) fn picture_size(pic: &Picture, w: f64, h: f64, fit: usize) -> (f64, f64) {
+    let ratio = match fit {
+        1 => 4. / 3.,
+        2 => 16. / 9.,
+        3 => 2.35,
+        5 => w / h,
+        _ => pic.width as f64 / pic.height as f64,
+    };
+    if (ratio > w / h) ^ (fit == 4) {
+        (w, w / ratio)
+    } else {
+        (h * ratio, h)
+    }
+}
+
 fn overlay_bottom(p: &Player) -> f64 {
     let inset = if p.state.fullscreen {
         player_ui::layout::BAR_HEIGHT
@@ -186,18 +201,7 @@ impl Canvas {
         show_layout(&self.cr, &self.layout);
     }
     fn picture(&self, pic: &Picture, w: f64, h: f64, fit: usize) -> Result<()> {
-        let ratio = match fit {
-            1 => 4. / 3.,
-            2 => 16. / 9.,
-            3 => 2.35,
-            5 => w / h,
-            _ => pic.width as f64 / pic.height as f64,
-        };
-        let (tw, th) = if (ratio > w / h) ^ (fit == 4) {
-            (w, w / ratio)
-        } else {
-            (h * ratio, h)
-        };
+        let (tw, th) = picture_size(pic, w, h, fit);
         if tw + 0.5 < w || th + 0.5 < h {
             let bg = crate::ambient::background(pic);
             // 整像素内区由不透明视频覆盖。边缘仍绘制背景，保留亚像素混合。

@@ -1130,3 +1130,38 @@ fn subtitle_language_preference_and_hidden_restart() {
     assert!(p.state.paused && text_visible(&p));
     assert!(p.hint.as_ref().unwrap().0.contains("字幕载入失败"));
 }
+
+#[test]
+fn paused_subtitles_follow_fullscreen_controls_and_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.webm");
+    fixture(&path, RED);
+    std::fs::write(
+        path.with_extension("srt"),
+        "1\n00:00:00,000 --> 00:00:07,500\nTEXT\n\n",
+    )
+    .unwrap();
+    let mut p = Player::create("layout", dir.path().into(), vec![path]);
+    p.resize(960, 540);
+    let bottom = |p: &Player| {
+        let pic = p.session.as_ref()?.picture.as_ref()?;
+        let y = pic
+            .bgra
+            .chunks_exact(pic.width as usize * 4)
+            .rposition(|row| row.chunks_exact(4).any(|pixel| pixel[1] > 40))?;
+        Some((y + 1) * 540 / pic.height as usize)
+    };
+    wait_for(&mut p, |p| {
+        p.state.progress > 0.06 && bottom(p).is_some_and(|y| y > 460)
+    });
+    p.dispatch(Action::Pause);
+    p.dispatch(Action::Fullscreen);
+    wait_for(&mut p, |p| bottom(p).is_some_and(|y| y < 444));
+    p.dispatch(Action::Subtitles);
+    wait_for(&mut p, |p| bottom(p).is_none());
+    p.dispatch(Action::Subtitles);
+    wait_for(&mut p, |p| bottom(p).is_some_and(|y| y < 444));
+    p.dispatch(Action::ExitFullscreen);
+    wait_for(&mut p, |p| bottom(p).is_some_and(|y| y > 460));
+    assert!(p.state.paused);
+}

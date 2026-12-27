@@ -1,5 +1,6 @@
 mod decoder;
 mod details;
+mod text;
 mod timeline;
 mod tracks;
 use crate::{hdr::ToneMap, library::Library};
@@ -169,6 +170,7 @@ pub struct Session {
     step_speed: f64,
     decode: Decode,
     pending_tracks: Option<Tracks>,
+    text_layout: Option<text::TextLayout>,
 }
 
 fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
@@ -289,6 +291,7 @@ impl Session {
             step_speed: 1.,
             decode,
             pending_tracks: None,
+            text_layout: None,
         };
         s.apply(lib, opts);
         s.pause(paused)?;
