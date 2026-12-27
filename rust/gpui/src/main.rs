@@ -549,7 +549,8 @@ impl Render for Viewer {
                     .dispatch(Action::Scroll(f32::from(delta) as f64));
             }))
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, _| {
-                this.player.dispatch(Action::Files(files.paths().to_vec()));
+                this.player
+                    .dispatch(Action::DropFiles(files.paths().to_vec()));
             }))
             .when(header, |root| {
                 root.capture_any_mouse_down(|event, window, cx| {

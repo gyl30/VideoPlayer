@@ -55,6 +55,7 @@ pub enum Action {
     Surface(SurfaceEvent, f64, f64),
     Volume(u32),
     Files(Vec<PathBuf>),
+    DropFiles(Vec<PathBuf>),
     Hover(f64),
     Leave,
     Pointer(f64, f64),

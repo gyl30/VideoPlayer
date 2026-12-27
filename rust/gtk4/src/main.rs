@@ -540,7 +540,7 @@ fn bind_input(
             return false;
         };
         let paths = files.files().iter().filter_map(gio::File::path).collect();
-        session.borrow_mut().dispatch(Action::Files(paths));
+        session.borrow_mut().dispatch(Action::DropFiles(paths));
         true
     });
     window.add_controller(drop);

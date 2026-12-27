@@ -266,7 +266,7 @@ impl AppMain for App {
                         _ => None,
                     })
                     .collect();
-                self.player.dispatch(Command::Files(paths));
+                self.player.dispatch(Command::DropFiles(paths));
             }
             _ => {}
         }

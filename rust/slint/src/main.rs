@@ -298,6 +298,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(ui) = weak.upgrade() else { return };
         let mut player = player.borrow_mut();
         player.resize(ui.get_video_width() as u32, ui.get_video_height() as u32);
+        if let Some(action) = input.borrow_mut().dropped.take() {
+            player.dispatch(action);
+        }
         player.tick();
         if ui.get_full() != player.state().fullscreen {
             input.borrow_mut().pointer.cancel(|a| player.dispatch(a));

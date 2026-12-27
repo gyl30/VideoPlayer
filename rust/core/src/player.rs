@@ -64,6 +64,7 @@ pub struct Player {
     last_motion: Instant,
     last_save: Instant,
     start_at: StartFrom,
+    keep_bookmark: bool,
     failures: usize,
 }
 
@@ -107,6 +108,7 @@ impl Player {
             last_motion: Instant::now(),
             last_save: Instant::now(),
             start_at: StartFrom::Beginning,
+            keep_bookmark: false,
             failures: 0,
         };
         p.open_files(paths);
@@ -220,19 +222,25 @@ impl Player {
         self.hint = Some((text.into(), Instant::now()));
         self.dirty = true;
     }
-    pub(crate) fn save(&mut self) {
-        if let Some(s) = &self.session
-            && s.ready
-            && s.position >= 10.
-            && let Some(i) = self.navigation_list()
-        {
-            let pos = if s.duration > 1. && s.position >= s.duration - 30. {
-                0
-            } else {
-                s.position as u64
-            };
-            self.lib.lists[i].positions.insert(s.path.clone(), pos);
+    fn update_progress(&mut self) -> bool {
+        let (Some(s), Some(i)) = (&self.session, self.navigation_list()) else {
+            return false;
+        };
+        let finished = s.duration > 1. && s.position >= s.duration - 2.;
+        if !s.ready || (self.keep_bookmark && !finished && s.position < 10.) {
+            return false;
         }
+        self.keep_bookmark = false;
+        let positions = &mut self.lib.lists[i].positions;
+        let pos = s.position as u64;
+        if finished || pos == 0 {
+            positions.remove(&s.path).is_some()
+        } else {
+            positions.insert(s.path.clone(), pos) != Some(pos)
+        }
+    }
+    pub(crate) fn save(&mut self) {
+        self.update_progress();
         self.persist();
     }
     pub(crate) fn persist(&mut self) {
@@ -294,6 +302,7 @@ impl Player {
         self.opts.sub_delay = 0;
         self.opts.audio_delay = 0;
         self.start_at = start_at;
+        self.keep_bookmark = false;
         let sub = library::subtitles(&path).into_iter().next();
         self.start(path, sub, false);
     }
@@ -333,14 +342,23 @@ impl Player {
         }
     }
     fn advance(&mut self, forward: bool, automatic: bool) {
-        let source = self.navigation_list();
+        let next = self.navigation_list().and_then(|i| {
+            self.lib.lists[i]
+                .adjacent(self.lib.order, forward, automatic)
+                .map(|row| (i, row))
+        });
         if automatic {
+            if let Some((i, row)) = next
+                && self.lib.lists[i].selected == row
+            {
+                self.keep_bookmark = false;
+                self.seek(0.);
+                return;
+            }
             // EOS 已清除断点，停止旧会话时不要再写回它的进度。
             self.session = None;
         }
-        if let Some(i) = source
-            && let Some(row) = self.lib.lists[i].adjacent(self.lib.order, forward, automatic)
-        {
+        if let Some((i, row)) = next {
             self.lib.lists[i].selected = row;
             self.play_selected(i, StartFrom::Beginning)
         } else if automatic {
@@ -359,19 +377,19 @@ impl Player {
                     self.lib.history.record(&s.path, self.lib.lists[i].id);
                 }
                 let speed = self.lib.rate();
+                let saved = source
+                    .and_then(|i| self.lib.lists[i].positions.get(&s.path))
+                    .copied()
+                    .unwrap_or_default() as f64;
+                let can_resume = saved >= 10. && (s.duration <= 1. || saved < s.duration - 30.);
                 let t = match std::mem::take(&mut self.start_at) {
-                    StartFrom::Beginning => 0.,
+                    StartFrom::Beginning => {
+                        self.keep_bookmark = can_resume;
+                        0.
+                    }
                     StartFrom::Restore(position) => position,
-                    StartFrom::Resume => source.map_or(0., |i| {
-                        let positions = &mut self.lib.lists[i].positions;
-                        let t = *positions.get(&s.path).unwrap_or(&0) as f64;
-                        if t < 10. || (s.duration > 1. && t >= s.duration - 30.) {
-                            positions.remove(&s.path);
-                            0.
-                        } else {
-                            t
-                        }
-                    }),
+                    StartFrom::Resume if can_resume => saved,
+                    StartFrom::Resume => 0.,
                 };
                 let seek = if t > 0. || speed != 1. {
                     s.seek(t, speed)
@@ -389,8 +407,10 @@ impl Player {
                     self.seek(a);
                     return;
                 }
-                if let Some(i) = source {
-                    self.lib.lists[i].positions.remove(&s.path);
+                if let Some(i) = source
+                    && self.lib.lists[i].positions.remove(&s.path).is_some()
+                {
+                    self.persist();
                 }
                 self.advance(true, true);
             }
@@ -481,6 +501,9 @@ impl Player {
                 #[cfg(target_os = "linux")]
                 if let Some(service) = &self.desktop.service {
                     service.seeked(s.position)
+                }
+                if self.update_progress() {
+                    self.persist();
                 }
                 self.dirty = true
             }
@@ -687,9 +710,10 @@ impl Player {
             Step(forward) => self.step(forward),
             LoopMark => self.mark(),
             Screenshot => self.screenshot(),
-            Open => self.choose(Picker::Files),
-            Folder => self.choose(Picker::Folder),
+            Open => self.choose(Picker::AppendFiles(self.lib.list().id)),
+            Folder => self.choose(Picker::AppendFolder(self.lib.list().id)),
             Files(p) => self.open_files(p),
+            DropFiles(p) => self.drop_files(p),
             Toggle | Play | Pause => {
                 if let Some(s) = &mut self.session {
                     if let Err(e) = s.pause(!s.paused) {
@@ -697,8 +721,6 @@ impl Player {
                     } else if s.paused {
                         self.save()
                     }
-                } else if self.lib.list().files.is_empty() {
-                    self.choose(Picker::Files)
                 } else {
                     self.play_selected(self.lib.active, StartFrom::Resume)
                 }

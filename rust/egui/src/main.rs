@@ -140,7 +140,7 @@ impl Viewer {
             (input.events.clone(), files)
         });
         if !files.is_empty() {
-            self.player.dispatch(Action::Files(files));
+            self.player.dispatch(Action::DropFiles(files));
         }
         for event in events {
             let action = match event {

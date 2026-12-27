@@ -46,6 +46,9 @@ impl WindowInput {
             self.events
                 .handle(&event, self.viewport, self.scale.max(1.), player);
         }
+        if let Some(action) = self.events.dropped.take() {
+            player.dispatch(action);
+        }
     }
 }
 

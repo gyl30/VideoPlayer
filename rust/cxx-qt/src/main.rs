@@ -339,9 +339,9 @@ impl ffi::Controller {
     }
 
     fn files(self: Pin<&mut Self>, paths: Vec<String>) {
-        self.rust_mut()
-            .player
-            .dispatch(Action::Files(paths.into_iter().map(Into::into).collect()));
+        self.rust_mut().player.dispatch(Action::DropFiles(
+            paths.into_iter().map(Into::into).collect(),
+        ));
     }
 
     fn key(self: Pin<&mut Self>, name: String, text: String) {

@@ -1,3 +1,5 @@
+#[path = "../../desktop/drops.rs"]
+mod drops;
 mod title;
 use iced::{
     ContentFit, Element, Event, Fill, Point, Size, Subscription, Task, Theme, event, keyboard,
@@ -33,6 +35,7 @@ fn track(theme: &Theme, status: slider::Status, colors: ui::Colors, seek: bool) 
 
 struct Viewer {
     player: Player,
+    dropped: drops::FileDrop,
     access: Bridge,
     caption: title::Caption,
     window: Option<window::Id>,
@@ -47,6 +50,7 @@ struct Viewer {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    DroppedFile(std::path::PathBuf),
     Opened(window::Id, Size),
     Backend(bool, Option<u32>),
     Resize(Size),
@@ -64,9 +68,7 @@ fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message
     match event {
         Event::Window(window::Event::Opened { size, .. }) => Some(Message::Opened(id, size)),
         Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
-        Event::Window(window::Event::FileDropped(path)) => {
-            Some(Message::Send(Action::Files(vec![path])))
-        }
+        Event::Window(window::Event::FileDropped(path)) => Some(Message::DroppedFile(path)),
         Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
         Event::Mouse(mouse::Event::CursorLeft) => Some(Message::Surface(
@@ -142,6 +144,7 @@ impl Viewer {
     fn new() -> Self {
         Self {
             player: Player::new("iced"),
+            dropped: Default::default(),
             access: Bridge::default(),
             caption: Default::default(),
             window: None,
@@ -191,7 +194,11 @@ impl Viewer {
         let was_full = self.player.state().fullscreen;
         let was_top = self.player.state().on_top;
         match message {
+            Message::DroppedFile(path) => self.dropped.push(path),
             Message::Tick => {
+                if let Some(action) = self.dropped.take() {
+                    self.player.dispatch(action);
+                }
                 self.player.resize_in_window(
                     self.content_width() as u32,
                     self.video_height() as u32,

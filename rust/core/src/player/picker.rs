@@ -4,8 +4,6 @@ use std::{path::PathBuf, sync::mpsc};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Picker {
-    Files,
-    Folder,
     Subtitle,
     AppendFiles(ListId),
     AppendFolder(ListId),
@@ -20,12 +18,12 @@ impl Picker {
     fn pick(self) -> Option<Vec<PathBuf>> {
         let dialog = rfd::FileDialog::new();
         match self {
-            Self::Folder | Self::AppendFolder(_) => dialog.pick_folder().map(|p| vec![p]),
+            Self::AppendFolder(_) => dialog.pick_folder().map(|p| vec![p]),
             Self::Subtitle => dialog
                 .add_filter("字幕", library::SUBS)
                 .pick_file()
                 .map(|p| vec![p]),
-            Self::Files | Self::AppendFiles(_) => dialog
+            Self::AppendFiles(_) => dialog
                 .add_filter("媒体文件", library::MEDIA)
                 .add_filter("所有文件", &["*"])
                 .pick_files(),
@@ -38,7 +36,7 @@ impl Picker {
                 target: Some(id),
                 paths: library::collect(paths),
             },
-            _ => Selection {
+            Self::Subtitle => Selection {
                 target: None,
                 paths,
             },
@@ -73,6 +71,30 @@ impl Player {
         let Some(id) = target else {
             return self.open_files(paths);
         };
+        self.append_files(id, paths);
+    }
+
+    pub(super) fn drop_files(&mut self, paths: Vec<PathBuf>) {
+        let subtitle = paths
+            .iter()
+            .find(|p| library::SUBS.contains(&library::extension(p).as_str()))
+            .cloned();
+        let files = library::collect(
+            paths
+                .into_iter()
+                .filter(|p| p.is_dir() || library::media(p))
+                .collect(),
+        );
+        if !files.is_empty() {
+            self.append_files(self.lib.list().id, files);
+        } else if self.has_video()
+            && let Some(path) = subtitle
+        {
+            self.open_files(vec![path]);
+        }
+    }
+
+    fn append_files(&mut self, id: ListId, paths: Vec<PathBuf>) {
         let Some(i) = self.lib.index_of(id) else {
             return self.toast("目标播放列表已删除，未添加文件");
         };

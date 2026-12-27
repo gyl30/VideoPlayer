@@ -31,7 +31,7 @@ pub fn argument(s: &str) -> Option<PathBuf> {
     path.canonicalize().ok()
 }
 
-fn media(path: &Path) -> bool {
+pub fn media(path: &Path) -> bool {
     let ext = extension(path);
     if !MEDIA.contains(&ext.as_str()) || !path.is_file() {
         return false;
@@ -57,12 +57,21 @@ pub fn collect(paths: Vec<PathBuf>) -> Vec<PathBuf> {
             files.extend(
                 walkdir::WalkDir::new(p)
                     .into_iter()
+                    .filter_entry(|e| {
+                        e.depth() == 0 || !e.file_name().as_encoded_bytes().starts_with(b".")
+                    })
                     .filter_map(Result::ok)
                     .filter(|e| e.file_type().is_file() && media(e.path()))
                     .map(|e| e.into_path()),
             );
-            files[start..].sort_by(|a, b| a.file_name().cmp(&b.file_name()).then(a.cmp(b)));
-        } else if media(&p) {
+            files[start..].sort_by_cached_key(|path| {
+                use gst::glib::CollationKey;
+                (
+                    CollationKey::from(path.file_name().unwrap_or_default().to_string_lossy()),
+                    CollationKey::from(path.to_string_lossy()),
+                )
+            });
+        } else if p.is_file() && !SUBS.contains(&extension(&p).as_str()) {
             files.push(p)
         }
     }
@@ -99,7 +108,11 @@ pub fn subtitles(p: &Path) -> Vec<PathBuf> {
                     })
         })
         .collect();
-    files.sort();
+    files.sort_by(|a, b| {
+        (a.file_stem() != p.file_stem())
+            .cmp(&(b.file_stem() != p.file_stem()))
+            .then(a.cmp(b))
+    });
     files
 }
 
@@ -316,7 +329,7 @@ pub struct Library {
 impl Default for Library {
     fn default() -> Self {
         Self {
-            lists: vec![List::new("默认播放列表".into())],
+            lists: vec![List::new("默认列表".into())],
             active: 0,
             history: History::default(),
             order: Order::Once,

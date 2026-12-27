@@ -911,3 +911,142 @@ fn subtitle_failure_before_ready_preserves_resume_and_explicit_seek() {
     fail_before_ready(&mut p);
     assert!(p.state().paused && (p.times().0 - 24.).abs() < 0.1);
 }
+
+#[test]
+fn explicit_open_uses_content_while_scans_skip_hidden_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let video = dir.join("无扩展名");
+    fixture(&video, RED);
+    let p = Player::create("open_any", dir.into(), vec![video.clone()]);
+    assert_eq!(p.state.title, "无扩展名");
+    let visible = dir.join("正片.webm");
+    std::fs::create_dir(dir.join(".cache")).unwrap();
+    for path in [
+        visible.clone(),
+        dir.join(".隐藏.webm"),
+        dir.join(".cache/a.webm"),
+    ] {
+        std::fs::copy(&video, path).unwrap();
+    }
+    assert_eq!(library::collect(vec![dir.to_owned()]), [visible]);
+}
+
+#[test]
+fn subtitles_prefer_an_untagged_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for name in ["影片.srt", "影片.ZH.ass", "影片.2.srt"] {
+        std::fs::write(dir.join(name), []).unwrap();
+    }
+    assert_eq!(
+        library::subtitles(&dir.join("影片.mp4")),
+        [dir.join("影片.srt"), dir.join("影片.ZH.ass")]
+    );
+}
+
+#[test]
+fn paused_seeks_update_history_and_do_not_revive_an_old_bookmark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("episode.webm");
+    fixture(&video, &RED.replace("buffers=120", "buffers=900"));
+    let create = || Player::create("progress", tmp.path().into(), vec![video.clone()]);
+    let saved = || {
+        Library::load(tmp.path())
+            .list()
+            .positions
+            .get(&video)
+            .copied()
+            .unwrap_or_default()
+    };
+    let mut p = create();
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
+    p.dispatch(Action::Pause);
+    p.seek(20.);
+    assert_eq!(saved(), 20);
+    drop(p);
+    let mut p = create();
+    wait_for(&mut p, |p| p.has_video() && p.times().0 >= 20.);
+    p.dispatch(Action::Pause);
+    p.seek(4.);
+    assert_eq!(saved(), 4);
+    p.seek(42.);
+    assert_eq!(saved(), 42);
+    p.seek(59.);
+    assert_eq!(saved(), 0);
+    p.seek(18.);
+    p.seek(0.);
+    drop(p);
+    let mut p = create();
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
+    assert!(p.times().0 < 2.);
+}
+
+#[test]
+fn repeat_one_preserves_sync_delays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("repeat.webm");
+    fixture(&video, RED);
+    let mut p = Player::create("repeat", tmp.path().into(), vec![video]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 7.);
+    p.lib.set_order(Order::One);
+    p.dispatch(Action::AudioDelay(200));
+    p.seek(7.8);
+    wait_for(&mut p, |p| p.has_video() && p.times().0 < 2.);
+    assert_eq!(p.opts.audio_delay, 200);
+}
+
+#[test]
+fn media_drops_only_append_and_preserve_playback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let [first, next, ignored, sub] =
+        ["first.webm", "next.webm", "notes.txt", "other.srt"].map(|name| dir.join(name));
+    fixture(&first, RED);
+    std::fs::copy(&first, &next).unwrap();
+    std::fs::write(&ignored, []).unwrap();
+    std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:03,000\n字幕\n").unwrap();
+    let mut p = Player::create("drops", dir.into(), vec![]);
+    p.dispatch(Action::DropFiles(vec![first.clone(), ignored.clone()]));
+    assert!(!p.state.playing);
+    assert_eq!(Library::load(dir).list().files, [first.clone()]);
+    p.dispatch(Action::Play);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Pause);
+    p.dispatch(Action::DropFiles(vec![
+        sub.clone(),
+        next.clone(),
+        first.clone(),
+    ]));
+    assert_eq!(Library::load(dir).list().files, [first, next]);
+    assert!(p.state.paused && p.state.can_next);
+    assert_eq!(p.state.title, "first.webm");
+    assert!(p.session.as_ref().unwrap().sub.is_none());
+    p.dispatch(Action::DropFiles(vec![ignored, sub]));
+    wait_for(&mut p, |p| {
+        p.has_video() && p.session.as_ref().unwrap().sub.is_some()
+    });
+    assert!(p.state.paused);
+}
+
+#[test]
+fn passing_by_preserves_a_bookmark_until_a_new_position_is_resumable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let [a, b] = ["a.webm", "b.webm"].map(|name| dir.join(name));
+    fixture(&a, &RED.replace("buffers=120", "buffers=900"));
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("pass_by", dir.into(), vec![a.clone(), b]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
+    p.seek(20.);
+    for (pos, expected) in [(4., 20), (15., 15)] {
+        p.dispatch(Action::Next);
+        p.dispatch(Action::Previous);
+        wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
+        assert!(p.times().0 < 5.);
+        p.dispatch(Action::Pause);
+        p.seek(pos);
+        p.dispatch(Action::Stop);
+        assert_eq!(Library::load(dir).list().positions[&a], expected);
+    }
+}

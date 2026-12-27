@@ -114,7 +114,7 @@ fn main() -> tauri::Result<()> {
                     .state::<Mutex<Player>>()
                     .lock()
                     .unwrap()
-                    .dispatch(Action::Files(paths.clone()));
+                    .dispatch(Action::DropFiles(paths.clone()));
             }
         })
         .run(tauri_macros::generate_context!())

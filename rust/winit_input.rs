@@ -11,6 +11,8 @@ use winit::{
 mod caption;
 #[path = "desktop/chrome.rs"]
 pub mod chrome;
+#[path = "desktop/drops.rs"]
+mod drops;
 #[path = "desktop/pointer.rs"]
 mod pointer;
 use pointer::Pointer;
@@ -34,6 +36,7 @@ impl Viewport {
 #[derive(Default)]
 pub struct Input {
     keyboard: Keyboard,
+    pub dropped: drops::FileDrop,
     pub chrome: chrome::Chrome,
     cursor_hidden: bool,
     pub pointer: Pointer,
@@ -63,7 +66,7 @@ impl Input {
         let editing = player.text_input();
         let mut send = |action| player.dispatch(action);
         match event {
-            WindowEvent::DroppedFile(path) => send(Action::Files(vec![path.clone()])),
+            WindowEvent::DroppedFile(path) => self.dropped.push(path.clone()),
             WindowEvent::MouseWheel { delta, .. } if self.cursor.1 >= inset => {
                 send(Action::Scroll(match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,

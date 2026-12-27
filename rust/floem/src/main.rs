@@ -1,3 +1,5 @@
+#[path = "../../desktop/drops.rs"]
+mod drops;
 mod title;
 use std::{sync::Arc, time::Duration};
 
@@ -118,6 +120,7 @@ struct Session {
 struct Panel {
     state: RwSignal<State>,
     actions: Actions,
+    dropped: RwSignal<drops::FileDrop>,
     frame: RwSignal<Option<Image>>,
     picture: ViewId,
     composing: RwSignal<bool>,
@@ -152,6 +155,9 @@ impl Session {
             let Some(actions) = panel.actions.try_update(std::mem::take) else {
                 return;
             };
+            if let Some(action) = panel.dropped.try_update(drops::FileDrop::take).flatten() {
+                self.player.dispatch(action);
+            }
             for action in actions {
                 self.player.dispatch(action);
             }
@@ -249,6 +255,7 @@ impl Session {
         let panel = Panel {
             state: create_rw_signal(self.player.state().clone()),
             actions: create_rw_signal(Vec::new()),
+            dropped: create_rw_signal(Default::default()),
             frame: create_rw_signal(self.frame.clone()),
             picture: ViewId::new(),
             composing: create_rw_signal(false),
@@ -378,7 +385,7 @@ impl Session {
             })
             .on_event_stop(EventListener::DroppedFile, move |event| {
                 if let Event::DroppedFile(drop) = event {
-                    dispatch(actions, Action::Files(vec![drop.path.clone()]));
+                    panel.dropped.update(|files| files.push(drop.path.clone()));
                 }
             })
             .on_event_stop(EventListener::PointerWheel, move |event| {

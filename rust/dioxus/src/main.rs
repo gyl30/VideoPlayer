@@ -93,7 +93,7 @@ fn app() -> Element {
             ondrop: move |event| {
                 event.prevent_default();
                 let files = event.files().into_iter().map(|f| f.path()).collect();
-                player.write().dispatch(Action::Files(files));
+                player.write().dispatch(Action::DropFiles(files));
             },
             canvas {
                 role: "img", aria_live: "polite", aria_label: "{status.accessible_text}",
