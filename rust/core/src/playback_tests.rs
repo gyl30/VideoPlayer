@@ -1443,3 +1443,16 @@ fn forwarded_file_waits_for_playlist_name_and_uses_the_confirmed_list() {
     assert_eq!(saved.list().files, [file]);
     assert!(saved.lists[0].files.is_empty());
 }
+
+#[test]
+fn stop_after_open_uri_applies_to_the_new_track_in_the_same_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("转发.webm");
+    fixture(&file, RED);
+    let mut p = Player::create("launch_stop", dir.path().into(), vec![]);
+    p.receive_launch(vec![file]);
+    p.dispatch(Action::Stop);
+    p.tick();
+    assert!(!p.state().playing);
+    assert!(p.session.is_none());
+}

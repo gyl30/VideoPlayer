@@ -140,15 +140,19 @@ impl Player {
             return self.toast("待打开的文件请求过多");
         }
         self.pending_launches.push(paths);
+        self.open_pending_launches();
     }
 
     pub(super) fn poll_launches(&mut self) {
-        use crate::menu::Panel;
-
+        self.open_pending_launches();
         for paths in self.desktop.drain() {
             self.receive_launch(paths);
         }
-        // 编辑器和弹窗持有列表快照，等它们关闭再切换媒体。
+    }
+
+    fn open_pending_launches(&mut self) {
+        use crate::menu::Panel;
+
         if self.dialog.is_some() || !matches!(self.menu.panel, Panel::Closed | Panel::List) {
             return;
         }
