@@ -44,7 +44,7 @@ impl Marquee {
 }
 
 impl Canvas {
-    fn title_icon(&self, mut rgba: Vec<u8>, size: i32, x: f64, y: f64) -> Result<()> {
+    pub(super) fn title_icon(&self, mut rgba: Vec<u8>, size: i32, x: f64, y: f64) -> Result<()> {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             let [r, g, b, a] = *pixel;
             let premultiply = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;

@@ -31,6 +31,7 @@ pub struct WindowInput {
     pub on_top: bool,
     pub(super) scale: f64,
     pub editing: bool,
+    pub intercept_close: bool,
     pub wayland: bool,
     pub xid: Option<u32>,
     pub events: winit_input::Input,
@@ -44,7 +45,7 @@ impl WindowInput {
     pub fn dispatch(&mut self, player: &mut Player) {
         for event in self.pending.drain(..) {
             if matches!(event, WindowEvent::CloseRequested) {
-                player.exit_fullscreen_on_close();
+                player.handle_close_request();
             } else {
                 self.events
                     .handle(&event, self.viewport, self.scale.max(1.), player);
@@ -203,7 +204,7 @@ impl ApplicationHandler<MasonryUserEvent> for Desktop {
         }
         match event {
             _ if captured => {}
-            WindowEvent::CloseRequested if self.driver.input.borrow().viewport.fullscreen => {
+            WindowEvent::CloseRequested if self.driver.input.borrow().intercept_close => {
                 self.driver.input.borrow_mut().pending.push(event);
                 return;
             }

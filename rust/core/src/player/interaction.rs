@@ -63,11 +63,15 @@ impl Player {
             None
         };
     }
-    pub fn exit_fullscreen_on_close(&mut self) -> bool {
-        if !self.state.fullscreen {
+    pub fn handle_close_request(&mut self) -> bool {
+        if self.menu.panel == Panel::Help {
+            self.show(Panel::Closed);
+            self.sync();
+        } else if self.state.fullscreen {
+            self.dispatch(Action::ExitFullscreen);
+        } else {
             return false;
         }
-        self.dispatch(Action::ExitFullscreen);
         true
     }
 

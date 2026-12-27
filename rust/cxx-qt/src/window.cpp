@@ -244,10 +244,9 @@ class Window final : public QWidget
 
     void closeEvent(QCloseEvent* event) override
     {
-        if (isFullScreen())
+        if (controller.handle_close_request())
         {
             event->ignore();
-            send(Command::ExitFullscreen);
             return;
         }
         QWidget::closeEvent(event);

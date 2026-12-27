@@ -195,7 +195,7 @@ impl Viewer {
         let was_top = self.player.state().on_top;
         match message {
             Message::CloseRequested(id) => {
-                if !self.player.exit_fullscreen_on_close() {
+                if !self.player.handle_close_request() {
                     return window::close(id);
                 }
             }

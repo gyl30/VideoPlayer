@@ -430,7 +430,7 @@ impl eframe::App for Viewer {
                 }
             }
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.player.exit_fullscreen_on_close() {
+        if ctx.input(|i| i.viewport().close_requested()) && self.player.handle_close_request() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.input(ctx);

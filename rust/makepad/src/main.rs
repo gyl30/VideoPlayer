@@ -202,9 +202,8 @@ impl AppMain for App {
         match event {
             Event::Startup => self.timer = cx.start_interval(0.033),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            Event::WindowCloseRequested(request) if self.player.state().fullscreen => {
+            Event::WindowCloseRequested(request) if self.player.handle_close_request() => {
                 request.accept_close.set(false);
-                self.player.dispatch(Command::ExitFullscreen);
             }
             Event::Actions(actions) => self.buttons(actions),
             Event::KeyDown(key) => self.player.dispatch(Command::Key(key_name(key))),
@@ -449,7 +448,7 @@ impl App {
         }
     }
 
-    fn title_action(&self, cx: &mut Cx, button: title::Button) {
+    fn title_action(&mut self, cx: &mut Cx, button: title::Button) {
         let id = CxWindowPool::id_zero();
         match button {
             title::Button::Minimize => cx.push_unique_platform_op(CxOsOp::MinimizeWindow(id)),
@@ -457,7 +456,8 @@ impl App {
                 cx.push_unique_platform_op(CxOsOp::RestoreWindow(id))
             }
             title::Button::Maximize => cx.push_unique_platform_op(CxOsOp::MaximizeWindow(id)),
-            title::Button::Close => cx.quit(),
+            title::Button::Close if !self.player.handle_close_request() => cx.quit(),
+            title::Button::Close => {}
         }
     }
 
@@ -495,7 +495,7 @@ impl App {
     #[cfg(target_os = "linux")]
     fn sync_window_events(&mut self) {
         if close::take_request() {
-            self.player.exit_fullscreen_on_close();
+            self.player.handle_close_request();
         }
         if let Some(target) = &mut self.drop_target {
             match target.poll(player_core::accepts_drop) {
@@ -668,6 +668,12 @@ impl App {
             self.ui.redraw(cx);
         }
         let state = self.player.state();
+        #[cfg(target_os = "linux")]
+        if self.previous.intercepts_close() != state.intercepts_close()
+            && let Some(xid) = main_xid()
+        {
+            close::intercept(xid, state.intercepts_close());
+        }
         if self.top != state.on_top || self.fullscreen != state.fullscreen {
             self.top = state.on_top;
             self.fullscreen = state.fullscreen;
@@ -725,7 +731,6 @@ impl App {
         let Some(xid) = main_xid() else {
             return;
         };
-        close::set_fullscreen(xid, self.fullscreen);
         if let Err(error) = player_x11::set_fullscreen_xid(xid, self.fullscreen)
             .and_then(|()| player_x11::set_above_xid(xid, self.top))
         {

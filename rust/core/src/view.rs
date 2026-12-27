@@ -1,5 +1,6 @@
 mod empty;
 mod help;
+pub(crate) use help::HelpWindow;
 mod info;
 mod menu;
 mod playlist;

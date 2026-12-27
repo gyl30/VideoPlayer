@@ -71,6 +71,7 @@ impl App {
         }
         input.request = self.player.take_window_request();
         input.editing = self.player.text_input();
+        input.intercept_close = self.player.state().intercepts_close();
         if input.wayland && self.player.state().on_top {
             self.player.on_top_failed();
         }

@@ -114,7 +114,7 @@ fn main() -> tauri::Result<()> {
                     .state::<Mutex<Player>>()
                     .lock()
                     .unwrap()
-                    .exit_fullscreen_on_close()
+                    .handle_close_request()
             {
                 api.prevent_close();
             }

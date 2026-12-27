@@ -58,6 +58,10 @@ pub struct State {
     pub focus: Option<Control>,
 }
 impl State {
+    pub fn intercepts_close(&self) -> bool {
+        self.help_open || self.fullscreen
+    }
+
     pub fn slider_volume(&self) -> u32 {
         self.volume.min(100)
     }

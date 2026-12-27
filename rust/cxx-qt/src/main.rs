@@ -69,7 +69,6 @@ mod ffi {
     }
 
     enum Command {
-        ExitFullscreen,
         Move,
         Down,
         Up,
@@ -111,6 +110,7 @@ mod ffi {
             pressed: usize,
         ) -> Caption;
         fn resize_edges(self: &Controller, x: f64, y: f64, width: f64, height: f64) -> u8;
+        fn handle_close_request(self: Pin<&mut Controller>) -> bool;
         fn activate(self: Pin<&mut Controller>, index: usize);
         fn dispatch(self: Pin<&mut Controller>, command: Command, x: f64, y: f64);
         fn files(self: Pin<&mut Controller>, paths: Vec<String>);
@@ -311,6 +311,10 @@ impl ffi::Controller {
         }
     }
 
+    fn handle_close_request(self: Pin<&mut Self>) -> bool {
+        self.rust_mut().player.handle_close_request()
+    }
+
     fn activate(self: Pin<&mut Self>, index: usize) {
         if let Some(c) = ui::controls().nth(index)
             && c.enabled(self.rust().player.state())
@@ -324,7 +328,6 @@ impl ffi::Controller {
         use ui::SurfaceEvent as E;
         let surface = |event| Action::Surface(event, x, y);
         let action = match command {
-            C::ExitFullscreen => Action::ExitFullscreen,
             C::Move => surface(E::Move),
             C::Down => surface(E::Down),
             C::Up => surface(E::Up),

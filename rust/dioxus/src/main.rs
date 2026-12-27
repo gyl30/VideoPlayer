@@ -30,7 +30,7 @@ fn app() -> Element {
             ..
         } = event
             && *window_id == closing.id()
-            && player.write().exit_fullscreen_on_close()
+            && player.write().handle_close_request()
         {
             closing.set_close_behavior(desktop::WindowCloseBehaviour::WindowHides);
         }
@@ -96,10 +96,12 @@ fn app() -> Element {
                 }
                 if snapshot.fullscreen != state.peek().fullscreen {
                     window.set_fullscreen(snapshot.fullscreen);
-                    if !snapshot.fullscreen {
-                        window.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
-                        window.set_visible(true);
-                    }
+                }
+                if (state.peek().help_open && !snapshot.help_open)
+                    || (state.peek().fullscreen && !snapshot.fullscreen)
+                {
+                    window.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
+                    window.set_visible(true);
                 }
                 if snapshot.on_top != state.peek().on_top {
                     window.set_always_on_top(snapshot.on_top);

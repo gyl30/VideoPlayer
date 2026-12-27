@@ -1,5 +1,5 @@
 // Makepad 1.0 收到 WM_PROTOCOLS 就销毁窗口，不发送 WindowCloseRequested。
-// 在它唯一的 Xlib 连接上保留原转换器，只取走全屏主窗口的关闭请求。
+// 在它唯一的 Xlib 连接上保留原转换器，只在帮助或全屏打开时拦截主窗口的关闭请求。
 use makepad_widgets::makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
 use std::sync::{
     OnceLock,
@@ -14,10 +14,10 @@ struct Protocols {
 }
 
 static PROTOCOLS: OnceLock<Option<Protocols>> = OnceLock::new();
-static FULLSCREEN: AtomicU32 = AtomicU32::new(0);
+static TARGET: AtomicU32 = AtomicU32::new(0);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-pub fn set_fullscreen(window: u32, enabled: bool) {
+pub fn intercept(window: u32, enabled: bool) {
     if enabled {
         PROTOCOLS.get_or_init(|| {
             let app = get_xlib_app_global();
@@ -37,7 +37,7 @@ pub fn set_fullscreen(window: u32, enabled: bool) {
             })
         });
     }
-    FULLSCREEN.store(if enabled { window } else { 0 }, Ordering::Release);
+    TARGET.store(if enabled { window } else { 0 }, Ordering::Release);
 }
 
 pub fn take_request() -> bool {
@@ -50,7 +50,7 @@ unsafe extern "C" fn convert(display: *mut Display, event: *mut XEvent, wire: *m
     };
     // Xlib 在调用期间提供有效缓冲区。原转换器成功后才读取 ClientMessage。
     let ok = unsafe { (handler.convert)(display, event, wire) };
-    let window = FULLSCREEN.load(Ordering::Acquire);
+    let window = TARGET.load(Ordering::Acquire);
     if ok == xlib::False || window == 0 {
         return ok;
     }

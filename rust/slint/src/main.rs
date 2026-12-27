@@ -298,7 +298,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let input = bind_input(&viewer, player.clone());
     let session = player.clone();
     viewer.window().on_close_requested(move || {
-        if session.borrow_mut().exit_fullscreen_on_close() {
+        if session.borrow_mut().handle_close_request() {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
             slint::CloseRequestResponse::HideWindow

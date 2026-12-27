@@ -2,29 +2,46 @@ use super::{Canvas, Layout, Player, Result, pango};
 use crate::menu::Menu;
 use player_ui::{SurfaceEvent, layout::BAR_HEIGHT, title};
 
-const TITLE: f64 = 44.;
+#[derive(Default)]
+pub(crate) struct HelpWindow {
+    position: Option<(f64, f64)>,
+    drag: Option<Drag>,
+    close_hover: bool,
+}
+
+enum Drag {
+    Title { x: f64, y: f64 },
+    Scrollbar(f64),
+}
+
+const CLOSE: f64 = 44.;
 const ROW: f64 = 34.;
 
 impl Layout {
     pub(super) fn help_dialog(p: &Player, width: f64, height: f64) -> Self {
         let w = width.min(520.);
         let h = height.min(420.);
+        let title = f64::from(title::Layout::for_theme(&p.lib.theme).height);
         let center = if p.state.fullscreen {
             f64::from(p.size.1) / 2.
         } else {
-            let title = title::Layout::for_theme(&p.lib.theme).height;
-            (height + f64::from(BAR_HEIGHT) - f64::from(title)) / 2.
+            (height + f64::from(BAR_HEIGHT) - title) / 2.
         };
-        let top = (center - h / 2.).clamp(0., height - h);
+        let (left, top) = p
+            .menu
+            .help
+            .position
+            .unwrap_or(((width - w) / 2., center - h / 2.));
+        let top = top.clamp(0., height - h);
         Self {
-            capacity: ((h - TITLE) / ROW).floor().max(1.) as usize,
-            x: (width - w) / 2.,
+            capacity: ((h - title) / ROW).floor().max(1.) as usize,
+            x: left.clamp(0., width - w),
             splitter: None,
             w,
             h: top + h,
             surface_width: width,
             surface_height: f64::from(p.size.1),
-            rows_top: TITLE,
+            rows_top: title,
             row: ROW,
             top,
             offset: 0.,
@@ -32,20 +49,20 @@ impl Layout {
     }
     pub(crate) fn close_help(&self, x: f64, y: f64) -> bool {
         let right = self.x + self.w;
-        self.x_range(right - TITLE, right).contains(&x)
-            && (self.top..self.top + TITLE).contains(&(y * self.surface_height))
+        self.x_range(right - CLOSE, right).contains(&x)
+            && (self.top..self.top + self.rows_top).contains(&(y * self.surface_height))
     }
 
     fn scrollbar(&self, menu: &Menu) -> Option<Scrollbar> {
         let count = menu.rows_cache.as_ref()?.len();
         let last = count.checked_sub(self.capacity)?;
-        let length = self.h - self.top - TITLE - 8.;
+        let length = self.h - self.top - self.rows_top - 8.;
         if last == 0 || length < 30. {
             return None;
         }
         let size = (length * self.capacity as f64 / count as f64).max(28.);
         let step = (length - size) / last as f64;
-        let start = self.top + TITLE + 4.;
+        let start = self.top + self.rows_top + 4.;
         Some(Scrollbar {
             start,
             top: start + step * menu.scroll as f64,
@@ -62,35 +79,56 @@ impl Layout {
         x: f64,
         y: f64,
     ) -> bool {
-        let Some(bar) = self.scrollbar(menu) else {
-            return false;
-        };
-        let y = y * self.surface_height;
+        let on_close = event != SurfaceEvent::Leave && self.close_help(x, y);
+        let changed = menu.help.close_hover != on_close;
+        menu.help.close_hover = on_close;
+        let (x, y) = (x * self.surface_width, y * self.surface_height);
         let right = self.x + self.w;
         match event {
             SurfaceEvent::Down
-                if self.x_range(right - 14., right).contains(&x)
-                    && (bar.start..self.h).contains(&y) =>
+                if (self.x..right - CLOSE).contains(&x)
+                    && (self.top..self.top + self.rows_top).contains(&y) =>
             {
-                menu.help_grab = Some(if (bar.top..bar.top + bar.size).contains(&y) {
-                    y - bar.top
-                } else {
-                    bar.size / 2.
+                menu.help.drag = Some(Drag::Title {
+                    x: x - self.x,
+                    y: y - self.top,
                 });
             }
-            SurfaceEvent::Move => {}
-            _ => {
-                menu.help_grab = None;
-                return false;
+            SurfaceEvent::Down if (right - 12. ..right).contains(&x) => {
+                if let Some(bar) = self.scrollbar(menu)
+                    && (bar.start..self.h).contains(&y)
+                {
+                    let grab = if (bar.top..bar.top + bar.size).contains(&y) {
+                        y - bar.top
+                    } else {
+                        bar.size / 2.
+                    };
+                    menu.help.drag = Some(Drag::Scrollbar(grab));
+                }
             }
+            SurfaceEvent::Move => {}
+            _ => menu.help.drag = None,
         }
-        let Some(grab) = menu.help_grab else {
-            return false;
-        };
-        let index = ((y - bar.start - grab) / bar.step).round() as usize;
-        let old = menu.scroll;
-        menu.scroll = index.min(bar.last);
-        menu.scroll != old
+        match menu.help.drag {
+            Some(Drag::Title {
+                x: grab_x,
+                y: grab_y,
+            }) => {
+                let position = (x - grab_x, y - grab_y);
+                menu.help.position = Some(position);
+                changed || position != (self.x, self.top)
+            }
+            Some(Drag::Scrollbar(grab)) => {
+                let Some(bar) = self.scrollbar(menu) else {
+                    return changed;
+                };
+                let index = ((y - bar.start - grab) / bar.step).round() as usize;
+                let old = menu.scroll;
+                menu.scroll = index.min(bar.last);
+                changed || menu.scroll != old
+            }
+            None => changed,
+        }
     }
 }
 
@@ -105,23 +143,34 @@ struct Scrollbar {
 impl Canvas {
     pub(super) fn help_dialog(&self, p: &Player, menu: &Menu, l: &Layout) -> Result<()> {
         let colors = p.state.colors();
+        let mid = l.top + l.rows_top / 2.;
         let right = l.x + l.w;
-        let table = l.top + TITLE;
+        let table = l.top + l.rows_top;
         let column = (l.w - 10.) / 2.;
         self.cr.save()?;
         self.cr.rectangle(l.x, l.top, l.w, l.h - l.top);
         self.cr.clip();
         self.block(l.x, l.top, l.w, l.h - l.top, colors.seek_row);
-        self.block(l.x, l.top, l.w, TITLE, colors.background);
-        self.text(
-            "快捷键说明",
-            l.x + 14.,
-            l.top + 22.,
-            l.w - 60.,
-            14.,
-            colors.text,
-        );
-        self.text("×", right - 31., l.top + 22., 28., 22., colors.text);
+        self.block(l.x, l.top, l.w, l.rows_top, colors.background);
+        self.text("快捷键说明", l.x + 14., mid, l.w - 60., 14., colors.text);
+        if menu.help.close_hover {
+            self.block(
+                right - CLOSE,
+                l.top,
+                CLOSE,
+                l.rows_top,
+                colors.splitter_border,
+            );
+        }
+        let size = if p.lib.theme == "macos" { 10 } else { 14 };
+        let icon = title::Button::Close.icon(&p.lib.theme, false);
+        let half = f64::from(size) / 2.;
+        self.title_icon(
+            icon.rgba(size),
+            size as i32,
+            right - CLOSE / 2. - half,
+            mid - half,
+        )?;
         let grid = colors.splitter_border;
         self.block(l.x + column, table, 1., l.h - table, grid);
         let rows = menu.rows_cache.as_ref().unwrap();

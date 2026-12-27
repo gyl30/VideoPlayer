@@ -8,7 +8,7 @@ pub(crate) struct Menu {
     pub rows_cache: Option<Vec<Row>>,
     pub scroll: usize,
     pub hovered: Option<usize>,
-    pub(crate) help_grab: Option<f64>,
+    pub(crate) help: crate::view::HelpWindow,
     pub(crate) main: Option<Box<Menu>>,
     pub(super) pending: Option<(usize, std::time::Instant)>,
     pub anchor: Option<usize>,
@@ -93,7 +93,7 @@ impl Player {
     fn enter(&mut self, panel: Panel) {
         self.menu.cancel_hover();
         self.menu.hovered = None;
-        self.menu.help_grab = None;
+        self.menu.help = Default::default();
         self.menu.panel = panel;
         self.menu.rows_cache = None;
         self.menu.scroll = 0;
@@ -268,7 +268,7 @@ impl Player {
         if self.menu.panel == Panel::Help {
             let page = Layout::new(self).capacity as isize;
             match key {
-                "escape" | "esc" | "left" | "backspace" | "?" => self.back_panel(),
+                "escape" | "esc" => self.back_panel(),
                 "up" | "shift+tab" => self.scroll_help(-1),
                 "down" | "tab" => self.scroll_help(1),
                 "pageup" => self.scroll_help(-page),
