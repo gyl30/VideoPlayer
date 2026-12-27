@@ -202,11 +202,12 @@ impl Canvas {
     }
 
     fn color(&self, rgb: u32) {
-        self.cr.set_source_rgb(
-            (rgb >> 16) as f64 / 255.,
-            ((rgb >> 8) & 255) as f64 / 255.,
-            (rgb & 255) as f64 / 255.,
-        );
+        self.color_alpha(rgb, 255);
+    }
+    fn color_alpha(&self, rgb: u32, opacity: u8) {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let [r, g, b, a] = [r, g, b, opacity].map(|v| f64::from(v) / 255.);
+        self.cr.set_source_rgba(r, g, b, a);
     }
     fn block(&self, x: f64, y: f64, w: f64, h: f64, c: u32) {
         self.color(c);
@@ -355,7 +356,6 @@ fn frame_preserves_rgb_and_forces_opaque_alpha() {
 impl Canvas {
     fn media(&self, p: &Player, w: f64, h: f64) -> Result<()> {
         let c = self;
-        let accent = p.state.colors().accent;
         c.block(0., 0., w, h, 0x000000);
         if let Some(s) = &p.session {
             if let Some(pic) = &s.picture
@@ -363,22 +363,17 @@ impl Canvas {
             {
                 c.picture(pic, w, h, p.fit)?;
             } else {
-                c.text(
-                    if s.ready {
-                        "♫  正在播放音频"
-                    } else {
-                        "正在打开…"
-                    },
-                    w * 0.12,
-                    h * 0.43,
-                    w * 0.76,
-                    18.,
-                    accent,
-                );
-                c.text(&p.state.title, w * 0.12, h * 0.52, w * 0.76, 24., 0xeeeeee);
+                let hint = if s.picture.is_some() {
+                    "仅音频模式，画面已隐藏"
+                } else if s.ready {
+                    "音频文件"
+                } else {
+                    "正在打开…"
+                };
+                c.audio(&p.state.title, hint, w, h)?;
             }
             if p.info {
-                self.info(p, s, w);
+                self.info(p, s, w, h)?;
             }
         } else {
             self.empty(p, w, h)?;

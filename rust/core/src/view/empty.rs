@@ -35,21 +35,38 @@ impl OpenTarget {
 }
 
 impl Canvas {
+    fn placeholder_icon(&self, icon: player_ui::Icon, w: f64, top: f64) -> Result<()> {
+        let alpha = icon
+            .rgba(56)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect::<Vec<_>>();
+        let mask = ImageSurface::create_for_data(alpha, Format::A8, 56, 56, 56)?;
+        self.color(icon.color());
+        self.cr
+            .mask_surface(&mask, (w * 0.5 - 28.).round(), top.round())?;
+        Ok(())
+    }
+
+    pub(super) fn audio(&self, title: &str, hint: &str, w: f64, h: f64) -> Result<()> {
+        let center = h * 0.5;
+        self.placeholder_icon(player_ui::Icon::MUSIC, w, center - 60.)?;
+        self.layout.set_alignment(pango::Alignment::Center);
+        self.layout.set_ellipsize(pango::EllipsizeMode::Middle);
+        self.text(title, 24., center + 18., w - 48., 16., 0xf2f2f2);
+        self.layout.set_ellipsize(pango::EllipsizeMode::End);
+        self.text(hint, 24., center + 49., w - 48., 13., 0xa0a0a0);
+        self.layout.set_alignment(pango::Alignment::Left);
+        Ok(())
+    }
+
     pub(super) fn empty(&self, p: &Player, w: f64, h: f64) -> Result<()> {
         let colors = p.state.colors();
         let center = h * 0.5;
         if let Some(icon) = Control::Open.icon(&p.state) {
-            let alpha = icon
-                .rgba(56)
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[3])
-                .collect::<Vec<_>>();
-            let mask = ImageSurface::create_for_data(alpha, Format::A8, 56, 56, 56)?;
-            self.color(0x909090);
-            self.cr
-                .mask_surface(&mask, (w * 0.5 - 28.).round(), (center - 88.).round())?;
+            self.placeholder_icon(icon.with_color(0x909090), w, center - 88.)?;
         }
         self.layout.set_alignment(pango::Alignment::Center);
         self.text("打开文件开始播放", 0., center - 9., w, 16., 0xf2f2f2);

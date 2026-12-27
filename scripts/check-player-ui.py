@@ -326,6 +326,12 @@ def capture(folder, name, screen, bus, clips, mode=None):
         if mode:
             if mode == "close":
                 check_close(name, bus, dest, props, status, window)
+            elif mode == "audio":
+                image = snap("audio")
+                for label, top, bottom in [("音乐图标", 237, 294), ("文件名", 304, 333), ("提示", 337, 361)]:
+                    box = image.crop((260, top, 740, bottom)).convert("L").point(lambda v: 255 if v > 90 else 0).getbbox()
+                    check(box and abs(box[0] + box[2] - 480) <= 16, f"{name} {label}缺失或偏离中心 {box}")
+                print(name, "纯音频图标、标题和提示位置通过", flush=True)
             elif mode == "menus":
                 check_menus(name, win, props, snap)
             elif mode == "playlist":
@@ -433,9 +439,13 @@ def run(folder, names, mode=None):
         (folder / key).mkdir(mode=0o700)
         os.environ[key] = str(folder / key)
     clips = [folder / f"{i}-观测.webm" for i in range(1, 4)]
-    sp.run(["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=600", "pattern=gradient", "!",
-            "video/x-raw,width=640,height=360,framerate=15/1", "!", "vp8enc", "deadline=1",
-            "!", "webmmux", "!", "filesink", f"location={clips[0]}"], timeout=30, check=True)
+    if mode == "audio":
+        source = ["audiotestsrc", "wave=silence", "num-buffers=2000", "!", "opusenc"]
+    else:
+        source = ["videotestsrc", "num-buffers=600", "pattern=gradient", "!",
+                  "video/x-raw,width=640,height=360,framerate=15/1", "!", "vp8enc", "deadline=1"]
+    sp.run(["gst-launch-1.0", "-q", *source, "!", "webmmux", "!", "filesink", f"location={clips[0]}"],
+           timeout=30, check=True)
     for f in clips[1:]:
         shutil.copyfile(clips[0], f)
     wm = ["openbox"] if shutil.which("openbox") else ["compiz", "--sm-disable", "core", "composite", "opengl", "place"]
@@ -459,6 +469,7 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--media-keys", dest="mode", action="store_const", const="keys", help="仅检查媒体键和焦点切换")
     modes.add_argument("--close-fullscreen", dest="mode", action="store_const", const="close", help="全屏时关闭窗口并核对暂停位置")
+    modes.add_argument("--audio", dest="mode", action="store_const", const="audio", help="检查纯音频文件的占位画面")
     modes.add_argument("--playlist", dest="mode", action="store_const", const="playlist", help="检查列表折叠和文件激活")
     modes.add_argument("--menus", dest="mode", action="store_const", const="menus", help="用鼠标选速并检查历史菜单位置")
     modes.add_argument("--volume", dest="mode", action="store_const", const="volume", help="检查音量拖动、静音和增益")

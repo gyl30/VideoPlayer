@@ -1272,3 +1272,41 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
             .any(|r| r.selected && r.label == "另一个.webm")
     );
 }
+
+#[test]
+fn info_panel_wraps_untrusted_titles_and_uses_theme_colors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join(format!("{}<b>&片段.webm", "很长的文件名".repeat(8)));
+    fixture(&path, RED);
+    let mut p = Player::create("info_colors", dir.path().into(), vec![path]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Pause);
+    p.dispatch(Action::Info);
+    for theme in ["dark", "light", "macos", "xp"] {
+        p.lib.theme = theme.into();
+        p.sync();
+        for width in [320, 960] {
+            p.resize(width, 360);
+            let frame = view::draw(&mut p).unwrap();
+            let pixel = |x: u32, y: u32| {
+                let i = ((y * width + x) * 4) as usize;
+                &frame.rgba[i..i + 3]
+            };
+            let fill = pixel(19, if width == 320 { 150 } else { 69 });
+            if theme == "dark" {
+                assert!(fill.iter().all(|&v| v < 60), "{theme} {fill:?}");
+            } else {
+                assert!(fill.iter().all(|&v| v > 200), "{theme} {fill:?}");
+            }
+            let has_accent = (26..145).any(|y| {
+                (25..65).any(|x| {
+                    let rgb = pixel(x, y);
+                    i16::from(rgb[1]) - i16::from(rgb[0]) > 40
+                })
+            });
+            assert!(has_accent, "{theme} 媒体信息缺少强调色标签");
+        }
+    }
+}

@@ -6,6 +6,10 @@ pub struct Icon {
     pub(crate) color: u32,
 }
 impl Icon {
+    pub const MUSIC: Self = Self {
+        source: include_str!("../../../icons/music.svg"),
+        color: 0x8a8a8a,
+    };
     pub fn color(self) -> u32 {
         self.color
     }
