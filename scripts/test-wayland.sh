@@ -81,15 +81,22 @@ for id in "$@"; do
     xdotool key f
     expect property Fullscreen true ''
     expect grep -Fq '.set_fullscreen(' "$log"
-    # Floem 切换全屏会重建窗口，等合成器把键盘焦点交给新窗口。
+    # Floem 另开全屏窗口，Esc 应将键盘焦点交还给原窗口。
     if [[ $id == floem ]]; then
         expect awk '/\.set_fullscreen\(/{entered=1} entered && /wl_keyboard.*\.enter\(/{focused=1} END{exit !focused}' "$log"
     fi
     xdotool key Escape
     expect property Fullscreen false ''
     if [[ $id == floem ]]; then
-        expect awk '/\.set_fullscreen\(/{entered=1} entered && /\.get_toplevel\(/{left=1}
-            left && /wl_keyboard.*\.enter\(/{focused=1} END{exit !focused}' "$log"
+        expect awk '
+            /\.set_fullscreen\(/ {entered=1}
+            entered && /xdg_toplevel[@#][0-9]+\.destroy\(/ {left=1}
+            /wl_keyboard.*\.enter\(/ && match($0, /wl_surface[@#][0-9]+/) {
+                surface=substr($0, RSTART, RLENGTH)
+                if (!entered) normal=surface
+                if (left && surface==normal) focused=1
+            }
+            END {exit !focused}' "$log"
     else
         expect awk '/\.set_fullscreen\(/{entered=1} entered && /\.unset_fullscreen\(/{left=1} END{exit !left}' "$log"
     fi

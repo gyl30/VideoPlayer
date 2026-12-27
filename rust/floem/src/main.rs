@@ -2,7 +2,7 @@
 mod drops;
 mod title;
 mod volume;
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use floem::{
     Application, ViewId, WindowIdExt,
@@ -10,11 +10,13 @@ use floem::{
     close_window,
     context::PaintCx,
     event::{Event, EventListener},
+    ext_event::create_ext_action,
     keyboard::{Key, KeyEvent},
     kurbo::{Point, Rect, Size},
     new_window,
     peniko::{Blob, Format, Image},
     prelude::*,
+    reactive::Scope,
     window::{Fullscreen, WindowConfig, WindowId, WindowLevel},
 };
 use floem_renderer::{Img, Renderer};
@@ -28,10 +30,15 @@ fn rgb(value: u32) -> Color {
     let [_, r, g, b] = value.to_be_bytes();
     Color::rgb8(r, g, b)
 }
-type Actions = RwSignal<Vec<Action>>;
+// Wayland 不支持隐藏窗口，暂停普通窗口的输入队列，避免积压鼠标事件。
+type Actions = RwSignal<Option<Vec<Action>>>;
 
 fn dispatch(actions: Actions, action: Action) {
-    actions.update(|list| list.push(action));
+    actions.update(|queue| {
+        if let Some(list) = queue {
+            list.push(action);
+        }
+    });
 }
 
 fn image(frame: player_core::Frame) -> Image {
@@ -117,10 +124,48 @@ struct Session {
     access: Bridge,
     frame: Option<Image>,
     size: Size,
+    normal: Option<SuspendedWindow>,
+}
+
+struct SuspendedWindow {
+    window: WindowId,
+    resume: Box<dyn FnOnce(Session)>,
+}
+
+impl SuspendedWindow {
+    fn hide(window: WindowId, panel: Panel) -> Self {
+        // exec_after 会捕获当前窗口。恢复时先回到普通窗口的上下文，
+        // 保证焦点和输入法操作仍发给正确窗口。播放会话只在 UI 线程交接。
+        let slot = Rc::new(Cell::new(None::<Session>));
+        let receiver = slot.clone();
+        let wake = create_ext_action(panel.scope, move |()| {
+            let Some(mut session) = receiver.take() else {
+                return;
+            };
+            panel.actions.set(Some(Vec::new()));
+            panel.frame.set(session.frame.clone());
+            panel.picture.request_paint();
+            window.set_visible(true);
+            floem::action::focus_window();
+            #[cfg(target_os = "linux")]
+            session.attach_drop_target(window);
+            session.schedule(window, panel);
+        });
+        panel.actions.set(None);
+        window.set_visible(false);
+        Self {
+            window,
+            resume: Box::new(move |session| {
+                slot.set(Some(session));
+                wake(());
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Panel {
+    scope: Scope,
     state: RwSignal<State>,
     actions: Actions,
     dropped: RwSignal<drops::FileDrop>,
@@ -149,15 +194,36 @@ impl Session {
         config
     }
 
+    fn restore(mut self) {
+        if let Some(normal) = self.normal.take() {
+            self.player.dispatch(Action::ExitFullscreen);
+            (normal.resume)(self);
+        }
+    }
+
     fn schedule(mut self, window: WindowId, panel: Panel) {
         exec_after(Duration::from_millis(33), move |_| {
-            let old = self.player.state();
-            let flags = (old.fullscreen, old.on_top);
-            #[cfg(target_os = "linux")]
-            let cursor_visible = old.controls;
-            let Some(actions) = panel.actions.try_update(std::mem::take) else {
+            if self
+                .normal
+                .as_ref()
+                .is_some_and(|normal| normal.window.root_view().is_none())
+            {
+                close_window(window);
+                return;
+            }
+            let Some(Some(actions)) = panel
+                .actions
+                .try_update(|queue| queue.as_mut().map(std::mem::take))
+            else {
+                // 系统关闭全屏窗口时 Floem 在 WindowClosed 后释放其信号。
+                self.restore();
                 return;
             };
+            let flags = panel
+                .state
+                .with_untracked(|state| (state.fullscreen, state.on_top));
+            #[cfg(target_os = "linux")]
+            let cursor_visible = panel.state.with_untracked(|state| state.controls);
             #[cfg(target_os = "linux")]
             if let Some(target) = &mut self.drop_target {
                 match target.poll(player_core::accepts_drop) {
@@ -203,6 +269,9 @@ impl Session {
                     floem::action::focus_window();
                 }
                 Some(player_core::WindowRequest::Quit) => {
+                    if let Some(normal) = self.normal.take() {
+                        close_window(normal.window);
+                    }
                     close_window(window);
                     return;
                 }
@@ -223,9 +292,20 @@ impl Session {
                 {
                     self.size = size;
                 }
+                if flags.0 && !state.fullscreen && self.normal.is_some() {
+                    close_window(window);
+                    self.restore();
+                    return;
+                }
+                let entering = !flags.0 && state.fullscreen;
+                if entering {
+                    self.normal = Some(SuspendedWindow::hide(window, panel));
+                }
                 let config = self.config();
                 new_window(move |id| self.view(id), Some(config));
-                close_window(window);
+                if !entering {
+                    close_window(window);
+                }
                 return;
             }
             #[cfg(target_os = "linux")]
@@ -264,16 +344,22 @@ impl Session {
         });
     }
 
-    fn view(mut self, window: WindowId) -> impl IntoView {
-        #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+    fn attach_drop_target(&mut self, window: WindowId) {
         if let Some(id) = xid(window) {
             self.drop_target = player_x11::xdnd::Target::new(id)
                 .map_err(|e| eprintln!("初始化拖放失败 {e}"))
                 .ok();
         }
+    }
+
+    fn view(mut self, window: WindowId) -> impl IntoView {
+        #[cfg(target_os = "linux")]
+        self.attach_drop_target(window);
         let panel = Panel {
+            scope: Scope::current(),
             state: create_rw_signal(self.player.state().clone()),
-            actions: create_rw_signal(Vec::new()),
+            actions: create_rw_signal(Some(Vec::new())),
             dropped: create_rw_signal(Default::default()),
             frame: create_rw_signal(self.frame.clone()),
             picture: ViewId::new(),
@@ -403,7 +489,9 @@ impl Session {
                 }
             })
             .on_event_stop(EventListener::DroppedFile, move |event| {
-                if let Event::DroppedFile(drop) = event {
+                if let Event::DroppedFile(drop) = event
+                    && actions.with_untracked(Option::is_some)
+                {
                     panel.dropped.update(|files| files.push(drop.path.clone()));
                 }
             })
@@ -613,6 +701,7 @@ fn main() {
         access: Bridge::default(),
         frame: None,
         size: Size::new(1000., 650.),
+        normal: None,
     };
     let config = session.config();
     Application::new()
