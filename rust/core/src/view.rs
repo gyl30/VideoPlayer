@@ -43,7 +43,9 @@ pub struct Layout {
     splitter: Option<f64>,
     w: f64,
     h: f64,
+    surface_width: f64,
     surface_height: f64,
+    rows_top: f64,
     row: f64,
     top: f64,
     offset: f64,
@@ -62,6 +64,7 @@ impl Layout {
     }
     fn for_menu(p: &Player, menu: &crate::menu::Menu) -> Self {
         let (width, height) = (p.size.0 as f64, overlay_bottom(p));
+        let split = menu.panel.is_playlist() && !p.state.fullscreen;
         let popup = matches!(
             menu.panel,
             Panel::Main
@@ -69,37 +72,54 @@ impl Layout {
                 | Panel::Speed
                 | Panel::Theme
                 | Panel::Order
+                | Panel::Chapters
                 | Panel::Picture
                 | Panel::Audio
                 | Panel::Sub
+                | Panel::History
         );
-        let split = menu.panel.is_playlist() && !p.state.fullscreen;
+        let rows_top = if popup && !menu.nested() { 8. } else { 44. };
         let w = width.min(match menu.panel {
             _ if split => Self::sidebar_width(width, p.lib.playlist_width as f64),
             panel if panel.is_playlist() => p.lib.playlist_width as f64,
             Panel::Main => 250.,
-            Panel::Speed => 168.,
+            Panel::Speed | Panel::OpenMedia => 174.,
+            Panel::History | Panel::Chapters => 340.,
             _ if popup => 264.,
             _ => 340.,
         });
-        let mut row = if height >= 540. { 32. } else { 27. };
-        let mut top = 0.;
-        let mut capacity = ((height - 86.) / row).floor().max(1.) as usize;
-        if popup && let Some(rows) = &menu.rows_cache {
-            row = if menu.panel == Panel::Main && height >= 440. {
-                30.
-            } else {
-                28.
-            };
-            let count = rows.len().max(1);
-            let needed = 50. + count as f64 * row;
-            if needed <= height {
-                top = height - needed;
-                capacity = count;
-            } else {
-                capacity = ((height - 86.) / row).floor().max(1.) as usize;
-            }
+        let row = match (popup, height) {
+            (true, h) if h >= 440. => 34.,
+            (false, h) if h >= 540. => 32.,
+            _ => 27.,
+        };
+        let count = menu.rows_cache.as_ref().map_or(1, |rows| rows.len().max(1));
+        let needed = rows_top + count as f64 * row + 8.;
+        let capacity = if popup && needed <= height {
+            count
+        } else {
+            ((height - rows_top - 42.) / row).floor().max(1.) as usize
+        };
+        let gap = 6.;
+        let x = match menu.panel {
+            Panel::Speed => f64::from(
+                player_ui::layout::PADDING
+                    + player_ui::Control::Stop.width()
+                    + player_ui::layout::GAP,
+            ),
+            Panel::History => (width - w) / 2.,
+            _ if popup => width - w - gap,
+            _ => width - w,
         }
+        .clamp(0., width - w);
+        let (top, bottom) = if !popup || needed >= height {
+            (0., height)
+        } else if menu.panel == Panel::History {
+            let top = (height - needed).min(8.);
+            (top, top + needed)
+        } else {
+            (height - needed, height)
+        };
         let offset = if p.state.fullscreen && menu.panel.is_playlist() {
             p.interaction.offset() * w
         } else {
@@ -107,10 +127,12 @@ impl Layout {
         };
         Self {
             capacity,
-            x: width - w,
+            x,
             splitter: split.then_some(width - w - Self::SPLITTER),
             w,
-            h: height,
+            h: bottom,
+            surface_width: width,
+            rows_top,
             surface_height: p.size.1 as f64,
             row,
             top,
@@ -118,10 +140,10 @@ impl Layout {
         }
     }
     pub fn viewport_width(&self) -> f64 {
-        self.splitter.unwrap_or(self.x + self.w).max(1.)
+        self.splitter.unwrap_or(self.surface_width).max(1.)
     }
     fn x_range(&self, left: f64, right: f64) -> std::ops::Range<f64> {
-        let width = self.x + self.w;
+        let width = self.surface_width;
         left / width..right / width
     }
     pub fn in_viewport(&self, p: &Player, x: f64) -> bool {
@@ -133,10 +155,10 @@ impl Layout {
     pub fn split_grab(&self, x: f64) -> Option<f64> {
         self.x_range(self.splitter?, self.x)
             .contains(&x)
-            .then_some(self.x - x * (self.x + self.w))
+            .then_some(self.x - x * self.surface_width)
     }
     pub fn dragged_width(&self, x: f64, grab: f64) -> u32 {
-        let width = self.x + self.w;
+        let width = self.surface_width;
         Self::sidebar_width(width, width * (1. - x) - grab).round() as u32
     }
     pub fn back_hit(&self, x: f64, y: f64) -> bool {
@@ -148,15 +170,15 @@ impl Layout {
         let left = self.x + self.offset;
         let y = y * self.surface_height - self.top;
         if !self.x_range(left, left + self.w).contains(&x)
-            || !(44. ..self.h - self.top).contains(&y)
+            || !(self.rows_top..self.h - self.top).contains(&y)
         {
             return None;
         }
-        if y >= 44. + self.row * self.capacity as f64 && y >= self.h - self.top - 40. {
-            let x = x * (self.x + self.w) - left;
+        if y >= self.rows_top + self.row * self.capacity as f64 && y >= self.h - self.top - 40. {
+            let x = x * self.surface_width - left;
             return Some(self.capacity + (3. * x / self.w) as usize);
         }
-        let i = ((y - 44.) / self.row) as usize;
+        let i = ((y - self.rows_top) / self.row) as usize;
         (i < self.capacity).then_some(i)
     }
 }
@@ -274,9 +296,9 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     let h = overlay_bottom(p);
     if p.menu.panel != Panel::Closed {
         p.cache_rows();
-        c.menu(p, &p.menu, w, h)?;
+        c.menu(p, &p.menu)?;
     } else if let Some(menu) = &p.interaction.closing {
-        c.menu(p, menu, w, h)?;
+        c.menu(p, menu)?;
     }
     if let Some(fraction) = p.preview.fraction {
         c.preview(p, w, h, fraction)?;

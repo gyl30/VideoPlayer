@@ -2,7 +2,7 @@ use super::{Canvas, Layout, Panel, Player, Result, pango};
 use crate::menu::{Choice, Menu};
 
 impl Canvas {
-    pub(super) fn menu(&self, p: &Player, menu: &Menu, w: f64, h: f64) -> Result<()> {
+    pub(super) fn menu(&self, p: &Player, menu: &Menu) -> Result<()> {
         let c = self;
         let colors = p.state.colors();
         let (bg, fg, accent, hover) = crate::palette(&p.lib.theme);
@@ -10,6 +10,8 @@ impl Canvas {
         let rows = menu.rows_cache.as_ref().unwrap();
         self.cr.save()?;
         self.cr.translate(l.offset, l.top);
+        let w = l.x + l.w;
+        let h = l.h - l.top;
         if let Some(left) = l.splitter {
             let fill = if p.interaction.split_hover {
                 colors.splitter_hover
@@ -19,7 +21,7 @@ impl Canvas {
             self.block(left, 0., 1., h, colors.splitter_border);
             self.block(left + 1., 0., Layout::SPLITTER - 1., h, fill);
         }
-        let h = h - l.top;
+
         let title = match menu.panel {
             Panel::OpenMedia => "打开媒体",
             Panel::Cleared => "最近播放",
@@ -47,20 +49,22 @@ impl Canvas {
             Panel::Closed => unreachable!(),
         };
         c.block(l.x, 0., l.w, h, bg);
-        c.block(l.x + 10., 42., l.w - 20., 1., colors.slider_groove);
-        let inset = if menu.nested() {
-            c.text("‹", l.x + 14., 20., 30., 26., fg);
-            44.
-        } else {
-            16.
-        };
-        c.text(title, l.x + inset, 22., l.w - inset - 52., 17., accent);
-        c.text("×", w - 32., 22., 30., 22., fg);
+        if l.rows_top >= 44. {
+            c.block(l.x + 10., 42., l.w - 20., 1., colors.slider_groove);
+            let inset = if menu.nested() {
+                c.text("‹", l.x + 14., 20., 30., 26., fg);
+                44.
+            } else {
+                16.
+            };
+            c.text(title, l.x + inset, 22., l.w - inset - 52., 17., accent);
+            c.text("×", w - 32., 22., 30., 22., fg);
+        }
         if rows.is_empty() {
             c.text("暂无可用条目", l.x + 16., 70., l.w - 32., 14., fg)
         }
         for (i, row) in rows.iter().skip(menu.scroll).take(l.capacity).enumerate() {
-            let y = 44. + l.row * i as f64;
+            let y = l.rows_top + l.row * i as f64;
             let selected = row.selected;
             let marked = matches!(row.choice, Choice::Play(i) if p.lib.list().files.get(i).is_some_and(|file| menu.marked.contains(file)));
             let hovered = menu.hovered == Some(i + menu.scroll) && row.enabled;
@@ -71,7 +75,16 @@ impl Canvas {
                     | crate::menu::Choice::DropList(_)
                     | crate::menu::Choice::Show(Panel::ConfirmClear)
             );
-            if menu.panel == Panel::Main && matches!(row.choice, Choice::Show(Panel::History)) {
+            if matches!(
+                (&menu.panel, &row.choice),
+                (Panel::Main, Choice::Show(Panel::History))
+                    | (Panel::History, Choice::Show(Panel::ConfirmClear))
+                    | (Panel::Order, Choice::Do(crate::Action::LoopMark))
+                    | (
+                        Panel::Picture,
+                        Choice::Do(crate::Action::Step(false)) | Choice::Deinterlace
+                    )
+            ) {
                 c.block(l.x + 12., y - 1., l.w - 24., 1., colors.slider_groove);
             }
             if marked || hovered || (selected && menu.panel != Panel::List) {
@@ -104,7 +117,13 @@ impl Canvas {
             let mut label = row.label.as_str();
             if matches!(
                 menu.panel,
-                Panel::Main | Panel::OpenMedia | Panel::Help | Panel::Order | Panel::Picture
+                Panel::Main
+                    | Panel::OpenMedia
+                    | Panel::Help
+                    | Panel::Order
+                    | Panel::Picture
+                    | Panel::Audio
+                    | Panel::Sub
             ) && let Some((name, key)) = label.split_once("   ")
             {
                 label = name;

@@ -369,6 +369,9 @@ impl Player {
             }
             Panel::Order => {
                 use crate::player::Loop;
+                for o in library::Order::ALL {
+                    add(o.label(), Mode(o))
+                }
                 add(
                     match self.ab {
                         Loop::Off => "设置 AB 循环起点   L",
@@ -377,9 +380,6 @@ impl Player {
                     },
                     Do(Action::LoopMark),
                 );
-                for o in library::Order::ALL {
-                    add(o.label(), Mode(o))
-                }
             }
             Theme => {
                 for (id, name) in [
@@ -392,15 +392,15 @@ impl Player {
                 }
             }
             Picture => {
-                add("上一帧   ,", Do(Action::Step(false)));
-                add("下一帧   .", Do(Action::Step(true)));
-                add("去隔行", Deinterlace);
                 for (i, n) in ["原始比例", "4:3", "16:9", "2.35:1", "裁剪填满", "拉伸填满"]
                     .iter()
                     .enumerate()
                 {
                     add(n, Aspect(i))
                 }
+                add("上一帧   ,", Do(Action::Step(false)));
+                add("下一帧   .", Do(Action::Step(true)));
+                add("去隔行", Deinterlace);
             }
             Audio => {
                 if let Some(s) = &self.session {
