@@ -113,7 +113,7 @@ impl TitleBar {
         let c = Canvas::new(&surface)?;
         let w = f64::from(self.width);
         let h = f64::from(layout.height);
-        c.background(&self.theme, style, w, h, self.window.active);
+        c.background(&self.theme, style, w, h, self.window);
         let (px, weight, app_color) = match self.theme.as_str() {
             "xp" => (13., pango::Weight::Bold, style.text),
             "macos" => (13., pango::Weight::Normal, style.text),
@@ -299,6 +299,43 @@ mod tests {
             } else {
                 assert_eq!(initial, inactive);
             }
+        }
+    }
+
+    #[test]
+    fn window_frame_matches_title_edges_until_maximized_or_fullscreen() {
+        let mut bar = TitleBar::default();
+        for (name, width, color) in [
+            ("light", 1, 0xc4c8cc),
+            ("macos", 1, 0x6f6f6f),
+            ("xp", 4, 0x0855dd),
+        ] {
+            let state = State {
+                theme: name.into(),
+                ..Default::default()
+            };
+            let mut window = WindowState {
+                active: true,
+                ..Default::default()
+            };
+            let frame = window.frame(name, false);
+            assert_eq!((frame.width, frame.color), (width, color));
+            let row = |bar: &mut TitleBar, window| {
+                let image = bar.update(&state, 800, window).unwrap();
+                let y = 10 * 800 * 4;
+                image.rgba[y..y + 800 * 4].to_vec()
+            };
+            let normal = row(&mut bar, window);
+            let [_, r, g, b] = color.to_be_bytes();
+            let edge = [r, g, b, 255].repeat(width as usize);
+            assert!(normal.starts_with(&edge) && normal.ends_with(&edge));
+            assert_eq!(window.frame(name, true).width, 0);
+            window.maximized = true;
+            assert_eq!(window.frame(name, false).width, 0);
+            let maximized = row(&mut bar, window);
+            assert!(!maximized.starts_with(&edge) && !maximized.ends_with(&edge));
+            window.maximized = false;
+            assert_eq!(normal, row(&mut bar, window));
         }
     }
 

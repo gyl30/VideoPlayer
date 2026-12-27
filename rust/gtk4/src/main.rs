@@ -202,13 +202,18 @@ fn open(app: &gtk::Application) {
 
     let weak = window.downgrade();
     let mut previous = player_core::State::default();
+    let mut frame_style = ui::title::WindowFrame::default();
     let timer = glib::timeout_add_local(Duration::from_millis(33), move || {
         let Some(window) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
         let mut player = player.borrow_mut();
         if video.width() > 0 && video.height() > 0 {
-            player.resize(video.width() as u32, video.height() as u32);
+            player.resize_in_window(
+                video.width() as u32,
+                video.height() as u32,
+                window.width() as u32,
+            );
         }
         player.tick();
         let on_top = player.state().on_top;
@@ -261,7 +266,13 @@ fn open(app: &gtk::Application) {
         if previous.fullscreen != state.fullscreen {
             window.set_fullscreened(state.fullscreen);
         }
-        title.update(&state, &previous, &window);
+        let frame = title.update(&state, &previous, &window);
+        if frame.width != frame_style.width {
+            let inset = frame.width as i32;
+            stage.set_margin_start(inset);
+            stage.set_margin_end(inset);
+            stage.set_margin_bottom(inset);
+        }
         if previous.title != state.title {
             window.set_title(Some(&state.window_title()));
         }
@@ -279,7 +290,8 @@ fn open(app: &gtk::Application) {
         if previous.controls != state.controls {
             video.set_cursor_from_name((!state.controls).then_some("none"));
         }
-        if previous.theme != state.theme {
+        if previous.theme != state.theme || frame.color != frame_style.color {
+            let frame_color = frame.color;
             let ui::Colors {
                 background: base,
                 text: fg,
@@ -290,13 +302,15 @@ fn open(app: &gtk::Application) {
                 ..
             } = state.colors();
             style.load_from_data(&format!(
-                "@define-color base #{base:06x}; @define-color fg #{fg:06x};
+                "@define-color frame_color #{frame_color:06x};
+                 @define-color base #{base:06x}; @define-color fg #{fg:06x};
                  @define-color accent #{accent:06x}; @define-color hover #{hover:06x};
                  @define-color seek_row #{seek_row:06x}; @define-color groove #{slider_groove:06x};
                  {}",
                 include_str!("player.css")
             ));
         }
+        frame_style = frame;
         if previous.times() != state.times() {
             let (start, end) = state.times();
             elapsed.set_text(start);

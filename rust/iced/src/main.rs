@@ -163,8 +163,18 @@ impl Viewer {
         }
     }
 
+    fn window_frame(&self) -> ui::title::WindowFrame {
+        let state = self.player.state();
+        self.caption.window.frame(&state.theme, state.fullscreen)
+    }
+
+    fn content_width(&self) -> f32 {
+        (self.size.width - 2. * self.window_frame().width as f32).max(1.)
+    }
+
     fn video_height(&self) -> f32 {
         (self.size.height
+            - self.window_frame().width as f32
             - self.header_height()
             - if self.player.state().controls && !self.player.state().fullscreen {
                 BAR
@@ -179,8 +189,11 @@ impl Viewer {
         let was_top = self.player.state().on_top;
         match message {
             Message::Tick => {
-                self.player
-                    .resize(self.size.width as u32, self.video_height() as u32);
+                self.player.resize_in_window(
+                    self.content_width() as u32,
+                    self.video_height() as u32,
+                    self.size.width as u32,
+                );
                 let title = (!was_full).then_some(self.caption.window.maximized);
                 match self.access.update(self.player.state(), title) {
                     Some(Accessible::Player(action)) => self.player.dispatch(action),
@@ -249,8 +262,15 @@ impl Viewer {
                 if matches!(kind, SurfaceEvent::Up | SurfaceEvent::Leave) {
                     self.caption.release();
                 }
-                let in_video = self.cursor.y >= self.header_height()
-                    && (!self.player.state().controls || self.cursor.y < self.size.height - BAR);
+                let inset = self.window_frame().width as f32;
+                let bar = if self.player.state().controls {
+                    BAR
+                } else {
+                    0.
+                };
+                let in_video = (inset..self.size.width - inset).contains(&self.cursor.x)
+                    && (self.header_height()..self.size.height - inset - bar)
+                        .contains(&self.cursor.y);
                 if in_video || matches!(kind, SurfaceEvent::Up | SurfaceEvent::Leave) {
                     self.surface(kind);
                 }
@@ -299,8 +319,9 @@ impl Viewer {
     }
 
     fn surface(&mut self, kind: SurfaceEvent) {
-        let x = f64::from(self.cursor.x / self.size.width.max(1.));
-        let y = f64::from((self.cursor.y - self.header_height()) / self.video_height());
+        let x = (f64::from(self.cursor.x) - f64::from(self.window_frame().width))
+            / f64::from(self.content_width());
+        let y = f64::from(self.cursor.y - self.header_height()) / f64::from(self.video_height());
         let modified = self.mods.command() || self.mods.shift();
         if kind != SurfaceEvent::Double || !modified {
             self.player.dispatch(Action::Surface(kind, x, y));
@@ -334,7 +355,7 @@ impl Viewer {
         }
 
         let (elapsed, duration) = state.times();
-        let track_width = (self.size.width - 2. * ui::layout::TIME_GUTTER as f32).max(2.);
+        let track_width = (self.content_width() - 2. * ui::layout::TIME_GUTTER as f32).max(2.);
         let mut seek = stack![
             slider(0.0..=1.0, state.progress, |value| {
                 Message::Send(Action::Scrub(value))
@@ -463,7 +484,14 @@ impl Viewer {
         if state.fullscreen {
             stack![video, container(opaque(bar)).align_bottom(Fill)].into()
         } else {
-            let mut content = mouse_area(column![self.header(), video, bar]);
+            let frame = self.window_frame();
+            let inset = frame.width as f32;
+            let body = container(column![video, bar])
+                .width(Fill)
+                .height(Fill)
+                .padding(iced::Padding::default().horizontal(inset).bottom(inset))
+                .style(move |_| container::background(rgb(frame.color)));
+            let mut content = mouse_area(column![self.header(), body]);
             if let Some((_, cursor)) = self.resize_edge() {
                 content = content.interaction(cursor);
             }

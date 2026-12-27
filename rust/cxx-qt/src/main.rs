@@ -40,6 +40,8 @@ mod ffi {
         loop_a: f64,
         loop_b: f64,
         buttons: Vec<Button>,
+        frame_width: i32,
+        frame_color: u32,
         background: u32,
         seek_row: u32,
         slider_groove: u32,
@@ -88,7 +90,10 @@ mod ffi {
             self: Pin<&mut Controller>,
             width: u32,
             height: u32,
+            window_width: u32,
             wayland: bool,
+            active: bool,
+            maximized: bool,
         ) -> Snapshot;
         fn app_icon(self: &Controller) -> Vec<u8>;
         fn caption(
@@ -129,9 +134,17 @@ impl Default for Session {
 }
 
 impl ffi::Controller {
-    fn update_ui(self: Pin<&mut Self>, width: u32, height: u32, wayland: bool) -> ffi::Snapshot {
+    fn update_ui(
+        self: Pin<&mut Self>,
+        width: u32,
+        height: u32,
+        window_width: u32,
+        wayland: bool,
+        active: bool,
+        maximized: bool,
+    ) -> ffi::Snapshot {
         let Session { player, last, .. } = self.rust_mut().get_mut();
-        player.resize(width, height);
+        player.resize_in_window(width, height, window_width);
         player.tick();
         if wayland && player.state().on_top {
             player.on_top_failed();
@@ -176,7 +189,15 @@ impl ffi::Controller {
             last.clone_from(state);
         }
         let (elapsed, duration) = state.times();
+        let frame = ui::title::WindowState {
+            active,
+            maximized,
+            ..Default::default()
+        }
+        .frame(&state.theme, state.fullscreen);
         ffi::Snapshot {
+            frame_width: frame.width as i32,
+            frame_color: frame.color,
             width,
             height,
             pixels,

@@ -5,6 +5,14 @@ use eframe::egui::{
 };
 use player_core::ui::title::{self, Button, Edge, Layout};
 
+pub(super) fn window(ctx: &egui::Context) -> title::WindowState {
+    ctx.input(|i| title::WindowState {
+        active: i.focused,
+        maximized: i.viewport().maximized.unwrap_or(false),
+        ..Default::default()
+    })
+}
+
 impl Viewer {
     pub(super) fn header_height(&self) -> f32 {
         if self.player.state().fullscreen {
@@ -15,7 +23,8 @@ impl Viewer {
     }
 
     pub(super) fn header(&mut self, ui: &mut egui::Ui, bounds: Rect) {
-        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let state = window(ui.ctx());
+        let maximized = state.maximized;
         let edge = ui
             .input(|i| i.pointer.hover_pos())
             .and_then(|pos| edge(ui.ctx(), pos));
@@ -74,10 +83,9 @@ impl Viewer {
             self.player.state(),
             bar.width().round() as u32,
             title::WindowState {
-                active: ui.input(|i| i.focused),
-                maximized,
                 hover,
                 pressed,
+                ..state
             },
         ) {
             let image = egui::ColorImage::from_rgba_unmultiplied(

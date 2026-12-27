@@ -53,6 +53,18 @@ impl Viewer {
         }
     }
 
+    pub(super) fn window_frame(&self, window: &Window) -> title::WindowFrame {
+        if self.header_height(window) == 0. {
+            return title::WindowFrame::default();
+        }
+        title::WindowState {
+            active: window.is_window_active(),
+            maximized: window.is_maximized(),
+            ..Default::default()
+        }
+        .frame(&self.player.state().theme, false)
+    }
+
     pub(super) fn header(
         &mut self,
         window: &mut Window,

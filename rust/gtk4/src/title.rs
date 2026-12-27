@@ -69,7 +69,12 @@ impl Title {
         }
     }
 
-    pub fn update(&mut self, state: &State, previous: &State, window: &gtk::ApplicationWindow) {
+    pub fn update(
+        &mut self,
+        state: &State,
+        previous: &State,
+        window: &gtk::ApplicationWindow,
+    ) -> title::WindowFrame {
         let maximized = window.is_maximized();
         if previous.title != state.title {
             self.image
@@ -88,26 +93,23 @@ impl Title {
                 button.update_property(&[gtk::accessible::Property::Label(label)]);
             }
         }
-        if state.fullscreen {
-            return;
-        }
         let active = |flag| {
             self.buttons
                 .iter()
                 .find_map(|(kind, button)| button.state_flags().contains(flag).then_some(*kind))
         };
-        if let Some(frame) = self.bar.update(
-            state,
-            self.image.width() as u32,
-            title::WindowState {
-                active: window.is_active(),
-                maximized,
-                hover: active(gtk::StateFlags::PRELIGHT),
-                pressed: active(gtk::StateFlags::ACTIVE),
-            },
-        ) {
+        let visual = title::WindowState {
+            active: window.is_active(),
+            maximized,
+            hover: active(gtk::StateFlags::PRELIGHT),
+            pressed: active(gtk::StateFlags::ACTIVE),
+        };
+        if !state.fullscreen
+            && let Some(frame) = self.bar.update(state, self.image.width() as u32, visual)
+        {
             self.image.set_paintable(Some(&super::frame_texture(frame)));
         }
+        visual.frame(&state.theme, state.fullscreen)
     }
 }
 

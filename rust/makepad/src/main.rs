@@ -7,11 +7,11 @@ mod track;
 use caption::Appearance;
 use makepad_widgets::*;
 use player_accessibility::{Bridge, Command as Accessible};
-use player_core::TitleBar;
 use player_core::{
     Action as Command, Control, Frame, Player, State,
     ui::{SurfaceEvent, layout, title},
 };
+use player_core::{TitleBar, ui::title::WindowFrame};
 use pointer::Pointer;
 use track::SeekTrack;
 
@@ -67,7 +67,7 @@ live_design! {
                         width: Fill, height: 0, visible: false
                         title_image = <Image> {width:Fill,height:Fill,fit:Stretch}
                     }
-                    surface = <View> {
+                    surface = <SolidView> {
                         width: Fill, height: Fill, flow: Overlay, align:{y:1.0}
                         picture = <Image> {width: Fill, height: Fill, fit: Stretch, margin:{bottom:96}}
                         panel = <SolidView> {
@@ -154,6 +154,8 @@ struct App {
     custom_title: bool,
     #[rust]
     title_bar: TitleBar,
+    #[rust]
+    frame: WindowFrame,
     #[rust]
     title_texture: Option<Texture>,
     #[rust]
@@ -399,7 +401,7 @@ impl App {
     fn local(&self, cx: &Cx, point: DVec2) -> (pointer::Viewport, DVec2) {
         let body = self.ui.view(id!(surface)).area().rect(cx);
         let state = self.player.state();
-        let view = pointer::Viewport::new(body.size.x, body.size.y, state);
+        let view = pointer::Viewport::new(body.size.x, body.size.y, state, self.frame);
         (view, point - body.pos)
     }
 
@@ -532,7 +534,9 @@ impl App {
     fn refresh(&mut self, cx: &mut Cx) {
         let size = self.ui.image(id!(picture)).area().rect(cx).size;
         if size.x > 0. && size.y > 0. {
-            self.player.resize(size.x as u32, size.y as u32);
+            let width = self.ui.view(id!(surface)).area().rect(cx).size.x;
+            self.player
+                .resize_in_window(size.x as u32, size.y as u32, width as u32);
         }
         let title =
             (self.custom_title && !self.fullscreen).then_some(self.caption.window.maximized);
@@ -563,6 +567,19 @@ impl App {
         let bar = self.ui.view(id!(title_area));
         let state = self.player.state();
         let visible = self.custom_title && !state.fullscreen;
+        let frame = self.caption.window.frame(&state.theme, !visible);
+        if self.frame != frame {
+            self.frame = frame;
+            let edge = f64::from(frame.width);
+            let color = Vec4::from_u32((frame.color << 8) | 255);
+            self.ui.view(id!(surface)).apply_over(
+                cx,
+                live! {
+                    draw_bg: {color:(color)}, padding:{left:(edge),right:(edge),bottom:(edge)}
+                },
+            );
+            self.ui.redraw(cx);
+        }
         if bar.visible() != visible {
             self.caption.cancel();
             bar.set_visible(cx, visible);
@@ -579,9 +596,11 @@ impl App {
             hint.label(id!(tip_text)).set_text(cx, text);
         }
         if visible
-            && let Some(frame) = self
-                .title_bar
-                .update(state, size.x as u32, self.caption.window)
+            && let Some(frame) = self.title_bar.update(
+                state,
+                bar.area().rect(cx).size.x as u32,
+                self.caption.window,
+            )
         {
             upload(
                 cx,

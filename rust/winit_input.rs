@@ -149,8 +149,8 @@ struct Keyboard {
 impl Keyboard {
     pub fn sync(&mut self, window: &Window, editing: bool, view: Viewport) {
         let position = editing.then(|| {
-            let (x, y) = player_core::ui::layout::name_input_origin(view.width);
-            LogicalPosition::new(x, y + view.inset())
+            let (x, y) = player_core::ui::layout::name_input_origin(view.inner_width());
+            LogicalPosition::new(x + f64::from(view.frame.width), y + view.inset())
         });
         if self.ime_position == position {
             return;

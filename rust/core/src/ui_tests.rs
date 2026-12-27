@@ -329,6 +329,21 @@ fn fullscreen_popup_and_footer_stay_above_the_toolbar() {
 }
 
 #[test]
+fn volume_visibility_follows_window_width_across_themes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("volume_width", dir.path().into(), vec![]);
+    for width in [680, 679, 680] {
+        for theme in ["xp", "light", "macos", "dark"] {
+            let frame = player_ui::title::WindowState::default().frame(theme, false);
+            let inner = width - 2 * frame.width;
+            p.resize_in_window(inner, 540, width);
+            assert_eq!(p.state().compact, width < 680, "{theme} {width}");
+            assert_eq!(p.size.0, inner);
+        }
+    }
+}
+
+#[test]
 fn splitter_preserves_grab_point_and_restores_width_after_resize() {
     use player_ui::SurfaceEvent::*;
     let dir = tempfile::tempdir().unwrap();

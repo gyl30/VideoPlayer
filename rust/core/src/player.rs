@@ -125,9 +125,14 @@ impl Player {
         matches!(self.menu.panel, Panel::Name(_))
     }
     pub fn resize(&mut self, w: u32, h: u32) {
+        self.resize_in_window(w, h, w);
+    }
+
+    pub fn resize_in_window(&mut self, w: u32, h: u32, window_width: u32) {
         if w < 2 || h < 2 {
             return;
         }
+        self.state.compact = window_width < player_ui::layout::COMPACT_WIDTH;
         let scale = (3840. / w as f64).min(2160. / h as f64).min(1.);
         let size = (
             ((w as f64 * scale) as u32).max(1),
@@ -175,7 +180,6 @@ impl Player {
         (state.can_previous, state.can_next) = list
             .map(|list| list.navigation(self.lib.order))
             .unwrap_or_default();
-        state.compact = self.size.0 < player_ui::layout::COMPACT_WIDTH;
         state.playing = self.session.is_some();
         state.paused = paused;
         if state.focus.is_some_and(|c| !c.enabled(state)) {

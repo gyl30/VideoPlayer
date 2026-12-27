@@ -1,4 +1,4 @@
-use super::{Button, Canvas, Result, Style};
+use super::{Button, Canvas, Result, Style, WindowState};
 use cairo::{Gradient, LinearGradient, RadialGradient};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -23,18 +23,23 @@ pub(super) enum Face {
 }
 
 impl Canvas {
-    pub(super) fn background(&self, theme: &str, style: Style, w: f64, h: f64, active: bool) {
-        let (margin, frame, bottom) = match theme {
-            "xp" => (4., if active { 0x0855dd } else { 0x7a96df }, None),
-            "macos" => (
-                1.,
-                0x6f6f6f,
-                Some(if active { style.border } else { 0xa6a6a6 }),
-            ),
-            "light" => (1., 0xc4c8cc, Some(style.border)),
-            _ => (0., style.background, Some(style.border)),
+    pub(super) fn background(
+        &self,
+        theme: &str,
+        style: Style,
+        w: f64,
+        h: f64,
+        window: WindowState,
+    ) {
+        let active = window.active;
+        let frame = window.frame(theme, false);
+        let margin = f64::from(frame.width);
+        let bottom = match theme {
+            "xp" => None,
+            "macos" if !active => Some(0xa6a6a6),
+            _ => Some(style.border),
         };
-        self.block(0., 0., w, h, frame);
+        self.block(0., 0., w, h, frame.color);
         let width = w - margin * 2.;
         if let Some(rows) = player_ui::title::gradient(theme, active) {
             for (y, rgb) in rows.enumerate() {

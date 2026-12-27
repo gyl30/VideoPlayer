@@ -1,6 +1,12 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: black; color: #eee; font: 14px system-ui, sans-serif; user-select: none; }
 main { height: 100vh; display: flex; flex-direction: column; }
+main:has(header:not([hidden])) {
+    --border-color: var(--frame-color);
+    padding: 0 var(--frame) var(--frame);
+    background: var(--border-color);
+}
+main:has(header[data-inactive]) { --border-color: var(--inactive-frame); }
 canvas { width: 100%; height: 0; flex: 1; }
 footer { flex: none; height: 96px; padding: 0 12px; background: linear-gradient(var(--seek-row, #171717) 28px, var(--base, #1f1f1f) 28px); color: var(--fg, #eee); }
 footer[data-fullscreen=true] { position: absolute; inset: auto 0 0; }
@@ -48,6 +54,8 @@ input:disabled::-webkit-slider-thumb { opacity: 0; }
 #name { position: fixed; top: 58px; right: 300px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 header {
     order: -1; position: relative; flex: none; height: var(--height); font-weight: 500;
+    --sides: inset var(--frame) 0 var(--border-color), inset calc(0px - var(--frame)) 0 var(--border-color);
+    margin-inline: calc(0px - var(--frame));
     background: var(--caption); box-shadow: inset 0 -1px var(--line);
 }
 .caption { display: flex; align-items: center; padding: 0 var(--edge) 0 calc(var(--edge) + 16px); }
@@ -67,14 +75,14 @@ header .filename {
     text-align: center; white-space: pre; overflow: hidden;
 }
 header .filename.scrolling { text-align: left; }
-header[data-theme=light] { box-shadow: inset 0 1px #c4c8cc, inset 1px 0 #c4c8cc, inset -1px 0 #c4c8cc, inset 0 -1px var(--line); }
+header[data-theme=light] { box-shadow: inset 0 1px var(--border-color), var(--sides), inset 0 -1px var(--line); }
 header[data-theme=macos] {
     font-size: 13px; font-weight: 400;
-    box-shadow: inset 0 -1px var(--line), inset 1px 0 var(--line), inset -1px 0 var(--line);
+    box-shadow: inset 0 -1px var(--line), var(--sides);
 }
 header[data-inactive] { background: var(--inactive); }
 header[data-theme=macos][data-inactive] {
-    box-shadow: inset 1px 0 var(--line), inset -1px 0 var(--line), inset 0 -1px #a6a6a6;
+    box-shadow: var(--sides), inset 0 -1px #a6a6a6;
 }
 header[data-theme=macos] .app { display: none; }
 header[data-theme=macos] .caption { padding-left: var(--edge); }
@@ -100,7 +108,7 @@ header[data-theme=macos][data-inactive] button[data-window]::before {
 header[data-theme=macos] button svg { width: 10px; height: 10px; opacity: .6; grid-area: 1 / 1; z-index: 1; }
 header[data-theme=xp] {
     font-size: 13px; font-weight: 700;
-    box-shadow: inset 4px 0 #0855dd, inset -4px 0 #0855dd;
+    box-shadow: var(--sides);
 }
 header[data-theme=xp] button { --light: #7daaf8; --mid: #3a72e6; --shade: #1c4fc9; }
 header[data-theme=xp] button:where(:hover:not(:active)) { --light: #a4c5fb; --mid: #5a8df0; --shade: #2c5fd8; }
@@ -111,9 +119,6 @@ header[data-theme=xp] button::before {
     background: linear-gradient(135deg, var(--light), var(--mid) 45%, var(--shade));
 }
 header[data-theme=xp] button:active::before { background: linear-gradient(135deg, var(--shade), var(--mid)); }
-header[data-theme=xp][data-inactive] {
-    box-shadow: inset 4px 0 #7a96df, inset -4px 0 #7a96df;
-}
 header[data-theme=xp][data-inactive] button[data-window]::before {
     background: linear-gradient(135deg, #b4c6f2, #8da5e3); border-color: #d8e4f8;
 }

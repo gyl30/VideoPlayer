@@ -128,6 +128,7 @@ pub enum WindowAction {
 
 #[derive(serde::Serialize, PartialEq)]
 pub struct Caption {
+    pub frame: String,
     pub style: String,
     pub app: &'static str,
     pub buttons: [CaptionButton; 3],
@@ -179,7 +180,22 @@ pub fn caption(theme: &str, maximized: bool) -> Caption {
         label: button.label(maximized),
         icon: button.icon(theme, maximized).svg(),
     });
+    let frame = |active| {
+        title::WindowState {
+            active,
+            maximized,
+            ..Default::default()
+        }
+        .frame(theme, false)
+    };
+    let normal = frame(true);
     Caption {
+        frame: format!(
+            "--frame:{}px;--frame-color:#{:06x};--inactive-frame:#{:06x}",
+            normal.width,
+            normal.color,
+            frame(false).color
+        ),
         style: format!(
             "--height:{height}px;--edge:{edge}px;--button:{button}px;--close-width:{close}px;--start:{start}px;--end:{end}px;--caption:{active};--inactive:{inactive};color:#{text:06x};--line:#{border:06x};--hover:#{hover:06x};--pressed:#{pressed:06x};--close:#{close_hover:06x};--close-pressed:#{close_pressed:06x}"
         ),

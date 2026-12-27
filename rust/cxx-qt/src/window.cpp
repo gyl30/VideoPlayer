@@ -155,6 +155,7 @@ class Window final : public QWidget
     Controller controller;
     CaptionBar* caption = new CaptionBar(this);
     bool restoreMaximized = false;
+    QVBoxLayout* content = new QVBoxLayout;
     QLabel* video = new QLabel;
     QWidget* controls = new QWidget(this);
     QLabel* elapsed = new QLabel;
@@ -207,7 +208,7 @@ class Window final : public QWidget
     void refresh()
     {
         static const bool wayland = QApplication::platformName().startsWith("wayland");
-        auto state = controller.update_ui(video->width(), video->height(), wayland);
+        auto state = controller.update_ui(video->width(), video->height(), width(), wayland, isActiveWindow(), isMaximized());
         if (state.quit)
         {
             close();
@@ -242,7 +243,16 @@ class Window final : public QWidget
         if (auto* handle = windowHandle(); handle && handle->flags().testFlag(Qt::WindowStaysOnTopHint) != state.on_top)
             handle->setFlag(Qt::WindowStaysOnTopHint, state.on_top);
         setAttribute(Qt::WA_InputMethodEnabled, state.editing);
-        layout()->setContentsMargins(0, 0, 0, state.controls && !state.fullscreen ? controls->height() : 0);
+        const int frame = state.frame_width;
+        content->setContentsMargins(frame, 0, frame, frame + (state.controls && !state.fullscreen ? controls->height() : 0));
+        auto colors = palette();
+        const auto border = QColor::fromRgb(state.frame_color);
+        if (colors.color(QPalette::Window) != border)
+        {
+            colors.setColor(QPalette::Window, border);
+            setPalette(colors);
+        }
+        placeControls();
         controls->setVisible(state.controls);
         const auto cursor = state.controls ? Qt::ArrowCursor : Qt::BlankCursor;
         if (video->cursor().shape() != cursor)
@@ -410,10 +420,16 @@ class Window final : public QWidget
         return true;
     }
 
+    void placeControls()
+    {
+        const int frame = content->contentsMargins().left();
+        controls->setGeometry(frame, height() - frame - controls->height(), width() - 2 * frame, controls->height());
+    }
+
     void resizeEvent(QResizeEvent* event) override
     {
         QWidget::resizeEvent(event);
-        controls->setGeometry(0, height() - controls->height(), width(), controls->height());
+        placeControls();
     }
 
     void inputMethodEvent(QInputMethodEvent* event) override
@@ -473,7 +489,8 @@ class Window final : public QWidget
         video->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         video->setStyleSheet("background:black");
         layout->addWidget(caption);
-        layout->addWidget(video, 1);
+        layout->addLayout(content, 1);
+        content->addWidget(video);
         controls->setObjectName("panel");
         controls->raise();
         auto* panel = new QVBoxLayout(controls);

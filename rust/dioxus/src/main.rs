@@ -87,6 +87,7 @@ fn app() -> Element {
     rsx! {
         style { {include_str!("../../web/player.css")} }
         main {
+            style: "{caption.frame}",
             ondragover: move |event| event.prevent_default(),
             ondrop: move |event| {
                 event.prevent_default();

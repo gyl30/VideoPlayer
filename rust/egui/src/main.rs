@@ -80,9 +80,17 @@ fn load_fonts(ctx: &egui::Context) {
 }
 
 impl Viewer {
+    fn content(&self, ctx: &egui::Context, mut bounds: egui::Rect) -> (egui::Rect, Color32) {
+        let state = self.player.state();
+        let frame = title::window(ctx).frame(&state.theme, state.fullscreen);
+        let inset = frame.width as f32;
+        bounds.min += egui::vec2(inset, self.header_height());
+        bounds.max -= egui::vec2(inset, inset);
+        (bounds, rgb(frame.color))
+    }
+
     fn pointer(&mut self, ctx: &egui::Context, pos: egui::Pos2, kind: SurfaceEvent) {
-        let mut rect = ctx.content_rect();
-        rect.min.y += self.header_height();
+        let (mut rect, _) = self.content(ctx, ctx.content_rect());
         let state = self.player.state();
         if kind == SurfaceEvent::Down && !state.fullscreen && title::edge(ctx, pos).is_some() {
             return;
@@ -443,10 +451,11 @@ impl eframe::App for Viewer {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                let mut bounds = ui.max_rect();
+                let outer = ui.max_rect();
+                let (bounds, color) = self.content(ui.ctx(), outer);
                 if !self.player.state().fullscreen {
-                    self.header(ui, bounds);
-                    bounds.min.y += self.header_height();
+                    ui.painter().rect_filled(outer, 0., color);
+                    self.header(ui, outer);
                 }
                 let state = self.player.state();
                 let mut visible = bounds;
@@ -460,8 +469,11 @@ impl eframe::App for Viewer {
                     egui::WidgetInfo::labeled(egui::WidgetType::Image, true, &state.accessible_text)
                 });
                 let rect = if state.fullscreen { bounds } else { visible };
-                self.player
-                    .resize(rect.width() as u32, rect.height() as u32);
+                self.player.resize_in_window(
+                    rect.width() as u32,
+                    rect.height() as u32,
+                    outer.width() as u32,
+                );
                 if self.player.text_input() {
                     let (x, y) = ui::layout::name_input_origin(rect.width().into());
                     let origin = rect.min + egui::vec2(x as f32, y as f32);

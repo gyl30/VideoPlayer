@@ -58,13 +58,18 @@ impl App {
             self.player.dispatch(Action::Volume(volume));
         }
         input.dispatch(&mut self.player);
+        let visual = input.events.chrome.visual;
+        let state = self.player.state();
         let view = window::Viewport::new(
             input.viewport.width,
             input.viewport.height,
-            self.player.state(),
+            state,
+            visual.window.frame(&state.theme, state.fullscreen),
         );
-        self.player
-            .resize(view.width as u32, view.content().picture_height() as u32);
+        self.player.resize(
+            view.inner_width() as u32,
+            view.content().picture_height() as u32,
+        );
         self.player.tick();
         if input.viewport.fullscreen != self.player.state().fullscreen {
             input.events.pointer.cancel(|a| self.player.dispatch(a));
@@ -78,10 +83,14 @@ impl App {
             self.frame = pixels(frame);
         }
         let state = self.player.state();
-        input.viewport = window::Viewport::new(view.width, view.height, state);
+        input.viewport = window::Viewport::new(
+            view.width,
+            view.height,
+            state,
+            visual.window.frame(&state.theme, state.fullscreen),
+        );
         input.on_top = state.on_top;
         input.title = state.window_title();
-        let visual = input.events.chrome.visual;
         if !state.fullscreen
             && let Some(frame) =
                 self.title_bar
@@ -89,7 +98,8 @@ impl App {
         {
             self.caption = pixels(frame);
         }
-        let width = (input.viewport.width as u32).saturating_sub(2 * ui::layout::TIME_GUTTER);
+        let width =
+            (input.viewport.inner_width() as u32).saturating_sub(2 * ui::layout::TIME_GUTTER);
         if state.controls
             && let Some(frame) = self.track.update(width, state)
         {
@@ -303,7 +313,7 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
     let input = app.input.borrow();
     let mut brush = ImageBrush::new(app.frame.clone());
     if input.scale == 1.
-        && input.viewport.width == f64::from(app.frame.width)
+        && input.viewport.inner_width() == f64::from(app.frame.width)
         && input.viewport.content().picture_height() == f64::from(app.frame.height)
     {
         brush = brush.with_quality(ImageQuality::Low);
@@ -328,7 +338,17 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
     } else {
         UnitPoint::TOP_RIGHT
     };
-    let video = zstack((video, hint)).alignment(corner);
+    let frame = input.viewport.frame;
+    let edge = f64::from(frame.width);
+    let video = sized_box(zstack((video, hint)).alignment(corner))
+        .expand()
+        .prop(Padding {
+            left: edge,
+            right: edge,
+            top: 0.,
+            bottom: edge,
+        })
+        .prop(Background::Color(rgb(frame.color)));
     let bar = (!state.fullscreen).then(|| caption(app));
     fork(
         flex_col((bar, video.flex(1.))).gap(0.px()),

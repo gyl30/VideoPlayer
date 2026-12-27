@@ -155,9 +155,15 @@ impl Session {
             for action in actions {
                 self.player.dispatch(action);
             }
-            let size = panel.picture.layout_rect().size();
+            let picture = panel.picture.layout_rect();
+            let size = picture.size();
             if size.width > 0. && size.height > 0. {
-                self.player.resize(size.width as u32, size.height as u32);
+                let window_width = size.width + 2. * picture.x0;
+                self.player.resize_in_window(
+                    size.width as u32,
+                    size.height as u32,
+                    window_width as u32,
+                );
             }
             self.access.focus(panel.focused.get_untracked());
             let title =
@@ -221,7 +227,11 @@ impl Session {
                     } else {
                         f64::from(ui::title::Layout::for_theme(&state.theme).height)
                     };
-                    floem::action::set_ime_cursor_area(Point::new(x, y + top), Size::new(1., 32.));
+                    let inset = picture.x0;
+                    floem::action::set_ime_cursor_area(
+                        Point::new(x + inset, y + top),
+                        Size::new(1., 32.),
+                    );
                 }
             }
             if panel.state.with_untracked(|old| old != state) {
@@ -308,8 +318,20 @@ impl Session {
         .on_event_cont(EventListener::PointerLeave, move |_| {
             dispatch(actions, Action::Surface(SurfaceEvent::Leave, 0., 0.))
         });
-        let content = v_stack((picture, controls(panel))).style(|s| {
+        let content = v_stack((picture, controls(panel))).style(move |s| {
+            let window = ui::title::WindowState {
+                active: panel.focused.get(),
+                maximized: panel.maximized.get(),
+                ..Default::default()
+            };
+            let frame = panel.state.with(|state| {
+                window.frame(&state.theme, state.fullscreen || cfg!(target_os = "macos"))
+            });
+            let inset = f64::from(frame.width);
             s.width_full()
+                .background(rgb(frame.color))
+                .padding_horiz(inset)
+                .padding_bottom(inset)
                 .height(0.)
                 .flex_grow(1_f32)
                 .color(Color::WHITE)

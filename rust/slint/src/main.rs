@@ -152,7 +152,9 @@ slint::slint! {
         preferred-height: 650px;
         min-width: 500px;
         min-height: 320px;
-        background: #101217;
+        in property <length> frame-width;
+        in property <color> frame-color;
+        background: root.frame-color;
         in property <image> picture;
         in property <string> elapsed;
         in property <string> duration;
@@ -174,8 +176,9 @@ slint::slint! {
         callback set-volume(int);
 
         screen := Image {
-            width: parent.width;
-            height: root.full ? parent.height : parent.height - bar.height - self.y;
+            x: root.frame-width;
+            width: parent.width - root.frame-width * 2;
+            height: root.full ? parent.height : bar.y - self.y;
             y: root.full ? 0px : root.title-height * 1px;
             source: root.picture;
             image-fit: fill;
@@ -192,8 +195,9 @@ slint::slint! {
             }
         }
         bar := Rectangle {
-            y: parent.height - self.height;
-            width: parent.width;
+            x: root.frame-width;
+            y: parent.height - self.height - root.frame-width;
+            width: screen.width;
             height: root.controls ? 96px : 0px;
             visible: root.controls;
             background: Palette.bg;
@@ -228,13 +232,18 @@ slint::slint! {
     }
 }
 
-fn viewport(window: &slint::Window, state: &ui::State) -> winit_input::Viewport {
+fn viewport(
+    window: &slint::Window,
+    state: &ui::State,
+    visual: ui::title::WindowState,
+) -> winit_input::Viewport {
     let scale = f64::from(window.scale_factor());
     let size = window.size();
     winit_input::Viewport::new(
         f64::from(size.width) / scale,
         f64::from(size.height) / scale,
         state,
+        visual.frame(&state.theme, state.fullscreen),
     )
 }
 
@@ -258,8 +267,8 @@ fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_
     viewer.window().on_winit_window_event(move |window, event| {
         let scale = f64::from(window.scale_factor());
         let mut player = player.borrow_mut();
-        let view = viewport(window, player.state());
         let mut events = events.borrow_mut();
+        let view = viewport(window, player.state(), events.chrome.visual.window);
         if !events.chrome.handle(event, view, scale) {
             events.handle(event, view, scale, &mut player);
         }
@@ -295,10 +304,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         ui.window().with_winit_window(|w| {
             let state = player.state();
-            if input
-                .borrow_mut()
-                .sync(w, player.text_input(), viewport(ui.window(), state))
-            {
+            let mut events = input.borrow_mut();
+            let view = viewport(ui.window(), state, events.chrome.visual.window);
+            if events.sync(w, player.text_input(), view) {
                 let _ = slint::quit_event_loop();
             }
             if player.state().on_top && player_core::is_wayland(w) {
@@ -328,9 +336,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let state = player.state().clone();
         drop(player);
         let visual = input.borrow().chrome.visual;
+        let view = viewport(ui.window(), &state, visual.window);
+        ui.set_frame_width(view.frame.width as f32);
+        ui.set_frame_color(slint::Color::from_argb_encoded(
+            0xff000000 | view.frame.color,
+        ));
         if !state.fullscreen
-            && let Some(frame) =
-                title_bar.update(&state, ui.get_video_width() as u32, visual.window)
+            && let Some(frame) = title_bar.update(&state, view.width as u32, visual.window)
         {
             ui.set_title_bar(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
                 &frame.rgba,

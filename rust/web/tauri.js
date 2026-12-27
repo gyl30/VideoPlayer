@@ -47,6 +47,7 @@ async function refresh() {
             filename.title = state.title;
         if (state.theme !== previous.theme || previous.maximized !== maximized) {
             const spec = await invoke("chrome", { name: state.theme, maximized });
+            header.parentElement.style.cssText = spec.frame;
             header.dataset.theme = state.theme;
             header.style.cssText = spec.style;
             const row = header.querySelector(".caption");

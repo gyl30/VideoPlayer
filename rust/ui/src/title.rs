@@ -21,6 +21,31 @@ pub struct WindowState {
     pub pressed: Option<Button>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowFrame {
+    pub width: u32,
+    pub color: u32,
+}
+
+impl WindowState {
+    pub fn frame(self, theme: &str, fullscreen: bool) -> WindowFrame {
+        let (width, color) = match theme {
+            "light" => (1, 0xc4c8cc),
+            "xp" => (4, if self.active { 0x0855dd } else { 0x7a96df }),
+            "macos" => (1, 0x6f6f6f),
+            _ => (0, 0x1f1f1f),
+        };
+        WindowFrame {
+            width: if fullscreen || self.maximized {
+                0
+            } else {
+                width
+            },
+            color,
+        }
+    }
+}
+
 impl Button {
     pub fn label(self, maximized: bool) -> &'static str {
         match self {

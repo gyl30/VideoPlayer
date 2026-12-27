@@ -58,13 +58,6 @@ enum Drag {
     Volume,
 }
 
-fn fraction(x: gpui::Pixels, window: &Window) -> f64 {
-    ui::layout::seek_fraction(
-        f32::from(x).into(),
-        f32::from(window.viewport_size().width).into(),
-    )
-}
-
 struct Viewer {
     player: Player,
     caption: player_core::TitleBar,
@@ -152,6 +145,18 @@ impl Viewer {
         }
     }
 
+    fn content_width(&self, window: &Window) -> f32 {
+        (f32::from(window.viewport_size().width) - 2. * self.window_frame(window).width as f32)
+            .max(1.)
+    }
+
+    fn fraction(&self, x: gpui::Pixels, window: &Window) -> f64 {
+        ui::layout::seek_fraction(
+            f64::from(f32::from(x)) - f64::from(self.window_frame(window).width),
+            self.content_width(window).into(),
+        )
+    }
+
     fn video_height(&self, window: &Window) -> f32 {
         let state = self.player.state();
         let inset = if state.controls && !state.fullscreen {
@@ -159,7 +164,11 @@ impl Viewer {
         } else {
             0.
         };
-        (f32::from(window.viewport_size().height) - inset - self.header_height(window)).max(1.)
+        (f32::from(window.viewport_size().height)
+            - inset
+            - self.header_height(window)
+            - self.window_frame(window).width as f32)
+            .max(1.)
     }
 
     fn surface(
@@ -168,9 +177,10 @@ impl Viewer {
         p: gpui::Point<gpui::Pixels>,
         kind: Option<SurfaceEvent>,
     ) {
-        let x = f64::from(p.x / window.viewport_size().width.max(px(1.)));
-        let y =
-            f64::from((f32::from(p.y) - self.header_height(window)) / self.video_height(window));
+        let x = (f64::from(f32::from(p.x)) - f64::from(self.window_frame(window).width))
+            / f64::from(self.content_width(window));
+        let y = f64::from(f32::from(p.y) - self.header_height(window))
+            / f64::from(self.video_height(window));
         self.player.dispatch(match kind {
             Some(event) => Action::Surface(event, x, y),
             None => Action::Pointer(x, y),
@@ -178,9 +188,10 @@ impl Viewer {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.player.resize(
-            f32::from(window.viewport_size().width) as u32,
+        self.player.resize_in_window(
+            self.content_width(window) as u32,
             self.video_height(window) as u32,
+            f32::from(window.viewport_size().width) as u32,
         );
         self.player.tick();
         match self.player.take_window_request() {
@@ -306,7 +317,7 @@ impl Viewer {
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, _| {
                 if this.drag.is_none() {
                     this.player
-                        .dispatch(Action::Hover(fraction(event.position.x, window)));
+                        .dispatch(Action::Hover(this.fraction(event.position.x, window)));
                 }
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
@@ -434,8 +445,10 @@ impl Viewer {
     }
     fn drag_to(&mut self, x: gpui::Pixels, window: &Window) {
         match self.drag {
-            Some(Drag::Seek) => self.player.dispatch(Action::Scrub(fraction(x, window))),
-            Some(Drag::Volume) => self.set_volume(x),
+            Some(Drag::Seek) => self
+                .player
+                .dispatch(Action::Scrub(self.fraction(x, window))),
+            Some(Drag::Volume) => self.set_volume(x - px(self.window_frame(window).width as f32)),
             None => {}
         }
     }
@@ -464,6 +477,8 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.header_height(window) > 0.;
+        let frame = self.window_frame(window);
+        let inset = px(frame.width as f32);
         let controls = self.player.state().controls;
         let video = div()
             .id("video")
@@ -547,8 +562,19 @@ impl Render for Viewer {
                 )
                 .child(self.header(window, cx))
             })
-            .child(video)
-            .when(controls, |root| root.child(self.controls(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(frame.color))
+                    .px(inset)
+                    .pb(inset)
+                    .child(video)
+                    .when(controls, |root| root.child(self.controls(cx))),
+            )
     }
 }
 
