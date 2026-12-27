@@ -49,6 +49,12 @@ struct PgsGroup {
 
 impl PgsGroup {
     fn push(&mut self, mut buf: gst::Buffer) -> Option<gst::Buffer> {
+        if buf.flags().contains(gst::BufferFlags::DISCONT) {
+            *self = Self::default();
+        }
+        if buf.size() == 0 {
+            return None;
+        }
         let mut tag = [0];
         let new_composition = self
             .partial
@@ -56,7 +62,7 @@ impl PgsGroup {
             .is_some_and(|head| self.next == head.size())
             && buf.copy_to_slice(0, &mut tag).is_ok()
             && tag[0] == 0x16;
-        if new_composition || buf.flags().contains(gst::BufferFlags::DISCONT) {
+        if new_composition {
             *self = Self::default();
         }
         if let Some(mut head) = self.partial.take() {
@@ -295,6 +301,11 @@ mod tests {
             let mut first = gst::Buffer::from_slice(packet[..split].to_vec());
             first.make_mut().set_pts(gst::ClockTime::SECOND);
             assert!(layout.prepare(&pad, first, false, &pending).is_none());
+            assert!(
+                layout
+                    .prepare(&pad, gst::Buffer::new(), false, &pending)
+                    .is_none()
+            );
             let last = gst::Buffer::from_slice(packet[split..].to_vec());
             let out = layout.prepare(&pad, last, false, &pending).unwrap();
             assert_eq!(out.pts(), Some(gst::ClockTime::SECOND));
