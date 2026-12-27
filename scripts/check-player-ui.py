@@ -58,9 +58,9 @@ def check_playlist(name, win, props, status, clips, snap):
         return props.Get(interface, "Metadata").get("xesam:url")
 
     def has_files(image):
-        return any(g > r + 45 and g > b + 20 for r, g, b in image.crop((758, 138 if name == "cpp" else 174, 900, 197)).getdata())
+        return any(g > r + 45 and g > b + 20 for r, g, b in image.crop((758, 138, 900, 158)).getdata())
 
-    branch, second = (113, 181) if name == "cpp" else (155, 209)
+    branch, second = 113, 181
     xdo("mousemove", "--window", win.id, 885, 615, "sleep", ".15", "click", 1)
     check(has_files(snap("expanded")), f"{name} 列表缺少播放标记")
     click(branch, 2)

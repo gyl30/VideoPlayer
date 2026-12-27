@@ -201,7 +201,12 @@ impl Player {
         let index = layout
             .hit(x, y)
             .filter(|&i| i < layout.capacity)
-            .map(|i| i + self.menu.scroll);
+            .map(|i| i + self.menu.first_row())
+            .or_else(|| {
+                (self.menu.panel == Panel::List)
+                    .then(|| layout.playlist_header(x, y))
+                    .flatten()
+            });
         if event == Move {
             self.dirty |= self.menu.hovered != index;
             self.menu.hovered = index;

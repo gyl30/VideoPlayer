@@ -36,6 +36,39 @@ pub enum Panel {
     Item(usize),
 }
 use Panel::*;
+pub(crate) struct ListTool {
+    pub label: &'static str,
+    pub panel: Panel,
+    pub icon: player_ui::PlaylistIcon,
+    pub slot_from_right: u8,
+}
+
+pub(crate) const LIST_TOOLS: [ListTool; 4] = [
+    ListTool {
+        label: "管理播放列表",
+        panel: Manage,
+        icon: player_ui::PlaylistIcon::Manage,
+        slot_from_right: 0,
+    },
+    ListTool {
+        label: "批量管理文件",
+        panel: Batch,
+        icon: player_ui::PlaylistIcon::Batch,
+        slot_from_right: 2,
+    },
+    ListTool {
+        label: "打开媒体",
+        panel: OpenMedia,
+        icon: player_ui::PlaylistIcon::Open,
+        slot_from_right: 3,
+    },
+    ListTool {
+        label: "新建播放列表",
+        panel: Name(None),
+        icon: player_ui::PlaylistIcon::Add,
+        slot_from_right: 1,
+    },
+];
 impl Panel {
     pub(crate) fn is_playlist(self) -> bool {
         matches!(
@@ -207,9 +240,10 @@ impl Player {
             return;
         }
         if self.menu.panel == List
-            && let Some(panel) = layout.playlist_header(x, y)
+            && let Some(index) = layout.playlist_header(x, y)
         {
-            return self.push_panel(panel);
+            self.menu.focus = Some(index);
+            return self.push_panel(LIST_TOOLS[index].panel);
         }
         if self.menu.nested() && layout.back_hit(x, y) {
             return self.back_panel();
@@ -222,7 +256,7 @@ impl Player {
             if self.menu.rows_cache.is_none() {
                 self.menu.rows_cache = Some(self.rows());
             }
-            let index = i + self.menu.scroll;
+            let index = i + self.menu.first_row();
             if let Some(row) = self
                 .menu
                 .rows_cache
@@ -490,8 +524,9 @@ impl Player {
                 }
             }
             List => {
-                add("管理播放列表", Show(Manage));
-                add("批量管理文件…", Show(Batch));
+                for tool in LIST_TOOLS {
+                    add(tool.label, Show(tool.panel));
+                }
                 for (list, entry) in self.lib.lists.iter().enumerate() {
                     add(&entry.name, Branch(list));
                     if !entry.collapsed {

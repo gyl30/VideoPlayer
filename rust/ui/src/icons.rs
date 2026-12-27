@@ -38,3 +38,45 @@ pub(crate) fn render(svg: &str, size: u32) -> tiny_skia::Pixmap {
     );
     pix
 }
+
+#[derive(Clone, Copy)]
+pub enum PlaylistIcon {
+    Manage,
+    Batch,
+    Open,
+    Add,
+    Folder,
+    Expanded,
+    Video,
+    Audio,
+    Playing,
+}
+
+impl PlaylistIcon {
+    pub fn mask(self) -> &'static [u8] {
+        use std::sync::LazyLock;
+        macro_rules! mask {
+            ($name:literal) => {{
+                static ALPHA: LazyLock<Vec<u8>> = LazyLock::new(|| {
+                    render(include_str!(concat!("../../../icons/", $name, ".svg")), 20)
+                        .data()
+                        .chunks_exact(4)
+                        .map(|pixel| pixel[3])
+                        .collect()
+                });
+                &ALPHA
+            }};
+        }
+        match self {
+            Self::Manage => mask!("playlist-manage"),
+            Self::Batch => mask!("playlist"),
+            Self::Open => mask!("open-media"),
+            Self::Add => mask!("playlist-add"),
+            Self::Folder => mask!("playlist-folder"),
+            Self::Expanded => mask!("playlist-folder-open"),
+            Self::Video => mask!("video-file"),
+            Self::Audio => mask!("music"),
+            Self::Playing => mask!("play"),
+        }
+    }
+}

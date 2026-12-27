@@ -144,9 +144,10 @@ fn controls_and_lists_persist() {
     p.dispatch(Action::Mute);
     assert_eq!(p.state().volume, 150);
     p.dispatch(Action::Playlist);
-    for _ in 0..2 {
-        p.dispatch(Action::Pointer(0.8, 0.11))
-    }
+    p.resize(1000, 540);
+    p.dispatch(Action::Pointer(0.971, 29. / 540.));
+    assert_eq!(p.menu.panel, Panel::Manage);
+    p.dispatch(Action::Pointer(0.8, 0.11));
     assert!(p.text_input());
     p.dispatch(Action::Text("电影".into()));
     p.dispatch(Action::Key("Enter".into()));
@@ -363,7 +364,7 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
     p.dispatch(Action::Toggle);
     p.dispatch(Action::Playlist);
     let row = |i: u32| Action::Pointer(0.8, (60. + 32. * f64::from(i)) / 540.);
-    p.dispatch(row(1));
+    p.dispatch(Action::Pointer(0.903, 29. / 540.));
     assert_eq!(p.menu.panel, Panel::Batch);
     p.dispatch(row(3));
     p.dispatch(row(5));
@@ -371,7 +372,7 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
     assert_eq!(p.lib.list().files, paths[1..2]);
     assert_eq!(p.lib.list().selected, 0);
     assert!(p.has_video() && p.state.paused);
-    p.dispatch(row(1));
+    p.dispatch(Action::Pointer(0.903, 29. / 540.));
     p.dispatch(row(1));
     p.dispatch(row(0));
     assert!(p.lib.list().files.is_empty());
@@ -687,7 +688,7 @@ fn playlist_shortcuts_keep_playback_separate_from_selection() {
     p.dispatch(Action::Toggle);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
-    p.dispatch(Action::Pointer(0.85, 188. / 540.));
+    p.dispatch(Action::Pointer(0.85, 137. / 540.));
     keys(&mut p, &["Space"]);
     assert_eq!(p.state.title, "a.mkv");
     assert!(!p.state.paused);
@@ -1241,12 +1242,12 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
     p.lib.lists.push(second);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
-    p.dispatch(Action::Pointer(0.85, 252. / 540.));
+    p.dispatch(Action::Pointer(0.85, 205. / 540.));
     assert!(p.state().paused);
     assert_eq!(p.state().title, "正在播放.webm");
     let rows = p.rows();
-    assert!(rows[3].selected);
-    assert!(!rows[5].selected);
+    assert!(rows[p.menu.pinned() + 1].selected);
+    assert!(!rows[p.menu.pinned() + 3].selected);
     keys(&mut p, &["Ctrl+P", "Ctrl+P"]);
     assert_eq!(p.menu.focused_file(), Some((1, 0)));
     keys(&mut p, &["Ctrl+A"]);

@@ -30,8 +30,20 @@ impl Menu {
     pub fn nested(&self) -> bool {
         !self.stack.is_empty()
     }
+    pub(crate) fn pinned(&self) -> usize {
+        if self.panel == Panel::List {
+            super::LIST_TOOLS.len()
+        } else {
+            0
+        }
+    }
+    pub(crate) fn first_row(&self) -> usize {
+        self.pinned() + self.scroll
+    }
     pub(crate) fn fit(&mut self, capacity: usize) {
-        let anchor = self.focus.unwrap_or(self.scroll);
+        let anchor = self
+            .focus
+            .map_or(self.scroll, |i| i.saturating_sub(self.pinned()));
         self.scroll = anchor / capacity * capacity;
     }
     fn reveal(&mut self, index: usize, capacity: usize) {
@@ -164,7 +176,7 @@ impl Player {
         self.cache_rows();
         let count = self.menu.rows_cache.as_ref().unwrap().len();
         let cap = Layout::new(self).capacity;
-        let last = count.saturating_sub(1) / cap;
+        let last = count.saturating_sub(self.menu.pinned() + 1) / cap;
         let page = self.menu.scroll / cap;
         let next = if down {
             (page + 1).min(last)
@@ -183,7 +195,7 @@ impl Player {
             .unwrap()
             .iter()
             .enumerate()
-            .skip(next * cap)
+            .skip(self.menu.first_row())
             .take(cap)
             .find(|(_, r)| r.enabled)
             .map(|(i, _)| i);

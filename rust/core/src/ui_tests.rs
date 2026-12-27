@@ -39,7 +39,11 @@ fn fuzz_menu_navigation() {
                 step + 1,
                 p.menu.panel
             );
-            assert!((start..start + cap).contains(&focus), "{msg}");
+            let first = p.menu.first_row();
+            assert!(
+                focus < p.menu.pinned() || (first..first + cap).contains(&focus),
+                "{msg}"
+            );
             // 页码和第一行必须对应，否则换页会跳过或重复显示条目。
             assert_eq!(start % cap, 0, "{msg}");
         }
@@ -277,7 +281,7 @@ fn sidebar_selects_without_playing_and_persists_drag_width() {
     p.dispatch(Action::Surface(Move, 0.63, 0.4));
     p.dispatch(Action::Surface(Up, 0.63, 0.4));
     assert_eq!(Library::load(dir.path()).playlist_width, 367);
-    let file_y = |index: usize| (156. + index as f64 * 32.) / 540.;
+    let file_y = |index: usize| (103. + index as f64 * 34.) / 540.;
     p.dispatch(Action::Pointer(0.8, file_y(1)));
     assert!(!p.state.playing);
     p.dispatch(Action::Surface(Range, 0.8, file_y(4)));
@@ -435,7 +439,7 @@ fn splitter_and_first_playlist_column_have_distinct_hits() {
     p.lib.list_mut().files.push(dir.path().join("edge.webm"));
     p.resize(696, 540);
     p.dispatch(Action::Playlist);
-    let y = playlist_row_center(540, 3);
+    let y = 103. / 540.;
     let first = 436. / 696.;
     p.dispatch(Action::Surface(Down, first, y));
     p.dispatch(Action::Pointer(first, y));
@@ -499,7 +503,7 @@ fn delete_after_arrow_removes_the_focused_file_only() {
         .collect();
     p.lib.list_mut().files.clone_from(&files);
     p.dispatch(Action::Playlist);
-    p.dispatch(Action::Pointer(0.8, 156. / 540.));
+    p.dispatch(Action::Pointer(0.8, 103. / 540.));
     for key in ["Down", "Delete"] {
         p.dispatch(Action::Key(key.into()));
     }
@@ -524,7 +528,7 @@ fn fuzz_playlist_delete_selection() {
         let height = if seed % 2 == 0 { 540 } else { 480 };
         p.resize(1000, height);
         p.dispatch(Action::Playlist);
-        let y = |i: usize| playlist_row_center(height, i + 3);
+        let y = |i: usize| (103. + i as f64 * 34.) / f64::from(height);
         let mut marked = vec![false; n];
         let mut anchor = rng.random_range(0..n);
         p.dispatch(Action::Pointer(0.85, y(anchor)));
@@ -651,10 +655,10 @@ fn sidebar_folds_each_list_and_scopes_selection_to_its_source() {
     p.lib.lists.push(second);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
-    let row = |i| playlist_row_center(540, i);
+    let row = |i| (69. + f64::from(i) * 34.) / 540.;
     let labels = |p: &Player| p.rows().into_iter().map(|r| r.label).collect::<Vec<_>>();
     assert!(labels(&p).ends_with(&["另一组".into(), "重复.webm".into(), "另一项.webm".into()]));
-    p.dispatch(Action::Surface(Double, 0.85, row(4)));
+    p.dispatch(Action::Surface(Double, 0.85, row(2)));
     assert_eq!(labels(&p).last().unwrap(), "另一组");
     let saved = Library::load(dir.path());
     assert!(!saved.lists[0].collapsed);
@@ -664,13 +668,13 @@ fn sidebar_folds_each_list_and_scopes_selection_to_its_source() {
     assert!(!Library::load(dir.path()).lists[1].collapsed);
     p.dispatch(Action::Key("Enter".into()));
     assert_eq!(labels(&p).last().unwrap(), "另一组");
-    p.dispatch(Action::Pointer(0.76, row(4)));
+    p.dispatch(Action::Pointer(0.76, row(2)));
     assert_eq!(labels(&p).last().unwrap(), "另一项.webm");
-    p.dispatch(Action::Surface(Context, 0.85, row(4)));
+    p.dispatch(Action::Surface(Context, 0.85, row(2)));
     assert!(labels(&p).iter().any(|label| label == "重命名播放列表"));
     p.dispatch(Action::Key("Escape".into()));
-    p.dispatch(Action::Pointer(0.85, row(3)));
-    p.dispatch(Action::Surface(Toggle, 0.85, row(6)));
+    p.dispatch(Action::Pointer(0.85, row(1)));
+    p.dispatch(Action::Surface(Toggle, 0.85, row(4)));
     p.dispatch(Action::Key("Delete".into()));
     let saved = Library::load(dir.path());
     assert_eq!(saved.lists[0].files, std::slice::from_ref(&shared));
@@ -684,11 +688,11 @@ fn sidebar_header_opens_name_and_media_pickers() {
     let mut p = Player::create("sidebar_header", dir.path().into(), vec![]);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
-    p.dispatch(Action::Pointer(0.895, 22. / 540.));
+    p.dispatch(Action::Pointer(0.937, 29. / 540.));
     assert!(p.text_input());
     p.dispatch(Action::Text("新建".into()));
     p.dispatch(Action::Key("Enter".into()));
     assert!(p.rows().iter().any(|r| r.label == "新建"));
-    p.dispatch(Action::Pointer(0.94, 22. / 540.));
+    p.dispatch(Action::Pointer(0.87, 29. / 540.));
     assert!(p.rows().iter().any(|r| r.label.contains("打开文件夹")));
 }

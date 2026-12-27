@@ -8,7 +8,7 @@ pub mod shortcuts;
 mod theme;
 pub mod title;
 pub use controls::*;
-pub use icons::Icon;
+pub use icons::{Icon, PlaylistIcon};
 use serde::Serialize;
 pub use theme::{Colors, palette};
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]

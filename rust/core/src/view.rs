@@ -1,6 +1,7 @@
 mod empty;
 mod info;
 mod menu;
+mod playlist;
 mod title;
 use crate::{Frame, Player, engine::Picture, menu::Panel, player::clock};
 use anyhow::Result;
@@ -78,7 +79,11 @@ impl Layout {
                 | Panel::Sub
                 | Panel::History
         );
-        let rows_top = if popup && !menu.nested() { 8. } else { 44. };
+        let rows_top = match menu.panel {
+            Panel::List => 52.,
+            _ if popup && !menu.nested() => 8.,
+            _ => 44.,
+        };
         let w = width.min(match menu.panel {
             _ if split => Self::sidebar_width(width, p.lib.playlist_width as f64),
             panel if panel.is_playlist() => p.lib.playlist_width as f64,
@@ -89,6 +94,7 @@ impl Layout {
             _ => 340.,
         });
         let row = match (popup, height) {
+            _ if menu.panel == Panel::List => 34.,
             (true, h) if h >= 440. => 34.,
             (false, h) if h >= 540. => 32.,
             _ => 27.,
