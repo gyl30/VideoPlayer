@@ -4,6 +4,17 @@ use crate::menu::{Choice, Menu};
 const LIST_BUTTONS: [(&str, Panel); 2] = [("新建", Panel::Name(None)), ("打开", Panel::OpenMedia)];
 
 impl Layout {
+    fn path_hint(&self, row: usize) -> Option<(f64, f64, f64)> {
+        if self.surface_height - self.h >= 36. {
+            let width = (self.surface_width - 20.).clamp(1., 540.);
+            let x = (self.x + (self.w - width) / 2.).max(0.);
+            return Some((x, self.h - self.top + 6., width.min(self.surface_width - x)));
+        }
+        let width = (self.x - 18.).min(540.);
+        let y = self.rows_top + row as f64 * self.row;
+        (width >= 96.).then_some((self.x - width - 8., y, width))
+    }
+
     pub(crate) fn branch_hit(&self, x: f64) -> bool {
         let left = self.x + self.offset;
         self.x_range(left, left + 36.).contains(&x)
@@ -255,23 +266,15 @@ impl Canvas {
             }
         }
 
-        if let Some(row) = menu.hovered.and_then(|index| rows.get(index))
-            && let Some(path) = row.choice.path(&p.lib)
+        if let Some(index) = menu.hovered
+            && let Some(path) = rows.get(index).and_then(|row| row.choice.path(&p.lib))
+            && let Some((x, y, width)) = l.path_hint(index.saturating_sub(menu.scroll))
         {
-            let width = (w - 20.).clamp(1., 540.);
-            let y = if menu
-                .hovered
-                .is_some_and(|i| i.saturating_sub(menu.scroll) >= l.capacity / 2)
-            {
-                8.
-            } else {
-                h - 38.
-            };
-            c.block(w - width - 10., y, width, 30., colors.seek_row);
+            c.block(x, y, width, 30., colors.seek_row);
             self.layout.set_ellipsize(pango::EllipsizeMode::Middle);
             c.text(
                 &path.to_string_lossy(),
-                w - width,
+                x + 10.,
                 y + 15.,
                 width - 20.,
                 13.,
