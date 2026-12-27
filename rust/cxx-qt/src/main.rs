@@ -91,6 +91,7 @@ mod ffi {
             width: u32,
             height: u32,
             window_width: u32,
+            xid: u32,
             wayland: bool,
             active: bool,
             maximized: bool,
@@ -139,12 +140,14 @@ impl ffi::Controller {
         width: u32,
         height: u32,
         window_width: u32,
+        xid: u32,
         wayland: bool,
         active: bool,
         maximized: bool,
     ) -> ffi::Snapshot {
         let Session { player, last, .. } = self.rust_mut().get_mut();
         player.resize_in_window(width, height, window_width);
+        player.attach_x11_window((xid != 0).then_some(xid));
         player.tick();
         if wayland && player.state().on_top {
             player.on_top_failed();

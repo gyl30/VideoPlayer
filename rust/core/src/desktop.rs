@@ -68,7 +68,49 @@ impl Drop for Instance {
     }
 }
 
+pub fn x11_id(window: &(impl HasWindowHandle + ?Sized)) -> Option<u32> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+        _ => None,
+    }
+}
+
+impl crate::Player {
+    pub fn attach_x11_window(&mut self, id: Option<u32>) {
+        #[cfg(target_os = "linux")]
+        if let Some(id) = id
+            && self.desktop.window_id != Some(id)
+        {
+            self.desktop.window_id = Some(id);
+            self.desktop.tracker = player_x11::WindowTracker::watch(id)
+                .map_err(|e| eprintln!("无法跟踪窗口位置 {e}"))
+                .ok();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = id;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn track_window(&mut self) {
+        if let Some(tracker) = &mut self.desktop.tracker {
+            match tracker.poll(&mut self.lib.window) {
+                Ok(true) => self.persist(),
+                Ok(false) => (),
+                Err(e) => {
+                    eprintln!("读取窗口位置失败 {e}");
+                    self.desktop.tracker = None;
+                }
+            }
+        }
+    }
+}
+
 pub struct Desktop {
+    #[cfg(target_os = "linux")]
+    window_id: Option<u32>,
+    #[cfg(target_os = "linux")]
+    tracker: Option<player_x11::WindowTracker>,
     #[cfg(target_os = "linux")]
     pub service: Option<crate::mpris::Service>,
     #[cfg(unix)]
@@ -85,6 +127,10 @@ impl Desktop {
         Self {
             #[cfg(unix)]
             instance,
+            #[cfg(target_os = "linux")]
+            window_id: None,
+            #[cfg(target_os = "linux")]
+            tracker: None,
             #[cfg(target_os = "linux")]
             service: crate::mpris::Service::new(_id).ok(),
         }

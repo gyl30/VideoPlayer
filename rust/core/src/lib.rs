@@ -12,7 +12,7 @@ mod presentation;
 mod preview;
 mod subtitle;
 mod view;
-pub use desktop::is_wayland;
+pub use desktop::{is_wayland, x11_id};
 pub use player::Player;
 pub use presentation::{Presentation, Texture};
 pub use view::TitleBar;

@@ -215,6 +215,13 @@ fn open(app: &gtk::Application) {
                 window.width() as u32,
             );
         }
+        #[cfg(target_os = "linux")]
+        player.attach_x11_window(
+            window
+                .surface()
+                .and_downcast::<gdk4_x11::X11Surface>()
+                .map(|surface| surface.xid() as u32),
+        );
         player.tick();
         let on_top = player.state().on_top;
         if previous.on_top != on_top {

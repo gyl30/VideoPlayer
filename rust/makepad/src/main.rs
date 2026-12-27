@@ -515,6 +515,7 @@ impl App {
                 return;
             };
             if self.title.is_empty() {
+                self.player.attach_x11_window(Some(id));
                 match player_x11::WindowEvents::watch_xid(id) {
                     Ok(events) => self.window_events = Some(events),
                     Err(error) => eprintln!("监听窗口事件失败 {error}"),

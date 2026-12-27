@@ -430,6 +430,8 @@ impl Player {
         }
     }
     pub fn tick(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.track_window();
         self.poll_picker();
         for action in self.desktop.drain() {
             self.window_request

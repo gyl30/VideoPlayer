@@ -48,7 +48,7 @@ struct Viewer {
 enum Message {
     Tick,
     Opened(window::Id, Size),
-    Wayland(bool),
+    Backend(bool, Option<u32>),
     Resize(Size),
     Maximized(bool),
     Title(ui::title::Button),
@@ -228,11 +228,16 @@ impl Viewer {
                 self.size = size;
                 self.window = Some(id);
                 return Task::batch([
-                    window::run(id, |w| Message::Wayland(player_core::is_wayland(w))),
+                    window::run(id, |w| {
+                        Message::Backend(player_core::is_wayland(w), player_core::x11_id(w))
+                    }),
                     window::is_maximized(id).map(Message::Maximized),
                 ]);
             }
-            Message::Wayland(wayland) => self.wayland = wayland,
+            Message::Backend(wayland, xid) => {
+                self.wayland = wayland;
+                self.player.attach_x11_window(xid);
+            }
             Message::Resize(size) => {
                 self.size = size;
                 if let Some(id) = self.window {

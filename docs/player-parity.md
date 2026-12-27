@@ -7,6 +7,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 场景 | 验证范围 | 如何复测 |
 | --- | --- | --- |
 | 播放、暂停、跳转、停止、切换文件、全屏、单实例 | Linux X11 的 11 个前端，检查窗口像素和 MPRIS 状态 | `scripts/test-rust-players.sh` |
+| 窗口恢复 | X11 下对照 Qt 和 11 个前端，检查首次居中、移动缩放后重启、最大化重启并还原 | `python3 scripts/check-window-chrome.py --restore` |
 | 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
 | MPRIS 桌面控制 | Qt 和 11 个 Rust 前端，核对倍速、音量、循环与随机、跳转、全屏和暂停的回读值与变更通知 | `python3 scripts/check-player-ui.py --mpris` |
 | 键盘媒体键 | X11 下向前台窗口发送媒体键，通过 MPRIS 核对 Qt 和 11 个 Rust 前端的播放状态、切换前后的文件路径和失焦行为 | `python3 scripts/check-player-ui.py --media-keys` |

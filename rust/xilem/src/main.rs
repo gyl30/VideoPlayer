@@ -70,6 +70,7 @@ impl App {
             view.inner_width() as u32,
             view.content().picture_height() as u32,
         );
+        self.player.attach_x11_window(input.xid);
         self.player.tick();
         if input.viewport.fullscreen != self.player.state().fullscreen {
             input.events.pointer.cancel(|a| self.player.dispatch(a));

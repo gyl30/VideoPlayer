@@ -173,6 +173,8 @@ impl Session {
                 Some(Accessible::Window(button)) => title::activate(window, button),
                 None => {}
             }
+            #[cfg(target_os = "linux")]
+            self.player.attach_x11_window(xid(window));
             self.player.tick();
             // Floem 0.2 不暴露窗口句柄，按它使用的 floem-winit 0.29 的后端选择规则判断。
             #[cfg(target_os = "linux")]

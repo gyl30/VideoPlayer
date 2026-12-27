@@ -10010,6 +10010,7 @@ dependencies = [
  "gstreamer-video",
  "pangocairo",
  "player-ui",
+ "player-x11",
  "rand 0.9.5",
  "raw-window-handle 0.6.2",
  "rfd",
@@ -10137,6 +10138,7 @@ name = "player-x11"
 version = "0.1.0"
 dependencies = [
  "raw-window-handle 0.6.2",
+ "serde",
  "x11rb",
  "xkeysym",
 ]

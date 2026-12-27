@@ -193,6 +193,7 @@ impl Viewer {
             self.video_height(window) as u32,
             f32::from(window.viewport_size().width) as u32,
         );
+        self.player.attach_x11_window(player_core::x11_id(window));
         self.player.tick();
         match self.player.take_window_request() {
             Some(player_core::WindowRequest::Raise) => {

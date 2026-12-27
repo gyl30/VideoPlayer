@@ -451,6 +451,7 @@ impl eframe::App for Viewer {
             }
         }
         self.input(ctx);
+        self.player.attach_x11_window(player_core::x11_id(frame));
         self.player.tick();
         match self.player.take_window_request() {
             Some(player_core::WindowRequest::Raise) => {

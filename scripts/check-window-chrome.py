@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+import argparse
 import os
 import runpy
 import shutil
 import subprocess as sp
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from time import sleep
 
@@ -15,7 +17,8 @@ ui = runpy.run_path(str(Path(__file__).with_name("check-player-ui.py")))
 xdo, check, child, wait = (ui[k] for k in ("xdo", "check", "child", "wait"))
 
 
-def exercise(folder, screen, name):
+@contextmanager
+def window(folder, screen, name):
     exe = (os.getenv("VP_CPP_PLAYER", "build/VideoPlayer") if name == "cpp" else
            Path(os.getenv("CARGO_TARGET_DIR", "target")) / "debug" / f"player-{name}")
     if name == "gpui":
@@ -33,13 +36,44 @@ def exercise(folder, screen, name):
         win = max(wait(windows), key=lambda w: w.get_geometry().width)
         root = screen.screen().root
         xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
-        xdo("windowsize", win.id, 1000, 650, "windowmove", win.id, 70, 70)
-        xdo("mousemove", 15, 15)
-
         def geometry():
             box = win.get_geometry()
             point = root.translate_coords(win, 0, 0)
             return point.x, point.y, box.width, box.height
+
+        yield process, win, root, geometry
+
+
+def restore(folder, screen, name):
+    normal = (81, 93, 872, 518)
+    for phase in range(3):
+        with window(folder, screen, name) as (process, win, root, geometry):
+            def maximize():
+                xdo("mousemove", "--window", win.id, geometry()[2] - 66, 22, "sleep", ".2", "click", 1)
+
+            sleep(.7)
+            print(name, phase, geometry(), flush=True)
+            if phase == 0:
+                wait(geometry, lambda box: box == (149, 119, 1080, 680))
+                xdo("windowsize", win.id, *normal[2:], "windowmove", win.id, *normal[:2])
+            if phase == 2:
+                wait(geometry, lambda box: box[2:] == (1380, 920))
+                maximize()
+            wait(geometry, lambda box: box == normal)
+            sleep(.4)
+            if phase == 1:
+                maximize()
+                wait(geometry, lambda box: box[2:] == (1380, 920))
+            sleep(.4)
+            xdo("key", "alt+F4")
+            check(process.wait(timeout=6) == 0, f"{name} 关闭异常")
+    print(name, "窗口恢复通过", flush=True)
+
+
+def exercise(folder, screen, name):
+    with window(folder, screen, name) as (process, win, root, geometry):
+        xdo("windowsize", win.id, 1000, 650, "windowmove", win.id, 70, 70)
+        xdo("mousemove", 15, 15)
 
         def buttons_ready():
             x, y, width, _ = geometry()
@@ -110,7 +144,7 @@ def exercise(folder, screen, name):
         print(name, "标题栏交互通过", flush=True)
 
 
-def run(folder, names):
+def run(folder, names, verify):
     os.environ.update(GDK_BACKEND="x11", GSK_RENDERER="cairo", QT_QPA_PLATFORM="xcb",
                       LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     os.environ.pop("WAYLAND_DISPLAY", None)
@@ -125,7 +159,7 @@ def run(folder, names):
         failures = []
         for name in ["cpp", *names]:
             try:
-                exercise(folder, screen, name)
+                verify(folder, screen, name)
             except (RuntimeError, sp.TimeoutExpired) as error:
                 print(name, error, flush=True)
                 failures.append(name)
@@ -133,11 +167,16 @@ def run(folder, names):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--isolated"]:
-        run(Path(sys.argv[2]), sys.argv[3:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--restore", action="store_true", help="重启后检查普通窗口和最大化状态")
+    parser.add_argument("names", nargs="*")
+    args = parser.parse_args()
+    names = args.names or ui["frontends"]
+    check(set(names) <= set(ui["frontends"] + ["cpp"]), "前端名无效")
+    if args.isolated:
+        run(args.isolated, [n for n in names if n != "cpp"], restore if args.restore else exercise)
     else:
-        names = sys.argv[1:] or ui["frontends"]
-        check(set(names) <= set(ui["frontends"] + ["cpp"]), "前端名无效")
         folder = Path(tempfile.mkdtemp(prefix="vp-chrome-"))
         print(f"标题栏记录保存在 {folder}", flush=True)
         config = folder / "bus.conf"
@@ -145,4 +184,4 @@ if __name__ == "__main__":
                                     if "<standard_session_servicedirs" not in line))
         sys.exit(sp.call(["xvfb-run", "-a", "-s", "-screen 0 1380x920x24", "dbus-run-session",
                           f"--config-file={config}", "--", sys.executable, __file__, "--isolated", folder,
-                          *[n for n in names if n != "cpp"]]))
+                          *sys.argv[1:]]))

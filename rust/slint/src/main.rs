@@ -303,6 +303,7 @@ fn main() -> Result<(), slint::PlatformError> {
             input.borrow_mut().pointer.cancel(|a| player.dispatch(a));
         }
         ui.window().with_winit_window(|w| {
+            player.attach_x11_window(player_core::x11_id(w));
             let state = player.state();
             let mut events = input.borrow_mut();
             let view = viewport(ui.window(), state, events.chrome.visual.window);

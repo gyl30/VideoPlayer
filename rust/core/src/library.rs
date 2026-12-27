@@ -303,6 +303,8 @@ pub struct Library {
     pub theme: String,
     pub volume: u32,
     pub playlist_width: u32,
+    #[cfg(target_os = "linux")]
+    pub window: Option<player_x11::Placement>,
     #[serde(flatten)]
     speed: Speed,
     pub hardware: bool,
@@ -321,6 +323,8 @@ impl Default for Library {
             theme: "dark".into(),
             volume: 80,
             playlist_width: 260,
+            #[cfg(target_os = "linux")]
+            window: None,
             speed: Speed::Preset {
                 speed: normal_speed(),
             },

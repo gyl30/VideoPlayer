@@ -208,7 +208,8 @@ class Window final : public QWidget
     void refresh()
     {
         static const bool wayland = QApplication::platformName().startsWith("wayland");
-        auto state = controller.update_ui(video->width(), video->height(), width(), wayland, isActiveWindow(), isMaximized());
+        const auto xid = QApplication::platformName() == "xcb" ? static_cast<quint32>(internalWinId()) : 0;
+        auto state = controller.update_ui(video->width(), video->height(), width(), xid, wayland, isActiveWindow(), isMaximized());
         if (state.quit)
         {
             close();

@@ -32,6 +32,7 @@ pub struct WindowInput {
     pub(super) scale: f64,
     pub editing: bool,
     pub wayland: bool,
+    pub xid: Option<u32>,
     pub events: winit_input::Input,
 }
 
@@ -93,6 +94,7 @@ impl AppDriver for Driver {
             self.quit = true;
             return;
         }
+        input.xid = player_core::x11_id(window);
         input.wayland = player_core::is_wayland(window);
         input.scale = window.scale_factor();
         let size = window.inner_size().to_logical::<f64>(input.scale);

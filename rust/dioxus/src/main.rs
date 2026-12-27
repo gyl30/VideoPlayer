@@ -43,6 +43,7 @@ fn app() -> Element {
                 timer.tick().await;
                 let snapshot = {
                     let mut session = player.write();
+                    session.attach_x11_window(player_core::x11_id(window.window.as_ref()));
                     session.tick();
                     if session.state().on_top && player_core::is_wayland(window.window.as_ref()) {
                         session.on_top_failed();
