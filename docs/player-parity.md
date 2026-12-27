@@ -10,10 +10,13 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 窗口恢复 | X11 下对照 Qt 和 11 个前端，检查首次居中、移动缩放后重启、最大化重启并还原 | `python3 scripts/check-window-chrome.py --restore` |
 | 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
 | 倍速和历史菜单 | Qt 和 11 个 Rust 前端，单击第 5 档后回读 1.5 倍速，悬停历史路径时核对清空操作仍可见 | `python3 scripts/check-player-ui.py --menus` |
-| 快捷键说明和子菜单 | Qt 和 11 个 Rust 前端检查帮助框位置、滚动和底栏拦截，悬停打开播放顺序，选择列表循环后回读 MPRIS | `python3 scripts/check-player-ui.py --panels` |
+| 快捷键说明和子菜单 | Qt 和 11 个 Rust 前端检查帮助框位置、滚动条高度和滚动三行后的位置，以及底栏拦截，悬停打开播放顺序，选择列表循环后回读 MPRIS | `python3 scripts/check-player-ui.py --panels` |
+| 移动和关闭帮助窗口 | 将帮助窗口向右拖动 120 像素，检查左右边界，按 Alt+F4 后确认播放器仍保持暂停 | `python3 scripts/check-player-ui.py --help-window` |
+| 长列表滚动 | 在 40 个文件的列表内滚动三行、拖到末尾，检查滚动前后的曲目和暂停状态，再双击末项并回读播放路径 | `python3 scripts/check-player-ui.py --tree-scroll` |
 | 列表操作 | Qt 和 11 个 Rust 前端在同一坐标双击列表名折叠、展开，单击第二项保持暂停，停止重播仍为第一项，再双击第二项并核对播放路径 | `python3 scripts/check-player-ui.py --playlist` |
 | 纯音频 | Qt 和 11 个 Rust 前端播放静音 Opus 样片，检查音乐图标、标题和提示的垂直位置及水平居中 | `python3 scripts/check-player-ui.py --audio` |
 | 全屏关闭 | X11 下检查 Qt 和 11 个 Rust 前端通过 Alt+F4 返回 1000×650 可见窗口，保持暂停在第 12 秒，用 F 再次进入全屏后通过 MPRIS 退出 | `python3 scripts/check-player-ui.py --close-fullscreen` |
+| 桌面打开文件 | 检查桌面文件标识、打开本地文件时从最小化恢复、同一文件的曲目标识，以及帮助窗口关闭后处理 MPRIS 和第二实例的打开请求 | `python3 scripts/check-player-ui.py --launch` |
 | MPRIS 桌面控制 | Qt 和 11 个 Rust 前端，核对倍速、音量、循环与随机、跳转、全屏和暂停的回读值与变更通知 | `python3 scripts/check-player-ui.py --mpris` |
 | 音量 | 在同一窗口位置点击和拖动音量条，检查单次及连续滚动、静音后递增和增益上限 | `python3 scripts/check-player-ui.py --volume` |
 | 文件拖放 | 通过 Xdnd 追加两个含中文和空格的文件，检查暂停状态和后续播放顺序 | `python3 scripts/check-player-ui.py --drop` |
@@ -66,9 +69,10 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 
 ## 渲染与可访问性边界
 
-- 播放列表按来源展示文件。Rust 标题栏保留“打开媒体”和“批量管理文件”两个额外入口，列表采用分页。菜单层级、管理面板、文件对话框和文字渲染仍与 Qt 有差异。
+- 播放列表按来源展示文件。Rust 标题栏保留“打开媒体”和“批量管理文件”两个额外入口。长列表按行滚动，支持拖动滚动条。菜单层级、管理面板、文件对话框和文字渲染仍与 Qt 有差异。
+- 快捷键说明在 Floem 中使用独立窗口，X11 下关联主窗口并请求模态显示。其余 Rust 前端在播放器画面内拖动帮助框。Qt 的独立窗口可拖到播放器外。
 - Floem 另开全屏窗口，退出后复用原窗口。原生 Wayland 下普通窗口可能仍在全屏窗口后方，暂停接收操作。测试会检查全屏窗口销毁后键盘焦点回到原来的 Wayland 表面。Makepad 在没有 XWayland 的环境下只验证启动报错。
-- 普通文本、可识别的底部 ASS、SSA 对白和带完整定位信息的 PGS、VobSub 字幕会避让全屏控制栏。显式定位、移动字幕、缺少尺寸或跨包的图形字幕仍可能与控制栏重叠。截图使用随显示帧保留的字幕合成前画面。插件未传递原帧时保存显示帧，可能带字幕。原帧转换失败时显示保存错误。
+- 普通文本、可识别的底部 ASS、SSA 对白和带完整定位信息的 PGS、VobSub 字幕会避让全屏控制栏。PGS 显示组可跨多个数据包，按合成段的时间戳显示。显式定位或移动的对白、缺少定位信息的图形字幕仍可能与控制栏重叠。截图使用随显示帧保留的字幕合成前画面。插件未传递原帧时保存显示帧，可能带字幕。原帧转换失败时显示保存错误。
 
 - 四种主题的按钮位置、长标题滚动和失焦样式已在 X11 下按 Qt 对照。空窗口的标题栏背景渐变一致，文字、图标和按钮边缘仍有像素差异。Wayland 脚本未覆盖焦点切换的像素对照。
 - X11 下，Qt 和 11 个 Rust 前端的普通窗口在左右和底部保留主题外框。深色无外框，浅色和 macOS 宽 1 个逻辑像素，XP 宽 4 个逻辑像素。最大化或全屏时取消外框。播放列表分隔条宽 7 个逻辑像素，包含 1 像素左边框。

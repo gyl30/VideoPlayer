@@ -52,7 +52,7 @@ def check_close(name, bus, dest, props, status, window):
 def check_playlist(name, win, props, status, clips, snap):
     def click(y, clicks=1):
         xdo("mousemove", "--window", win.id, 821, y, "sleep", ".15",
-            "click", "--repeat", clicks, "--delay", 70, 1)
+            "click", "--repeat", clicks, "--delay", 130, 1)
 
     def playing():
         return props.Get(interface, "Metadata").get("xesam:url")
@@ -62,12 +62,12 @@ def check_playlist(name, win, props, status, clips, snap):
 
     branch, second = 113, 181
     xdo("mousemove", "--window", win.id, 885, 615, "sleep", ".15", "click", 1)
-    check(has_files(snap("expanded")), f"{name} 列表缺少播放标记")
+    wait(lambda: snap("expanded"), has_files)
     click(branch, 2)
-    check(not has_files(snap("folded")), f"{name} 双击列表名后仍显示文件")
+    wait(lambda: snap("folded"), lambda image: not has_files(image))
     sleep(.6)
     click(branch, 2)
-    check(has_files(snap("reopened")), f"{name} 双击列表名没有展开文件")
+    wait(lambda: snap("reopened"), has_files)
     click(second)
     snap("selected")
     check(playing() == clips[0].as_uri() and status() == "Paused", f"{name} 折叠或选择改变了播放")
@@ -109,14 +109,26 @@ def check_menus(name, win, props, snap):
     print(name, "倍速菜单定位、点击选速和历史菜单通过", flush=True)
 
 
+def open_help(win):
+    xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
+    wait(lambda: xdo("getwindowfocus") == [str(win.id)])
+    xdo("key", "--delay", 65, "shift+slash")
+
+
 def check_panels(name, win, props, snap):
     xdo("windowmove", win.id, 360, 40)
-    xdo("key", "shift+slash")
+    open_help(win)
 
     def dialog_visible(image):
         return max(image.getpixel((555, 300))) < 55 and min(image.getpixel((875, 470))) > 120
 
+    def check_thumb(image, top):
+        rows = [y for y in range(160, 532) if min(image.getpixel((755, y))) > 55]
+        check(rows and abs(rows[0] - top) <= 1 and abs(len(rows) - 224) <= 1,
+              f"{name} 帮助滚动条起点或长度错误 {rows[:1]} {len(rows)}")
+
     help_open = wait(lambda: snap("help"), dialog_visible)
+    check_thumb(help_open, 163)
     xdo("mousemove", "--window", win.id, 540, 334, "sleep", ".15", "click", 5)
     table = (260, 165, 730, 515)
 
@@ -124,7 +136,7 @@ def check_panels(name, win, props, snap):
         changed = ImageChops.difference(help_open.crop(table), image.crop(table)).convert("L")
         return dialog_visible(image) and sum(changed.histogram()[30:]) > 500
 
-    wait(lambda: snap("help-scroll"), scrolled)
+    check_thumb(wait(lambda: snap("help-scroll"), scrolled), 225)
     xdo("mousemove", "--window", win.id, 500, 615, "sleep", ".2", "click", 1)
     check(dialog_visible(snap("help-modal")) and props.Get(interface, "PlaybackStatus") == "Paused",
           f"{name} 帮助窗口未拦截底栏播放按钮")
@@ -180,7 +192,7 @@ def check_tree_scroll(name, win, props, status, clips, snap):
 
 
 def check_help_window(name, win, props, snap):
-    xdo("key", "shift+slash")
+    open_help(win)
     wait(lambda: snap("help-center"), lambda im: max(im.getpixel((550, 300))) < 55)
     xdo("mousemove", "--window", win.id, 403, 139, "sleep", ".2", "mousedown", 1, "sleep", ".25")
     for x in [433, 473, 523]:
@@ -303,7 +315,7 @@ def check_launch(name, exe, player, props, status, win, clips, snap):
     expected = "VideoPlayer" if name == "cpp" else f"player-{name}"
     check(root.get("DesktopEntry") == expected, f"{name} 缺少对应桌面文件标识 {expected}")
     original_id = metadata()["mpris:trackid"]
-    xdo("key", "shift+slash")
+    open_help(win)
     wait(lambda: snap("launch-help"), lambda image: max(image.getpixel((555, 300))) < 55)
     player.OpenUri(clips[1].as_uri())
     sleep(.5)
@@ -318,7 +330,7 @@ def check_launch(name, exe, player, props, status, win, clips, snap):
     wait(lambda: playing(clips[0]))
     wait(visible)
     check(metadata()["mpris:trackid"] == original_id, f"{name} 再次打开同一文件时曲目标识改变")
-    xdo("windowactivate", "--sync", win.id, "windowfocus", win.id, "key", "shift+slash")
+    open_help(win)
     wait(lambda: snap("launch-help-again"), lambda image: max(image.getpixel((555, 300))) < 55)
     sp.run([exe, clips[2].as_uri()], check=True, timeout=10)
     sleep(.5)
