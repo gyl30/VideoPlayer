@@ -8,7 +8,7 @@ import subprocess as sp
 import sys
 import tempfile
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 import dbus
 from PIL import Image, ImageChops
@@ -77,7 +77,86 @@ def check_media_keys(screen, name, props, status, win, clips):
     press("Pause", "Stopped")
 
 
-def capture(folder, name, screen, bus, clips, media_keys=False):
+def check_mpris(name, player, props, status):
+    from statistics import linear_regression
+    from gi.repository import GLib
+
+    root = "org.mpris.MediaPlayer2"
+    events = []
+    changes = props.connect_to_signal("PropertiesChanged",
+                                      lambda i, fields, invalid: events.append((i, dict(fields), list(invalid))))
+    seeks = player.connect_to_signal("Seeked", lambda t: events.append(("Seeked", t)))
+
+    def next_event():
+        while GLib.MainContext.default().iteration(False):
+            pass
+        return events.pop(0) if events else None
+
+    def expect(iface=interface, **fields):
+        event = wait(next_event)
+        check(event == (iface, fields, []), f"{name} 期望 {iface} {fields}，收到 {event}")
+        for key, value in fields.items():
+            wait(lambda: props.Get(iface, key), lambda actual: actual == value)
+
+    try:
+        props.Set(interface, "Rate", 100.)
+        expect(Rate=2.)
+        props.Set(interface, "Rate", .1)
+        expect(Rate=.5)
+        props.Set(interface, "Rate", 1.1)
+        expect(Rate=1.1)
+        props.Set(interface, "Rate", 1.1)
+        props.Set(interface, "Rate", -1.)
+        props.Set(interface, "Volume", .32)
+        expect(Volume=.32)
+        props.Set(interface, "LoopStatus", "Track")
+        expect(LoopStatus="Track")
+        props.Set(interface, "Shuffle", False)
+        props.Set(interface, "LoopStatus", "Unknown")
+        props.Set(interface, "Shuffle", True)
+        expect(Shuffle=True, LoopStatus="Playlist")
+        props.Set(interface, "Shuffle", False)
+        expect(Shuffle=False, LoopStatus="None")
+
+        player.SetPosition(dbus.ObjectPath("/VideoPlayer/track/obsolete"), 5_000_000)
+        player.Seek(-20_000_000)
+        check(wait(next_event) == ("Seeked", 0), f"{name} 片头快退错误")
+        check(props.Get(interface, "Position") == 0, f"{name} 片头快退后位置错误")
+        props.Set(root, "Fullscreen", True)
+        props.Set(root, "Fullscreen", True)
+        expect(root, Fullscreen=True)
+        xdo("key", "f")
+        expect(root, Fullscreen=False)
+
+        props.Set(interface, "Rate", 1.75)
+        expect(Rate=1.75)
+        player.Play()
+        expect(PlaybackStatus="Playing")
+        wait(lambda: props.Get(interface, "Position"), lambda t: t > 500_000)
+        start = monotonic()
+        samples = []
+        while monotonic() - start < 3:
+            pos = props.Get(interface, "Position")
+            samples.append((monotonic() - start, pos / 1e6))
+            sleep(.05)
+        speed = linear_regression(*zip(*samples)).slope
+        check(abs(speed - 1.75) < .15, f"{name} 实测倍速 {speed:.3f}")
+        props.Set(interface, "Rate", 0.)
+        expect(PlaybackStatus="Paused")
+        check(props.Get(interface, "Rate") == 1.75, f"{name} 暂停丢失倍速")
+    finally:
+        changes.remove()
+        seeks.remove()
+    player.Stop()
+    wait(status, lambda s: s == "Stopped")
+    player.Seek(1_000_000)
+    sleep(.35)
+    check(status() == "Stopped" and props.Get(interface, "CanPause") and not props.Get(interface, "CanSeek"),
+          f"{name} 停止后跳转或控制能力错误")
+    print(f"{name} MPRIS 通过，目标 1.75×，实测 {speed:.3f}×", flush=True)
+
+
+def capture(folder, name, screen, bus, clips, mode=None):
     qt = name == "cpp"
     target = Path(os.getenv("CARGO_TARGET_DIR", "target"))
     exe = os.getenv("VP_CPP_PLAYER", "build/VideoPlayer") if qt else target / "debug" / f"player-{name}"
@@ -112,8 +191,11 @@ def capture(folder, name, screen, bus, clips, media_keys=False):
         xdo("mousemove", 1300, 850)
         sleep(.55)
 
-        if media_keys:
-            check_media_keys(screen, name, props, status, win, clips)
+        if mode:
+            if mode == "mpris":
+                check_mpris(name, player, props, status)
+            else:
+                check_media_keys(screen, name, props, status, win, clips)
             dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
             check(process.wait(timeout=6) == 0, f"{name} 退出异常")
             return True
@@ -209,7 +291,10 @@ def capture(folder, name, screen, bus, clips, media_keys=False):
         return visible and hidden
 
 
-def run(folder, names, media_keys=False):
+def run(folder, names, mode=None):
+    if mode == "mpris":
+        from dbus.mainloop.glib import DBusGMainLoop
+        DBusGMainLoop(set_as_default=True)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", GDK_BACKEND="x11",
                       GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
                       WEBKIT_DISABLE_DMABUF_RENDERER="1")
@@ -229,7 +314,7 @@ def run(folder, names, media_keys=False):
         screen, bus = display.Display(), dbus.SessionBus()
         failed = []
         for name in ["cpp", *names]:
-            if not capture(folder, name, screen, bus, clips, media_keys):
+            if not capture(folder, name, screen, bus, clips, mode):
                 failed.append(name)
         check(not failed, f"全屏控制栏显隐错误 {failed}")
 
@@ -237,13 +322,15 @@ def run(folder, names, media_keys=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--media-keys", action="store_true", help="仅检查媒体键和焦点切换")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--media-keys", dest="mode", action="store_const", const="keys", help="仅检查媒体键和焦点切换")
+    modes.add_argument("--mpris", dest="mode", action="store_const", const="mpris", help="检查桌面控制、通知和实际倍速")
     parser.add_argument("names", nargs="*", help="要检查的前端，默认全部")
     args = parser.parse_args()
     names = args.names or frontends
     check(set(names) <= set(frontends + ["cpp"]), "前端名无效")
     if args.isolated:
-        run(args.isolated, [n for n in names if n != "cpp"], args.media_keys)
+        run(args.isolated, [n for n in names if n != "cpp"], args.mode)
     else:
         folder = Path(tempfile.mkdtemp(prefix="vp-ui-check-"))
         print(f"检查结果保存在 {folder}", flush=True)

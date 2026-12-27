@@ -274,6 +274,24 @@ impl List {
     }
 }
 
+pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1., 1.25, 1.5, 2.];
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Speed {
+    Exact {
+        rate: f64,
+    },
+    Preset {
+        #[serde(default = "normal_speed")]
+        speed: usize,
+    },
+}
+
+fn normal_speed() -> usize {
+    2
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -285,7 +303,8 @@ pub struct Library {
     pub theme: String,
     pub volume: u32,
     pub playlist_width: u32,
-    pub speed: usize,
+    #[serde(flatten)]
+    speed: Speed,
     pub hardware: bool,
     pub hide_subs: bool,
     pub deinterlace: bool,
@@ -302,7 +321,9 @@ impl Default for Library {
             theme: "dark".into(),
             volume: 80,
             playlist_width: 260,
-            speed: 2,
+            speed: Speed::Preset {
+                speed: normal_speed(),
+            },
             hardware: false,
             hide_subs: false,
             deinterlace: true,
@@ -312,6 +333,20 @@ impl Default for Library {
     }
 }
 impl Library {
+    pub fn rate(&self) -> f64 {
+        match self.speed {
+            Speed::Preset { speed } => SPEEDS[speed.min(SPEEDS.len() - 1)],
+            Speed::Exact { rate } => rate.clamp(0.5, 2.),
+        }
+    }
+
+    pub fn set_rate(&mut self, rate: f64) {
+        self.speed = match SPEEDS.iter().position(|&r| r == rate) {
+            Some(speed) => Speed::Preset { speed },
+            None => Speed::Exact { rate },
+        };
+    }
+
     pub fn set_order(&mut self, order: Order) {
         if self.order == Order::Shuffle {
             for list in &mut self.lists {
@@ -330,7 +365,6 @@ impl Library {
             return Self::default();
         }
         lib.active = lib.active.min(lib.lists.len() - 1);
-        lib.speed = lib.speed.min(5);
         lib.volume = lib.volume.min(150);
         lib.playlist_width = lib.playlist_width.clamp(220, 480);
         let mut ids = HashSet::new();

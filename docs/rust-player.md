@@ -116,6 +116,7 @@ Rust 包不直接依赖 FFmpeg。解码器由系统 GStreamer 插件提供，按
 - `rust/accessibility` 为 iced、Floem、Makepad 提供 Linux AT-SPI 接口。读屏请求交给窗口线程处理，其他前端沿用各自工具包的无障碍支持。
 - `view` 和 `menu` 用 Cairo、Pango 合成画面、预览和菜单。各前端处理窗口、输入、播放控制栏和帧显示。`rust/web` 供两个 WebKit 前端共享。`rust/x11` 为部分窗口补充 X11 操作。
 - Linux 上通过 MPRIS 提供媒体控制，服务名示例为 `org.mpris.MediaPlayer2.VideoPlayer_gpui`。播放视频时向桌面请求阻止息屏。
+- 桌面控制支持 0.5 到 2 之间的任意倍速。设置为 0 会暂停并保留原倍速。菜单仍提供六个预设，当前为 1.1 倍时，减速切到 1 倍，加速切到 1.25 倍。重启会恢复上次的倍速。
 
 ```sh
 cargo fmt --all -- --check

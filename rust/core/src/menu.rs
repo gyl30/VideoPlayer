@@ -1,8 +1,8 @@
 mod navigation;
 use crate::{
     Action, Player, library,
-    library::{ListId, Transfer},
-    player::{Picker, SPEEDS, clock},
+    library::{ListId, SPEEDS, Transfer},
+    player::{Picker, clock},
     view,
 };
 pub(crate) use navigation::Menu;
@@ -49,7 +49,7 @@ pub enum Choice {
     Do(Action),
     Back,
     Note,
-    Rate(usize),
+    Rate(f64),
     Play(usize),
     Recent(usize),
     Clear { with_progress: bool },
@@ -285,7 +285,7 @@ impl Player {
                 Hardware => self.lib.hardware,
                 Do(Action::OnTop) => self.state.on_top,
                 Do(Action::Info) => self.info,
-                Rate(i) => *i == self.lib.speed,
+                Rate(rate) => (rate - self.lib.rate()).abs() < 0.0001,
                 Mode(o) => *o == self.lib.order,
                 Style(id) => *id == self.lib.theme,
                 Deinterlace => self.lib.deinterlace,
@@ -383,8 +383,8 @@ impl Player {
                 add("快捷键说明   ?", Show(Help));
             }
             Speed => {
-                for (i, s) in SPEEDS.iter().enumerate() {
-                    add(&format!("{s}×"), Rate(i))
+                for rate in SPEEDS {
+                    add(&format!("{rate}×"), Rate(rate))
                 }
             }
             Panel::Order => {
@@ -601,7 +601,7 @@ impl Player {
             Show(_) | Back | Note => unreachable!(),
             Do(a) => self.dispatch(a),
 
-            Rate(i) => self.change_rate(i),
+            Rate(rate) => self.change_rate(rate),
             Play(i) => {
                 self.choose_file(i);
                 if matches!(from, Item(_)) {

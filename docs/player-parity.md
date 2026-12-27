@@ -8,6 +8,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | --- | --- | --- |
 | 播放、暂停、跳转、停止、切换文件、全屏、单实例 | Linux X11 的 11 个前端，检查窗口像素和 MPRIS 状态 | `scripts/test-rust-players.sh` |
 | 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
+| MPRIS 桌面控制 | Qt 和 11 个 Rust 前端，核对倍速、音量、循环与随机、跳转、全屏和暂停的回读值与变更通知 | `python3 scripts/check-player-ui.py --mpris` |
 | 键盘媒体键 | X11 下向前台窗口发送媒体键，通过 MPRIS 核对 Qt 和 11 个 Rust 前端的播放状态、切换前后的文件路径和失焦行为 | `python3 scripts/check-player-ui.py --media-keys` |
 | 窗口标题栏 | X11 下检查 Qt 和 11 个 Rust 前端的应用图标、拖窗、边缘缩放、双击、最大化、还原、最小化和关闭 | `python3 scripts/check-window-chrome.py` |
 | 窗口焦点 | X11 下在播放器和另一个窗口之间切换，比较四种主题激活、失焦、恢复时的背景、边框和三个按钮 | `python3 scripts/check-title-focus.py` |
@@ -25,6 +26,8 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 先构建 `build/VideoPlayer` 和 Cargo 工作区。桌面脚本自行创建隔离的 Xvfb 和 D-Bus 会话。Wayland 另需 Cage，Xilem 和 Dioxus 的辅助组件仍需虚拟 X11 显示，脚本从客户端协议中确认主窗口建立了 Wayland 表面。桌面脚本均可传入前端名缩小范围。
 
 窗口对照另需 `python3-dbus`、`python3-xlib` 和 `python3-pil`。运行 `python3 scripts/check-player-ui.py gtk4 gpui` 可只对照两个 Rust 前端。脚本在临时目录中保存暂停、媒体信息、菜单、预览、循环、列表、全屏和空窗口的截图。标题栏检查在 1000×650 的空窗口中单独比较顶部 44 行像素。差异像素数只供排查，测试按标题、预览区域、循环标记、控制栏显隐和播放位置判定。
+
+MPRIS 检查另需 Python 3.10 或更新版本和 `python3-gi`。脚本在暂停时设置 1.1 倍速，确认重复设置不会产生额外的属性通知或跳转。播放时设为 1.75 倍速，每隔约 50 毫秒查询一次媒体位置，连续采样 3 秒。用位置随单调时钟变化的拟合斜率估算倍速，允许误差小于 0.15 倍。
 
 运行 `python3 scripts/check-title-themes.py --theme macos gpui` 可单测一个主题和前端。脚本在 1000×650 窗口中截取顶部 44 行（深色、浅色）或 28 行（XP、macOS），要求长标题的四次采样至少有三帧不同，短标题两次采样一致且区别于空标题。空标题与 Qt 的差异像素须少于一半，这项检查用于发现主题错配。脚本会按 Qt 按钮的位置点击最大化、还原和关闭。
 

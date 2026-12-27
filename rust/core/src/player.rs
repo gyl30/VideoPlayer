@@ -4,7 +4,7 @@ use crate::{
     Action, Frame, State,
     desktop::Desktop,
     engine::{Event, Options, Session},
-    library::{self, Library, Order},
+    library::{self, Library, Order, SPEEDS},
     menu::Panel,
     preview::Preview,
     view,
@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1., 1.25, 1.5, 2.];
+fn rate_label(rate: f64) -> String {
+    format!("{}×", (rate * 100.).round() / 100.)
+}
+
 pub fn clock(seconds: f64) -> String {
     let n = seconds as u64;
     format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
@@ -194,7 +197,7 @@ impl Player {
         };
         state.volume = if self.opts.muted { 0 } else { self.lib.volume };
         state.theme.clone_from(&self.lib.theme);
-        state.rate = format!("{}×", SPEEDS[self.lib.speed]);
+        state.rate = rate_label(self.lib.rate());
         state.controls = !state.fullscreen
             || self.last_motion.elapsed() < Duration::from_secs(3)
             || self.menu.panel != Panel::Closed
@@ -355,7 +358,7 @@ impl Player {
                 if let Some(i) = source {
                     self.lib.history.record(&s.path, self.lib.lists[i].id);
                 }
-                let speed = SPEEDS[self.lib.speed];
+                let speed = self.lib.rate();
                 let t = match std::mem::take(&mut self.start_at) {
                     StartFrom::Beginning => 0.,
                     StartFrom::Restore(position) => position,
@@ -470,7 +473,7 @@ impl Player {
         if let Some(s) = &mut self.session
             && t.is_finite()
         {
-            if let Err(e) = s.seek(t, SPEEDS[self.lib.speed]) {
+            if let Err(e) = s.seek(t, self.lib.rate()) {
                 self.toast(e.to_string())
             } else {
                 #[cfg(target_os = "linux")]
@@ -505,17 +508,26 @@ impl Player {
             }
         };
     }
-    pub(crate) fn change_rate(&mut self, index: usize) {
-        self.lib.speed = index.min(SPEEDS.len() - 1);
-        self.seek(self.times().0);
-        self.toast(format!("播放速度  {}×", SPEEDS[self.lib.speed]))
+    pub(crate) fn change_rate(&mut self, rate: f64) {
+        if self.lib.rate() == rate {
+            return;
+        }
+        if let Some(s) = &mut self.session
+            && s.ready
+            && let Err(e) = s.seek(s.position, rate)
+        {
+            return self.toast(e.to_string());
+        }
+        self.lib.set_rate(rate);
+        self.menu.rows_cache = None;
+        self.toast(format!("播放速度  {}", rate_label(rate)))
     }
     pub(crate) fn step(&mut self, forward: bool) {
         if !self.has_video() {
             return self.toast("当前没有可逐帧查看的视频画面");
         }
         if let Some(s) = &mut self.session
-            && let Err(e) = s.step(forward, SPEEDS[self.lib.speed])
+            && let Err(e) = s.step(forward, self.lib.rate())
         {
             self.toast(e.to_string())
         }
@@ -705,8 +717,16 @@ impl Player {
                 self.opts.muted = !self.opts.muted;
                 self.apply()
             }
-            Slower => self.change_rate(self.lib.speed.saturating_sub(1)),
-            Faster => self.change_rate(self.lib.speed + 1),
+            Slower => {
+                if let Some(rate) = SPEEDS.into_iter().rfind(|&r| r < self.lib.rate()) {
+                    self.change_rate(rate)
+                }
+            }
+            Faster => {
+                if let Some(rate) = SPEEDS.into_iter().find(|&r| r > self.lib.rate()) {
+                    self.change_rate(rate)
+                }
+            }
             Speed => self.show(Panel::Speed),
             Playlist => self.show(Panel::List),
             Menu => self.show(Panel::Main),

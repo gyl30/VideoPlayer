@@ -1,8 +1,8 @@
 //! 会话总线只读状态快照，控制请求在窗口线程执行。
-use crate::{Action, Player, WindowRequest, library::Order, player::SPEEDS};
+use crate::{Action, Player, WindowRequest, library::Order};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, SyncSender},
@@ -14,18 +14,29 @@ use zbus::{
 };
 
 const OBJECT: &str = "/org/mpris/MediaPlayer2";
+const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const SAVER: &str = "org.freedesktop.ScreenSaver";
 
+fn track_id(path: &Path) -> OwnedObjectPath {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    OwnedObjectPath::try_from(format!("/VideoPlayer/track/{:x}", hash.finish())).unwrap()
+}
+
+fn micros(seconds: f64) -> i64 {
+    (seconds * 1e6).round() as i64
+}
+
 #[derive(Default, Clone, PartialEq)]
 struct Snapshot {
-    playing: bool,
     paused: bool,
     fullscreen: bool,
     video: bool,
     next: bool,
     previous: bool,
-    volume: u32,
+    volume: f64,
     rate: f64,
     order: Order,
     duration: i64,
@@ -33,13 +44,9 @@ struct Snapshot {
 }
 impl Snapshot {
     fn id(&self) -> OwnedObjectPath {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let Some(p) = &self.path else {
-            return OwnedObjectPath::try_from("/org/mpris/MediaPlayer2/TrackList/NoTrack").unwrap();
-        };
-        let mut hash = DefaultHasher::new();
-        p.hash(&mut hash);
-        OwnedObjectPath::try_from(format!("/VideoPlayer/track/{:x}", hash.finish())).unwrap()
+        self.path.as_deref().map(track_id).unwrap_or_else(|| {
+            OwnedObjectPath::try_from("/org/mpris/MediaPlayer2/TrackList/NoTrack").unwrap()
+        })
     }
     fn meta(&self) -> HashMap<&'static str, Value<'static>> {
         let mut values =
@@ -60,8 +67,39 @@ impl Snapshot {
         }
         values
     }
+    fn changes(&self, prev: &Self) -> HashMap<&'static str, Value<'static>> {
+        let mut changed = HashMap::new();
+        if self.status() != prev.status() {
+            changed.insert("PlaybackStatus", self.status().into());
+        }
+        if self.mode() != prev.mode() {
+            changed.insert("LoopStatus", self.mode().into());
+        }
+        if self.path != prev.path || self.duration != prev.duration {
+            changed.insert("Metadata", self.meta().into());
+        }
+        if self.rate != prev.rate {
+            changed.insert("Rate", self.rate.into());
+        }
+        if self.shuffle() != prev.shuffle() {
+            changed.insert("Shuffle", self.shuffle().into());
+        }
+        if self.volume != prev.volume {
+            changed.insert("Volume", self.volume.into());
+        }
+        if self.next != prev.next {
+            changed.insert("CanGoNext", self.next.into());
+        }
+        if self.previous != prev.previous {
+            changed.insert("CanGoPrevious", self.previous.into());
+        }
+        if self.path.is_some() != prev.path.is_some() {
+            changed.insert("CanSeek", self.path.is_some().into());
+        }
+        changed
+    }
     fn status(&self) -> &'static str {
-        if !self.playing {
+        if self.path.is_none() {
             "Stopped"
         } else if self.paused {
             "Paused"
@@ -69,11 +107,14 @@ impl Snapshot {
             "Playing"
         }
     }
+    fn shuffle(&self) -> bool {
+        self.order == Order::Shuffle
+    }
     fn mode(&self) -> &'static str {
         match self.order {
-            Order::All => "Playlist",
+            Order::All | Order::Shuffle => "Playlist",
             Order::One => "Track",
-            _ => "None",
+            Order::Once | Order::Sequential => "None",
         }
     }
 }
@@ -81,6 +122,8 @@ pub enum Request {
     Window(WindowRequest),
     Action(Action),
     Order(Order),
+    Fullscreen(bool),
+    Shuffle(bool),
     Rate(f64),
     Seek(i64),
     SetPosition(OwnedObjectPath, i64),
@@ -107,7 +150,7 @@ struct Root(Remote);
 impl Root {
     #[zbus(property)]
     fn identity(&self) -> &str {
-        "VideoPlayer"
+        "视频播放器"
     }
     #[zbus(property)]
     fn can_quit(&self) -> bool {
@@ -127,15 +170,13 @@ impl Root {
     fn can_set_fullscreen(&self) -> bool {
         true
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn fullscreen(&self) -> bool {
         self.0.state().fullscreen
     }
     #[zbus(property)]
     fn set_fullscreen(&self, v: bool) {
-        if v != self.fullscreen() {
-            self.0.command(Action::Fullscreen)
-        }
+        self.0.send(Request::Fullscreen(v))
     }
     #[zbus(property)]
     fn has_track_list(&self) -> bool {
@@ -151,6 +192,8 @@ impl Root {
             "video/mp4",
             "video/x-matroska",
             "video/webm",
+            "video/mp2t",
+            "video/mpeg",
             "audio/mpeg",
             "audio/flac",
             "audio/ogg",
@@ -200,7 +243,7 @@ impl Remote {
     fn playback_status(&self) -> &str {
         self.state().status()
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn loop_status(&self) -> &str {
         self.state().mode()
     }
@@ -213,7 +256,7 @@ impl Remote {
             _ => return,
         }))
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn rate(&self) -> f64 {
         self.state().rate
     }
@@ -221,8 +264,10 @@ impl Remote {
     fn set_rate(&self, r: f64) {
         if r == 0. {
             self.pause()
-        } else if r.is_finite() && r > 0. {
-            self.send(Request::Rate(r))
+        } else if r > 0. {
+            self.send(Request::Rate(
+                r.clamp(self.minimum_rate(), self.maximum_rate()),
+            ))
         }
     }
     #[zbus(property)]
@@ -233,31 +278,25 @@ impl Remote {
     fn maximum_rate(&self) -> f64 {
         2.
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn shuffle(&self) -> bool {
-        self.state().order == Order::Shuffle
+        self.state().shuffle()
     }
     #[zbus(property)]
     fn set_shuffle(&self, v: bool) {
-        if v != self.shuffle() {
-            self.send(Request::Order(if v {
-                Order::Shuffle
-            } else {
-                Order::Sequential
-            }))
-        }
+        self.send(Request::Shuffle(v))
     }
     #[zbus(property)]
     fn metadata(&self) -> HashMap<&'static str, Value<'static>> {
         self.state().meta()
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn volume(&self) -> f64 {
-        self.state().volume as f64 / 100.
+        self.state().volume
     }
     #[zbus(property)]
     fn set_volume(&self, v: f64) {
-        if v.is_finite() {
+        if !v.is_nan() {
             self.command(Action::Volume((v * 100.).round() as u32))
         }
     }
@@ -279,11 +318,11 @@ impl Remote {
     }
     #[zbus(property)]
     fn can_pause(&self) -> bool {
-        self.state().playing
+        true
     }
     #[zbus(property)]
     fn can_seek(&self) -> bool {
-        self.state().duration > 0
+        self.state().path.is_some()
     }
     #[zbus(property)]
     fn can_control(&self) -> bool {
@@ -354,32 +393,29 @@ impl Service {
         })
     }
     pub fn seeked(&self, t: f64) {
-        let _ = self.connection.emit_signal(
-            None::<&str>,
-            OBJECT,
-            PLAYER,
-            "Seeked",
-            &((t * 1e6) as i64,),
-        );
+        let position = micros(t);
+        self.remote.snapshot.lock().unwrap().1 = position;
+        let _ = self
+            .connection
+            .emit_signal(None::<&str>, OBJECT, PLAYER, "Seeked", &(position,));
     }
     pub(crate) fn refresh(&self, p: &Player) {
         let (pos, dur) = p.times();
         let s = &p.state;
         let new = Snapshot {
-            playing: s.playing,
             paused: s.paused,
             fullscreen: s.fullscreen,
             video: p.has_video() && !s.paused,
             next: s.can_next,
             previous: s.can_previous,
-            volume: s.volume,
-            rate: SPEEDS[p.lib.speed],
+            volume: s.volume as f64 / 100.,
+            rate: p.lib.rate(),
             order: p.lib.order,
-            duration: (dur * 1e6) as i64,
+            duration: micros(dur),
             path: p.session.as_ref().map(|s| s.path.clone()),
         };
         let mut lock = self.remote.snapshot.lock().unwrap();
-        lock.1 = (pos * 1e6) as i64;
+        lock.1 = micros(pos);
         if lock.0 == new {
             return;
         }
@@ -388,29 +424,35 @@ impl Service {
         if new.video != prev.video {
             let _ = self.inhibit.send(new.video);
         }
-        let changed: HashMap<&str, Value<'_>> = HashMap::from([
-            ("PlaybackStatus", new.status().into()),
-            ("LoopStatus", new.mode().into()),
-            ("Metadata", new.meta().into()),
-            ("Rate", new.rate.into()),
-            ("Shuffle", (new.order == Order::Shuffle).into()),
-            ("Volume", (new.volume as f64 / 100.).into()),
-            ("CanGoNext", new.next.into()),
-            ("CanGoPrevious", new.previous.into()),
-            ("CanPause", new.playing.into()),
-            ("CanSeek", (new.duration > 0).into()),
-        ]);
+        if new.fullscreen != prev.fullscreen {
+            self.notify(ROOT, HashMap::from([("Fullscreen", new.fullscreen.into())]));
+        }
+        self.notify(PLAYER, new.changes(&prev));
+    }
+
+    fn notify(&self, interface: &str, changed: HashMap<&str, Value<'_>>) {
+        if changed.is_empty() {
+            return;
+        }
         let _ = self.connection.emit_signal(
             None::<&str>,
             OBJECT,
             "org.freedesktop.DBus.Properties",
             "PropertiesChanged",
-            &(PLAYER, changed, Vec::<&str>::new()),
+            &(interface, changed, Vec::<&str>::new()),
         );
     }
 }
 
 impl Player {
+    fn set_remote_order(&mut self, order: Order) {
+        if self.lib.order != order {
+            self.lib.set_order(order);
+            self.menu.rows_cache = None;
+            self.dirty = true;
+        }
+    }
+
     pub(crate) fn media_keys(&mut self) {
         let Some(service) = &self.desktop.service else {
             return;
@@ -424,20 +466,26 @@ impl Player {
                     }
                 }
                 Request::Action(a) => self.dispatch(a),
-                Request::Order(order) => self.lib.set_order(order),
-                Request::Rate(rate) => {
-                    if let Some((index, _)) = SPEEDS
-                        .iter()
-                        .enumerate()
-                        .min_by(|a, b| (a.1 - rate).abs().total_cmp(&(b.1 - rate).abs()))
-                    {
-                        self.change_rate(index)
+                Request::Fullscreen(value) => {
+                    if self.state.fullscreen != value {
+                        self.dispatch(Action::Fullscreen)
                     }
                 }
+                Request::Order(order) => self.set_remote_order(order),
+                Request::Shuffle(value) => {
+                    if (self.lib.order == Order::Shuffle) != value {
+                        self.set_remote_order(if value {
+                            Order::Shuffle
+                        } else {
+                            Order::Sequential
+                        })
+                    }
+                }
+                Request::Rate(rate) => self.change_rate(rate),
                 Request::Seek(us) => {
                     let (pos, dur) = self.times();
                     let t = pos + us as f64 / 1e6;
-                    if t > dur {
+                    if dur > 0. && t > dur {
                         self.dispatch(Action::Next)
                     } else {
                         self.seek(t.max(0.))
@@ -445,12 +493,9 @@ impl Player {
                 }
                 Request::SetPosition(id, us) => {
                     let t = us as f64 / 1e6;
-                    if (0.0..=self.times().1).contains(&t)
-                        && self
-                            .desktop
-                            .service
-                            .as_ref()
-                            .is_some_and(|s| s.remote.state().id() == id)
+                    if let Some(session) = &self.session
+                        && (0.0..=session.duration).contains(&t)
+                        && track_id(&session.path) == id
                     {
                         self.seek(t)
                     }

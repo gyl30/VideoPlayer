@@ -225,6 +225,44 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     p.dispatch(Action::Faster);
     assert_eq!(p.state().rate, "1.25×")
 }
+
+#[test]
+fn exact_rates_survive_restart_and_step_to_the_adjacent_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Player::create("rate", dir.path().into(), vec![]);
+    std::fs::write(
+        dir.path().join("library.json"),
+        r#"{"speed":4,"volume":41}"#,
+    )
+    .unwrap();
+    let mut p = open();
+    assert_eq!(p.state().rate, "1.5×");
+    let rate = 1.0050000000000001;
+    p.change_rate(rate);
+    p.dispatch(Action::Speed);
+    assert_eq!(p.state().rate, "1.01×");
+    assert!(p.rows().iter().all(|row| !row.selected));
+    drop(p);
+
+    let mut p = open();
+    assert_eq!(p.lib.rate(), rate);
+    assert_eq!(p.state().rate, "1.01×");
+    assert_eq!(p.state().volume, 41);
+    p.dispatch(Action::Slower);
+    assert_eq!(p.state().rate, "1×");
+    p.change_rate(1.1);
+    p.dispatch(Action::Faster);
+    assert_eq!(p.state().rate, "1.25×");
+    p.dispatch(Action::Speed);
+    assert!(
+        p.rows()
+            .iter()
+            .any(|row| row.selected && row.label == "1.25×")
+    );
+    drop(p);
+    assert_eq!(open().state().rate, "1.25×");
+}
+
 #[test]
 fn external_subtitles_are_composited() {
     let tmp = tempfile::tempdir().unwrap();
