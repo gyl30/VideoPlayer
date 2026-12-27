@@ -1,27 +1,25 @@
 #[path = "../../desktop/track.rs"]
 mod track;
+mod volume;
 mod window;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
-use player_core::{Action, Control, Frame, Player, ui};
+use player_core::{Control, Frame, Player, ui};
 use window::WindowInput;
 use xilem::{
     Blob, Color, ImageFormat, WidgetView, WindowOptions, Xilem,
-    core::{fork, map_state},
+    core::fork,
     dpi::LogicalSize,
     masonry::{
         peniko::{ImageAlphaType, ImageBrush, ImageData, ImageQuality},
         properties::{
-            ActiveBackground, Background, BarColor, BorderColor, BorderWidth, ContentColor,
-            DisabledBackground, DisabledContentColor, Padding, ThumbColor,
+            ActiveBackground, Background, BorderColor, BorderWidth, ContentColor,
+            DisabledBackground, DisabledContentColor, Padding,
             types::{AsUnit, CrossAxisAlignment, MainAxisAlignment, UnitPoint},
         },
     },
-    view::{
-        FlexExt, button, flex_col, flex_row, image, label, sized_box, slider, task, transformed,
-        zstack,
-    },
+    view::{FlexExt, button, flex_col, flex_row, image, label, sized_box, task, zstack},
 };
 
 fn rgb(value: u32) -> Color {
@@ -37,7 +35,6 @@ struct App {
     title_bar: player_core::TitleBar,
     seek: ImageData,
     track: track::SeekTrack,
-    pending_volume: Option<u32>,
     input: Rc<RefCell<WindowInput>>,
 }
 
@@ -54,9 +51,6 @@ fn pixels(frame: Frame) -> ImageData {
 impl App {
     fn update(&mut self) {
         let mut input = self.input.borrow_mut();
-        if let Some(volume) = self.pending_volume.take() {
-            self.player.dispatch(Action::Volume(volume));
-        }
         input.dispatch(&mut self.player);
         let visual = input.events.chrome.visual;
         let state = self.player.state();
@@ -70,7 +64,7 @@ impl App {
             view.inner_width() as u32,
             view.content().picture_height() as u32,
         );
-        self.player.attach_x11_window(input.xid);
+        self.player.attach_winit_window(input.xid);
         self.player.tick();
         if input.viewport.fullscreen != self.player.state().fullscreen {
             input.events.pointer.cancel(|a| self.player.dispatch(a));
@@ -194,27 +188,7 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
     .width(54.px())
     .height(36.px());
     let input = app.input.borrow();
-    let volume = (!input.compact()).then(|| {
-        // Masonry 0.4 将滑杆最小宽度固定为 100，变换同时作用于绘制和命中测试。
-        sized_box(map_state(
-            transformed(
-                slider(
-                    0.,
-                    150.,
-                    s.volume as f64,
-                    |pending: &mut Option<u32>, value| {
-                        *pending = Some(value.round() as u32);
-                    },
-                )
-                .prop(Background::Color(rgb(s.colors().slider_groove)))
-                .prop(BarColor(rgb(accent)))
-                .prop(ThumbColor(Color::WHITE)),
-            )
-            .scale_non_uniform(ui::layout::VOLUME_WIDTH as f64 / 100., 1.),
-            |app: &mut App| &mut app.pending_volume,
-        ))
-        .width((ui::layout::VOLUME_WIDTH as f32).px())
-    });
+    let volume = (!input.compact()).then(|| volume::Meter::new(s));
     let left = flex_row((
         control(Control::Stop),
         speed,
@@ -379,7 +353,6 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         title_bar: Default::default(),
         seek: blank,
         track: Default::default(),
-        pending_volume: None,
         input: input.clone(),
     };
     let options = WindowOptions::new(app.player.state().window_title())

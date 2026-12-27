@@ -1,4 +1,5 @@
 mod title;
+mod volume;
 use eframe::egui::{
     self, Color32, Event, Key, Sense, TextureOptions, ViewportCommand, WindowLevel,
 };
@@ -406,27 +407,7 @@ impl Viewer {
                     self.player.dispatch(c.into());
                 }
                 if c == Control::Mute && !state.compact {
-                    let mut volume = state.volume;
-                    ui.spacing_mut().slider_width = ui::layout::VOLUME_WIDTH as f32;
-                    ui.spacing_mut().slider_rail_height = 4.;
-                    ui.spacing_mut().interact_size.y = 13.;
-                    ui.visuals_mut().widgets.inactive.fg_stroke =
-                        egui::Stroke::new(1., Color32::WHITE);
-                    ui.visuals_mut().widgets.inactive.bg_fill = rgb(state.colors().slider_groove);
-                    let slider = ui
-                        .add(
-                            egui::Slider::new(&mut volume, 0..=150)
-                                .show_value(false)
-                                .trailing_fill(true),
-                        )
-                        .on_hover_text(format!("音量 {}%", state.volume));
-                    ui.ctx().accesskit_node_builder(slider.id, |node| {
-                        node.set_label("音量");
-                        node.set_value(format!("{volume}%"));
-                    });
-                    if slider.changed() {
-                        self.player.dispatch(Action::Volume(volume));
-                    }
+                    volume::show(ui, &mut self.player);
                 }
             }
         });
@@ -450,7 +431,7 @@ impl eframe::App for Viewer {
             }
         }
         self.input(ctx);
-        self.player.attach_x11_window(player_core::x11_id(frame));
+        self.player.attach_winit_window(player_core::x11_id(frame));
         self.player.tick();
         match self.player.take_window_request() {
             Some(player_core::WindowRequest::Raise) => {

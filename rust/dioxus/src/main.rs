@@ -165,9 +165,8 @@ fn app() -> Element {
                             if index == 0 {
                                 input {
                                     id: "volume", r#type: "range", max: "150", aria_label: "音量",
-                                    style: format!("--fill:{}%",status.volume as f64/1.5),
+                                    style: "--level:{status.volume}%",
                                     title: "音量 {status.volume}%", value: "{status.volume}",
-                                    oninput: move |e| if let Ok(x) = e.value().parse() { web::Input::Volume(x).apply(&mut player.write()) }
                                 }
                             }
                         }

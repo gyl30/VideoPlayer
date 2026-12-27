@@ -51,6 +51,7 @@ mod ffi {
         background: u32,
         seek_row: u32,
         slider_groove: u32,
+        warning: u32,
         foreground: u32,
         accent: u32,
         hover: u32,
@@ -171,6 +172,7 @@ impl ffi::Controller {
             selected: hover,
             seek_row,
             slider_groove,
+            warning,
             ..
         } = state.colors();
         let mut buttons = Vec::new();
@@ -222,6 +224,7 @@ impl ffi::Controller {
             background,
             seek_row,
             slider_groove,
+            warning,
             foreground,
             accent,
             hover,

@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 player-accessibility = { path = "../accessibility" }
 player-core = { path = "../core" }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "tokio", "x11", "wayland", "image-without-codecs", "advanced-shaping"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "tokio", "x11", "wayland", "image-without-codecs", "advanced", "advanced-shaping"] }

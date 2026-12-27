@@ -11,7 +11,6 @@ const volume = document.querySelector("#volume");
 const times = document.querySelectorAll("time");
 const groups = document.querySelectorAll("nav div");
 const send = input => invoke("input", { input });
-volume.oninput = () => send({ Volume: volume.valueAsNumber });
 attachCanvas(send, () => invoke("frame"));
 
 async function updateToolbar(state) {
@@ -83,9 +82,11 @@ async function refresh() {
             await updateToolbar(state);
         seek.disabled = !state.can_seek;
         if (!seek.matches(":active")) seek.value = state.progress;
-        if (!volume.matches(":active")) volume.value = state.volume;
-        for (const input of [seek, volume])
-            input.style.setProperty("--fill", (100 * input.valueAsNumber / Number(input.max)) + "%");
+        seek.style.setProperty("--fill", (100 * seek.valueAsNumber) + "%");
+        if (!volume.matches(":active")) {
+            volume.value = state.volume;
+            volume.style.setProperty("--level", state.volume + "%");
+        }
         previous = state;
     } finally {
         setTimeout(refresh, 33);

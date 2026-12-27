@@ -1,4 +1,5 @@
 mod title;
+mod volume;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
@@ -35,12 +36,14 @@ fn button(row: &gtk::Box, player: &Session, control: Control) -> gtk::Button {
     button
 }
 
-fn slider(player: &Session, max: f64, action: impl Fn(f64) -> Action + 'static) -> gtk::Scale {
-    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., max, max / 1000.);
+fn seek_slider(player: &Session) -> gtk::Scale {
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., 1., 0.001);
     scale.set_focus_on_click(false);
     let player = player.clone();
     scale.connect_change_value(move |_, _, value| {
-        player.borrow_mut().dispatch(action(value.clamp(0., max)));
+        player
+            .borrow_mut()
+            .dispatch(Action::Seek(value.clamp(0., 1.)));
         glib::Propagation::Proceed
     });
     scale
@@ -142,7 +145,7 @@ fn open(app: &gtk::Application) {
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
     controls.set_valign(gtk::Align::End);
     controls.set_css_classes(&["controls"]);
-    let seek = slider(&player, 1., Action::Seek);
+    let seek = seek_slider(&player);
     let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     timeline.set_height_request(28);
     let elapsed = gtk::Label::new(None);
@@ -184,12 +187,9 @@ fn open(app: &gtk::Application) {
             buttons.push((c, button(row, &player, c)));
         }
     }
-    let volume = slider(&player, 150., |v| Action::Volume(v.round() as u32));
-    volume.update_property(&[gtk::accessible::Property::Label("音量")]);
-    volume.set_width_request(ui::layout::VOLUME_WIDTH as i32);
+    let volume = volume::Volume::new(&player);
     let tools = left.clone();
-    volume.set_halign(gtk::Align::Start);
-    overlay.add_overlay(&volume);
+    overlay.add_overlay(&volume.widget);
     video.set_focusable(true);
     video.grab_focus();
     bind_controls(&window, &controls, &track, &player);
@@ -323,10 +323,12 @@ fn open(app: &gtk::Application) {
             elapsed.set_text(start);
             duration.set_text(end);
         }
-        volume.set_margin_start(tools.width() + ui::layout::GAP as i32);
-        volume.set_visible(!state.compact);
+        volume
+            .widget
+            .set_margin_start(tools.width() + ui::layout::GAP as i32);
+        volume.widget.set_visible(!state.compact);
         if state.toolbar_changed(&previous) {
-            volume.set_tooltip_text(Some(&format!("音量 {}%", state.volume)));
+            volume.sync(&state);
             track.set_sensitive(state.can_seek);
             for (c, button) in &buttons {
                 if *c == Control::Playlist {
@@ -367,7 +369,6 @@ fn open(app: &gtk::Application) {
             }
         }
         seek.set_value(state.progress);
-        volume.set_value(state.volume.into());
         previous = state;
         glib::ControlFlow::Continue
     });

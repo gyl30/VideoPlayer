@@ -1,6 +1,7 @@
 #[path = "../../desktop/drops.rs"]
 mod drops;
 mod title;
+mod volume;
 use iced::{
     ContentFit, Element, Event, Fill, Point, Size, Subscription, Task, Theme, event, keyboard,
     mouse, time,
@@ -24,12 +25,12 @@ fn rgb(color: u32) -> iced::Color {
     iced::Color::from_rgb8(r, g, b)
 }
 
-fn track(theme: &Theme, status: slider::Status, colors: ui::Colors, seek: bool) -> slider::Style {
-    let mut style = slider::default(theme, status).with_circular_handle(if seek { 7. } else { 5. });
+fn track(theme: &Theme, status: slider::Status, colors: ui::Colors) -> slider::Style {
+    let mut style = slider::default(theme, status).with_circular_handle(7.);
     style.rail.backgrounds = (rgb(colors.accent).into(), rgb(colors.slider_groove).into());
     style.handle.background = iced::Color::WHITE.into();
     style.handle.border_color = rgb(colors.accent);
-    style.handle.border_width = if seek { 2. } else { 0. };
+    style.handle.border_width = 2.;
     style
 }
 
@@ -240,7 +241,7 @@ impl Viewer {
             }
             Message::Backend(wayland, xid) => {
                 self.wayland = wayland;
-                self.player.attach_x11_window(xid);
+                self.player.attach_winit_window(xid);
             }
             Message::Resize(size) => {
                 self.size = size;
@@ -372,7 +373,7 @@ impl Viewer {
             slider(0.0..=1.0, state.progress, |value| {
                 Message::Send(Action::Scrub(value))
             })
-            .style(move |theme, status| track(theme, status, state.colors(), true))
+            .style(move |theme, status| track(theme, status, state.colors()))
             .step(0.0001)
             .on_release(Message::Send(Action::CommitSeek))
             .height(22.)
@@ -462,9 +463,7 @@ impl Viewer {
         if !state.compact {
             tools = tools.push(
                 tooltip(
-                    slider(0..=150, state.volume, |v| Message::Send(Action::Volume(v)))
-                        .style(move |theme, status| track(theme, status, state.colors(), false))
-                        .width(ui::layout::VOLUME_WIDTH as f32),
+                    volume::meter(state),
                     text(format!("音量 {}%", state.volume)),
                     tooltip::Position::Top,
                 )

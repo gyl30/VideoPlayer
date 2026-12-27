@@ -16,6 +16,7 @@ slint::slint! {
         in property <color> on-accent;
         in property <color> hover;
         in property <color> track;
+        in property <color> warning;
         in property <color> row;
     }
     export struct ButtonData {
@@ -54,6 +55,10 @@ slint::slint! {
         in property<bool> enabled: true;
         in property <float> value;
         in property <float> maximum;
+        in property <float> full: maximum;
+        in property <float> boost: 0;
+        in property <float> step: 1;
+        private property <float> fill: min(1, value * maximum / full);
         in property <[float]> chapters;
         in property <float> a: -1;
         in property <float> b: -1;
@@ -61,13 +66,13 @@ slint::slint! {
         accessible-enabled: root.enabled;
         accessible-value-minimum: 0;
         accessible-value-maximum: root.maximum;
-        accessible-value-step: 1;
+        accessible-value-step: root.step;
         accessible-value: root.value * root.maximum;
         accessible-action-set-value(v) => {
             if root.enabled && v.is-float() { root.seek(clamp(v.to-float() / root.maximum, 0, 1)); }
         }
-        accessible-action-increment => { if root.enabled { root.seek(min(1, root.value + 1 / root.maximum)); } }
-        accessible-action-decrement => { if root.enabled { root.seek(max(0, root.value - 1 / root.maximum)); } }
+        accessible-action-increment => { if root.enabled { root.seek(min(1, root.value + root.step / root.maximum)); } }
+        accessible-action-decrement => { if root.enabled { root.seek(max(0, root.value - root.step / root.maximum)); } }
         callback seek(float);
         in property <bool> continuous: false;
         height: 22px;
@@ -77,14 +82,20 @@ slint::slint! {
             border-radius: 3px;
             Rectangle {
                 x: 0;
-                width: root.value * parent.width;
+                width: root.fill * parent.width;
                 border-radius: 3px;
                 background: Palette.accent;
+            }
+            if root.boost > 0: Rectangle {
+                x: 0;
+                width: root.boost * parent.width;
+                border-radius: 3px;
+                background: Palette.warning;
             }
         }
         Rectangle {
             width: 12px; height: 12px;
-            x: root.value * (root.width - self.width);
+            x: root.fill * (root.width - self.width);
             border-radius: 6px;
             background: white;
             border-color: root.enabled ? Palette.accent : Palette.track;
@@ -108,11 +119,11 @@ slint::slint! {
         hit := TouchArea {
             enabled:root.enabled;
             mouse-cursor: pointer;
-            private property <float> ratio: max(0, min(1, self.mouse-x / self.width));
+            private property <float> ratio: clamp((self.mouse-x - 6px) / (self.width - 12px), 0, 1);
             pointer-event(event) => {
                 if root.continuous && ((event.kind == PointerEventKind.down && event.button == PointerEventButton.left)
                     || (event.kind == PointerEventKind.move && self.pressed)) {
-                    root.seek(self.ratio);
+                    root.seek(self.ratio * root.full / root.maximum);
                 }
             }
         }
@@ -161,6 +172,7 @@ slint::slint! {
         in property <[ButtonData]> buttons;
         in property <int> volume-left;
         in property <int> volume;
+        in property <float> volume-boost;
         in property <float> progress;
         in property <bool> can-seek;
         in property <bool> controls;
@@ -223,7 +235,7 @@ slint::slint! {
             if root.width >= 680px: Track {
                 x:root.volume-left * 1px; y:50px; width:72px;
                 accessible-label: "音量";
-                maximum:150;
+                maximum:150; full:100; step:5; boost:root.volume-boost;
                 continuous:true;
                 value:root.volume / 150;
                 seek(pos) => {root.set-volume(round(pos * 150));}
@@ -306,7 +318,7 @@ fn main() -> Result<(), slint::PlatformError> {
             input.borrow_mut().pointer.cancel(|a| player.dispatch(a));
         }
         ui.window().with_winit_window(|w| {
-            player.attach_x11_window(player_core::x11_id(w));
+            player.attach_winit_window(player_core::x11_id(w));
             let state = player.state();
             let mut events = input.borrow_mut();
             let view = viewport(ui.window(), state, events.chrome.visual.window);
@@ -437,6 +449,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_buttons(Rc::new(slint::VecModel::from(buttons)).into());
         }
         ui.set_volume(state.volume as i32);
+        ui.set_volume_boost(state.volume_boost() as f32);
         ui.set_progress(state.progress as f32);
 
         ui.set_controls(state.controls);
@@ -449,6 +462,7 @@ fn main() -> Result<(), slint::PlatformError> {
         palette.set_on_accent(rgb(state.colors().on_accent));
         palette.set_hover(rgb(hover));
         palette.set_track(rgb(state.colors().slider_groove));
+        palette.set_warning(rgb(state.colors().warning));
         palette.set_row(rgb(state.colors().seek_row));
         ui.set_top(state.on_top);
         if ui.get_full() != state.fullscreen {

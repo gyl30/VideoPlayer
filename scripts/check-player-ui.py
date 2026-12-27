@@ -30,6 +30,44 @@ def controls_visible(image):
                for r, g, b in image.crop((0, 824, 1380, 920)).getdata())
 
 
+def check_volume(name, props, win):
+    def expect(action, low, high=None):
+        sleep(.25)
+        actual = round(props.Get(interface, "Volume") * 100)
+        check(low <= actual <= (high if high is not None else low),
+              f"{action}后音量 {actual}%，期望 {low}–{high if high is not None else low}%")
+
+    def pointer(x):
+        xdo("mousemove", "--window", win.id, x, 615)
+
+    pointer(180)
+    xdo("click", 1)
+    expect("点击中点", 42, 58)
+    xdo("mousedown", 1)
+    sleep(.1)
+    pointer(226)
+    sleep(.1)
+    xdo("mouseup", 1)
+    expect("拖到最右", 100)
+    pointer(180)
+    xdo("click", 4)
+    expect("向上滚动", 105)
+    xdo("key", "Up")
+    expect("按上键", 110)
+    xdo("click", "--repeat", 3, "--delay", 50, 5)
+    expect("连续向下滚动三次", 95)
+    pointer(123)
+    xdo("click", 1)
+    expect("静音", 0)
+    xdo("key", "Up")
+    expect("静音后按上键", 5)
+    props.Set(interface, "Volume", dbus.Double(1.5))
+    wait(lambda: props.Get(interface, "Volume"), lambda v: v == 1.5)
+    xdo("key", "Down")
+    expect("从最大音量按下键", 145)
+    print(name, "音量点击、拖动、滚轮、静音和增益通过")
+
+
 def check_media_keys(screen, name, props, status, win, clips):
     for key in ("alt+Right", "shift+Right", "ctrl+Left", "Left", "Right"):
         xdo("key", "--clearmodifiers", key)
@@ -191,14 +229,18 @@ def capture(folder, name, screen, bus, clips, mode=None):
                        key=lambda w: w.get_geometry().width, default=None)
 
         win = wait(window)
+        wait(win.get_geometry, lambda box: (box.width, box.height) == (1080, 680))
         root = screen.screen().root
         xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
         xdo("windowmove", win.id, 30, 40, "windowsize", win.id, 1000, 650)
         xdo("mousemove", 1300, 850)
+        wait(win.get_geometry, lambda box: (box.width, box.height) == (1000, 650))
         sleep(.55)
 
         if mode:
-            if mode == "drop":
+            if mode == "volume":
+                check_volume(name, props, win)
+            elif mode == "drop":
                 from check_xdnd import check_drop
                 check_drop(name, screen, props, win, clips)
             elif mode == "mpris":
@@ -276,6 +318,7 @@ def capture(folder, name, screen, bus, clips, mode=None):
         wait(lambda: not props.Get("org.mpris.MediaPlayer2", "Fullscreen"))
         sleep(.65)
         win = wait(window)
+        wait(win.get_geometry, lambda box: (box.width, box.height) == (1000, 650))
         if not qt:
             xdo("key", "l")
             sleep(.2)
@@ -337,6 +380,7 @@ if __name__ == "__main__":
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--media-keys", dest="mode", action="store_const", const="keys", help="仅检查媒体键和焦点切换")
+    modes.add_argument("--volume", dest="mode", action="store_const", const="volume", help="检查音量拖动、静音和增益")
     modes.add_argument("--drop", dest="mode", action="store_const", const="drop", help="检查 X11 拖放追加和播放顺序")
     modes.add_argument("--mpris", dest="mode", action="store_const", const="mpris", help="检查桌面控制、通知和实际倍速")
     parser.add_argument("names", nargs="*", help="要检查的前端，默认全部")

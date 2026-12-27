@@ -85,10 +85,11 @@ pub fn theme(name: &str) -> String {
         accent,
         selected,
         on_accent,
+        warning,
         ..
     } = ui::Colors::for_theme(name);
     format!(
-        "--base:#{background:06x};--seek-row:#{seek_row:06x};--groove:#{slider_groove:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x}"
+        "--base:#{background:06x};--seek-row:#{seek_row:06x};--groove:#{slider_groove:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x};--warning:#{warning:06x}"
     )
 }
 

@@ -1,6 +1,7 @@
 function attachCanvas(send, read) {
     const canvas = document.querySelector("canvas");
     const seek = document.querySelector("#seek");
+    const volume = document.querySelector("#volume");
     const ctx = canvas.getContext("2d", { alpha: false });
 
     new ResizeObserver(() => {
@@ -35,6 +36,28 @@ function attachCanvas(send, read) {
     footer.onpointerleave = () => send({ ControlsHover: false });
     footer.onfocusin = e => send({ ControlsFocus: e.target.matches(":focus-visible") });
     footer.onfocusout = () => send({ ControlsFocus: false });
+    // 原生 range 保留 150 的读屏范围，指针只覆盖滑块两端圆心之间的 0 至 100。
+    const setVolume = e => {
+        const fraction = (e.offsetX - 5) / (volume.clientWidth - 10);
+        const value = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+        volume.valueAsNumber = value;
+        volume.style.setProperty("--level", value + "%");
+        send({ Volume: value });
+    };
+    volume.onpointerdown = e => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        e.preventDefault();
+        volume.setPointerCapture(e.pointerId);
+        setVolume(e);
+    };
+    volume.onpointermove = e => {
+        if (volume.hasPointerCapture(e.pointerId)) setVolume(e);
+    };
+    volume.oninput = () => send({ Volume: volume.valueAsNumber });
+    volume.onwheel = e => {
+        e.preventDefault();
+        if (e.deltaY) send({ Scroll: -e.deltaY });
+    };
     // WebKit 捕获指针后不会继续更新 range 的原生拖动值，统一按轨道坐标预览。
     let drag = null;
     const fraction = e => Math.min(1, Math.max(0, e.offsetX / seek.clientWidth));
@@ -107,6 +130,11 @@ function attachCanvas(send, read) {
                 return;
             }
             if (e.target.closest("button") && ["Enter", " "].includes(e.key)) return;
+            if (e.target === volume && /^(Arrow|Page)/.test(e.key)) {
+                e.preventDefault();
+                send({ Scroll: ["ArrowUp", "ArrowRight", "PageUp"].includes(e.key) ? 1 : -1 });
+                return;
+            }
             if (e.target.type === "range" && /^(Arrow|Home|End|Page)/.test(e.key)) return;
         }
         if (e.target === editor && !["Enter", "Escape", "Backspace"].includes(e.key)) return;

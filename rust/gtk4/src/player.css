@@ -12,6 +12,8 @@ scale trough { min-height: 4px; background: @groove; }
 .controls scale trough, .controls scale highlight { margin: 0; border: none; box-shadow: none; }
 .controls scale highlight { background: @accent; border: none; box-shadow: none; }
 .controls scale slider { background: white; border: none; box-shadow: none; min-width: 10px; min-height: 10px; margin: -3px; }
+.controls scale.volume { padding: 0; }
+.controls scale.volume trough { opacity: 0; }
 .controls scale.seek slider { border: 2px solid @accent; margin: -5px; }
 window.csd, window.solid-csd { box-shadow: none; border: 0; border-radius: 0; margin: 0; padding: 0; }
 windowhandle.titlebar { min-height: 0; margin: 0; padding: 0; border: 0; box-shadow: none; border-radius: 0; }

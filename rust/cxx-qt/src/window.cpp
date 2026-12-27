@@ -11,7 +11,9 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
+#include <QStyleOptionSlider>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWindow>
@@ -59,6 +61,75 @@ class SeekBar final : public QSlider
         b = state.loop_b;
         accent = QColor::fromRgb(state.accent);
         update();
+    }
+};
+
+class VolumeBar final : public QSlider
+{
+    QColor warning;
+
+    // 只缩放绘制和指针坐标，键盘与读屏操作仍使用完整的数值范围。
+    void initStyleOption(QStyleOptionSlider* option) const override
+    {
+        QSlider::initStyleOption(option);
+        option->maximum = 100;
+        option->sliderPosition = option->sliderValue = qMin(value(), 100);
+    }
+
+    void paintEvent(QPaintEvent* event) override
+    {
+        QSlider::paintEvent(event);
+        if (value() > 100)
+        {
+            QPainter painter(this);
+            painter.fillRect(5, height() / 2 - 2, qRound((width() - 10) * (value() - 100) / 50.), 4, warning);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(QPoint(width() - 5, height() / 2), 5, 5);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            mouseMoveEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (event->buttons() & Qt::LeftButton)
+            setValue(qBound(0, qRound((event->position().x() - 5) * 100 / (width() - 10)), 100));
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        const int delta = event->angleDelta().y();
+        if (delta)
+            setValue(value() + (delta > 0 ? singleStep() : -singleStep()));
+        event->accept();
+    }
+
+   public:
+    VolumeBar() : QSlider(Qt::Horizontal)
+    {
+        setAccessibleName("音量");
+        setFixedWidth(72);
+        setRange(0, 150);
+        setSingleStep(5);
+        setPageStep(5);
+    }
+
+    void sync(const Snapshot& state)
+    {
+        const QSignalBlocker block(this);
+        if (warning != QColor::fromRgb(state.warning))
+        {
+            warning = QColor::fromRgb(state.warning);
+            update();
+        }
+        setValue(state.volume);
+        setToolTip(QString("音量 %1%").arg(state.volume));
     }
 };
 
@@ -161,7 +232,7 @@ class Window final : public QWidget
     QLabel* elapsed = new QLabel;
     QLabel* duration = new QLabel;
     SeekBar* seek = new SeekBar;
-    QSlider* volume = new QSlider(Qt::Horizontal);
+    VolumeBar* volume = new VolumeBar;
     QHBoxLayout* groups[3] = {new QHBoxLayout, new QHBoxLayout, new QHBoxLayout};
     std::vector<QPushButton*> buttons;
     bool menuOpen = false;
@@ -265,11 +336,9 @@ class Window final : public QWidget
         seek->setEnabled(state.can_seek);
         seek->setMarks(state);
         volume->setVisible(!state.compact);
-        volume->setToolTip(QString("音量 %1%").arg(state.volume));
+        volume->sync(state);
         if (!seek->isSliderDown())
             seek->setValue(qRound(state.progress * seek->maximum()));
-        if (!volume->isSliderDown())
-            volume->setValue(state.volume);
         if (accent != state.accent)
         {
             accent = state.accent;
@@ -537,10 +606,7 @@ class Window final : public QWidget
         }
         groups[0]->setAlignment(Qt::AlignLeft);
         groups[2]->setAlignment(Qt::AlignRight);
-        volume->setAccessibleName("音量");
-        volume->setFixedWidth(72);
-        volume->setRange(0, 150);
-        connect(volume, &QSlider::actionTriggered, this, [this] { send(Command::Volume, volume->sliderPosition()); });
+        connect(volume, &QSlider::valueChanged, this, [this](int value) { send(Command::Volume, value); });
         for (auto* child : findChildren<QWidget*>())
             child->installEventFilter(this);
         auto* timer = new QTimer(this);

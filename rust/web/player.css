@@ -45,7 +45,17 @@ input:disabled::-webkit-slider-thumb { opacity: 0; }
 .track { position: relative; height: 24px; }
 .track span { position: absolute; inset: 0; pointer-events: none; }
 #seek { width: 100%; touch-action: none; }
-#volume { width: 72px; }
+#volume {
+    width: 72px;
+    touch-action: none;
+    --fill: min(100%, var(--level, 0%));
+    --boost: max(0%, calc((var(--level, 0%) - 100%) * 2));
+    background:
+        radial-gradient(circle, white 4.5px, transparent 5px) var(--fill) center / 10px 10px no-repeat,
+        linear-gradient(to right, var(--warning) var(--boost), var(--accent) var(--boost),
+            var(--accent) var(--fill), var(--groove) var(--fill)) center / calc(100% - 10px) 4px no-repeat;
+}
+#volume::-webkit-slider-runnable-track, #volume::-webkit-slider-thumb { background: transparent; }
 @media (max-width: 679px) { #volume { display: none; } }
 @media (max-width: 529px) {
     nav div { gap: 1px; }

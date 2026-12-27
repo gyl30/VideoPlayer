@@ -1,8 +1,8 @@
 mod title;
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
-    ObjectFit, RenderImage, Window, WindowBounds, WindowOptions, div, img, prelude::*, px,
-    relative, rgb, size,
+    AccessibleAction, App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton,
+    MouseMoveEvent, ObjectFit, RenderImage, Window, WindowBounds, WindowOptions, div, img,
+    prelude::*, px, relative, rgb, size,
 };
 use player_core::{
     Action, Control, Player,
@@ -11,7 +11,8 @@ use player_core::{
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
-fn track(value: f32, colors: ui::Colors, seek: bool) -> impl IntoElement {
+fn track(value: f32, colors: ui::Colors, boost: Option<f32>) -> impl IntoElement {
+    let seek = boost.is_none();
     let radius = if seek { 7. } else { 5. };
     div()
         .w_full()
@@ -25,6 +26,18 @@ fn track(value: f32, colors: ui::Colors, seek: bool) -> impl IntoElement {
                 .rounded_md()
                 .bg(rgb(colors.accent)),
         )
+        .when_some(boost.filter(|b| *b > 0.), |d, b| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(relative(b))
+                    .rounded_md()
+                    .bg(rgb(colors.warning)),
+            )
+        })
         .child(
             div()
                 .absolute()
@@ -302,7 +315,7 @@ impl Viewer {
             .flex()
             .items_center()
             .when(state.can_seek, |el| el.cursor_pointer())
-            .child(track(state.progress as f32, state.colors(), true))
+            .child(track(state.progress as f32, state.colors(), None))
             .child(marks)
             .on_mouse_down(
                 MouseButton::Left,
@@ -372,19 +385,28 @@ impl Viewer {
         };
         let row = || div().flex().items_center().gap(px(ui::layout::GAP as f32));
         let vol = state.volume;
-        let volume = div()
+        let level = state.slider_volume() as f32 / 100.;
+        let boost = state.volume_boost() as f32;
+        let mut volume = div()
             .id("volume")
             .role(gpui::Role::Slider)
             .aria_label("音量")
             .aria_numeric_value(vol.into())
+            .aria_min_numeric_value(0.)
             .aria_max_numeric_value(150.)
+            .aria_numeric_value_step(5.)
             .flex()
             .items_center()
             .w(px(ui::layout::VOLUME_WIDTH as f32))
             .h(px(24.))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| Tip(format!("{vol}%"))).into())
-            .child(track(vol as f32 / 150., state.colors(), false))
+            .child(
+                div()
+                    .mx(px(5.))
+                    .flex_1()
+                    .child(track(level, state.colors(), Some(boost))),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
@@ -392,6 +414,33 @@ impl Viewer {
                     this.drag_to(e.position.x, window)
                 }),
             );
+        for action in [
+            AccessibleAction::Increment,
+            AccessibleAction::Decrement,
+            AccessibleAction::SetValue,
+        ] {
+            let view = cx.weak_entity();
+            volume = volume.on_a11y_action(action, move |data, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let current = this.player.state().volume;
+                    let value = match action {
+                        AccessibleAction::Increment => current + 5,
+                        AccessibleAction::Decrement => current.saturating_sub(5),
+                        _ => {
+                            let Some(gpui::accesskit::ActionData::NumericValue(v)) = data else {
+                                return;
+                            };
+                            if !v.is_finite() {
+                                return;
+                            }
+                            v.round() as u32
+                        }
+                    };
+                    this.player.dispatch(Action::Volume(value));
+                    cx.notify();
+                });
+            });
+        }
         let (elapsed, total) = state.times();
         div()
             .flex()
@@ -467,9 +516,11 @@ impl Viewer {
     fn set_volume(&mut self, x: gpui::Pixels) {
         let start =
             (ui::layout::PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as f32;
-        let v = ((f32::from(x) - start) / ui::layout::VOLUME_WIDTH as f32).clamp(0., 1.);
-        self.player
-            .dispatch(Action::Volume((v * 150.).round() as u32));
+        let value = ui::layout::volume_at(
+            f64::from(f32::from(x) - start),
+            ui::layout::VOLUME_WIDTH.into(),
+        );
+        self.player.dispatch(Action::Volume(value));
     }
 }
 

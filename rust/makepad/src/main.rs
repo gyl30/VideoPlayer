@@ -39,20 +39,24 @@ live_design! {
         show_bg: true, width: Fill, height: 20
         draw_bg: {
             instance value: 0.0
+            instance boost: 0.0
+            instance warning: #ff9389
             instance tint: #07c160
             instance track: #777f85
             fn pixel(self) -> vec4 {
                 let p = self.pos * self.rect_size
                 let h = self.rect_size.y * 0.5
                 let sdf = Sdf2d::viewport(p)
-                sdf.box(0., h - 2., self.rect_size.x, 4., 2.)
+                let w = self.rect_size.x - 10.
+                sdf.box(5., h - 2., w, 4., 2.)
                 sdf.fill(self.track)
-                sdf.box(0., h - 2., self.rect_size.x * self.value, 4., 2.)
+                sdf.box(5., h - 2., w * self.value, 4., 2.)
                 sdf.fill(self.tint)
-                let x = 6. + (self.rect_size.x - 12.) * self.value
-                sdf.circle(x, h, 6.)
-                sdf.fill(self.tint)
-                sdf.circle(x, h, 4.)
+                if self.boost > 0. {
+                    sdf.box(5., h - 2., w * self.boost, 4., 2.)
+                    sdf.fill(self.warning)
+                }
+                sdf.circle(5. + w * self.value, h, 5.)
                 sdf.fill(#fff)
                 return sdf.result
             }
@@ -333,13 +337,15 @@ impl App {
         }
         let colors = self.player.state().colors();
         let track = Vec4::from_u32((colors.slider_groove << 8) | 255);
+        let warning = Vec4::from_u32((colors.warning << 8) | 255);
         let row = Vec4::from_u32((colors.seek_row << 8) | 255);
         self.ui
             .view(id!(seek_row))
             .apply_over(cx, live! {draw_bg:{color:(row)}});
-        self.ui
-            .view(id!(volume))
-            .apply_over(cx, live! {draw_bg:{tint:(accent),track:(track)}});
+        self.ui.view(id!(volume)).apply_over(
+            cx,
+            live! {draw_bg:{tint:(accent),track:(track),warning:(warning)}},
+        );
     }
 
     fn update_buttons(&self, cx: &mut Cx, state: &State) {
@@ -415,9 +421,8 @@ impl App {
     fn volume(&mut self, cx: &Cx, x: f64) {
         if self.adjusting_volume {
             let rect = self.ui.view(id!(volume)).area().rect(cx);
-            let ratio = ((x - rect.pos.x) / rect.size.x.max(1.)).clamp(0., 1.);
-            self.player
-                .dispatch(Command::Volume((ratio * 150.).round() as u32));
+            let value = layout::volume_at(x - rect.pos.x, rect.size.x);
+            self.player.dispatch(Command::Volume(value));
         }
     }
 
@@ -689,10 +694,11 @@ impl App {
         {
             upload(cx, seek, &mut self.seek_texture, frame);
         }
-        let volume = state.volume as f64 / 150.;
+        let volume = state.slider_volume() as f64 / 100.;
+        let boost = state.volume_boost();
         self.ui
             .view(id!(volume))
-            .apply_over(cx, live! {draw_bg:{value:(volume)}});
+            .apply_over(cx, live! {draw_bg:{value:(volume),boost:(boost)}});
         panel.redraw(cx);
     }
 

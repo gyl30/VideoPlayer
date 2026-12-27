@@ -1,6 +1,7 @@
 #[path = "../../desktop/drops.rs"]
 mod drops;
 mod title;
+mod volume;
 use std::{sync::Arc, time::Duration};
 
 use floem::{
@@ -190,7 +191,7 @@ impl Session {
                 None => {}
             }
             #[cfg(target_os = "linux")]
-            self.player.attach_x11_window(xid(window));
+            self.player.attach_winit_window(xid(window));
             self.player.tick();
             // Floem 0.2 不暴露窗口句柄，按它使用的 floem-winit 0.29 的后端选择规则判断。
             #[cfg(target_os = "linux")]
@@ -543,27 +544,7 @@ fn controls(panel: Panel) -> impl IntoView {
             .pointer_events(|| false),
     ))
     .style(|s| s.width(0.).flex_grow(1_f32).height(22.));
-    let volume = slider::slider(move || (state.with(|s| s.volume) as f64 / 1.5).pct())
-        .on_change_pct(move |v| dispatch(actions, Action::Volume((v.0 * 1.5).round() as u32)))
-        .on_event_cont(EventListener::FocusGained, move |_| {
-            dispatch(actions, Action::ControlsFocus(true))
-        })
-        .on_event_cont(EventListener::FocusLost, move |_| {
-            dispatch(actions, Action::ControlsFocus(false))
-        })
-        .slider_style(move |s| {
-            s.accent_bar_color(rgb(palette().2))
-                .handle_radius(5.)
-                .handle_color(floem::peniko::Brush::Solid(Color::WHITE))
-                .bar_height(4.)
-                .accent_bar_height(4.)
-                .bar_color(rgb(state.with(|s| s.colors().slider_groove)))
-        })
-        .style(move |s| {
-            s.width(ui::layout::VOLUME_WIDTH as f64)
-                .height(20.)
-                .apply_if(state.with(|s| s.compact), |s| s.hide())
-        });
+    let volume = volume::meter(panel);
     let [stop, speed, mute] = ui::TOOLS.map(item);
     let [previous, back, play, forward, next] = ui::TRANSPORT.map(item);
     let [open, playlist, menu, fullscreen] = ui::WINDOW.map(item);
