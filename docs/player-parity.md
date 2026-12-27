@@ -10,12 +10,16 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 窗口恢复 | X11 下对照 Qt 和 11 个前端，检查首次居中、移动缩放后重启、最大化重启并还原 | `python3 scripts/check-window-chrome.py --restore` |
 | 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
 | MPRIS 桌面控制 | Qt 和 11 个 Rust 前端，核对倍速、音量、循环与随机、跳转、全屏和暂停的回读值与变更通知 | `python3 scripts/check-player-ui.py --mpris` |
-| 键盘媒体键 | X11 下向前台窗口发送媒体键，通过 MPRIS 核对 Qt 和 11 个 Rust 前端的播放状态、切换前后的文件路径和失焦行为 | `python3 scripts/check-player-ui.py --media-keys` |
+| 音量 | 在同一窗口位置点击和拖动音量条，检查单次及连续滚动、静音后递增和增益上限 | `python3 scripts/check-player-ui.py --volume` |
+| 文件拖放 | 通过 Xdnd 追加两个含中文和空格的文件，检查暂停状态和后续播放顺序 | `python3 scripts/check-player-ui.py --drop` |
+| 键盘和媒体键 | X11 下先检查组合键不会意外跳转，再向前台窗口发送媒体键，通过 MPRIS 核对 Qt 和 11 个 Rust 前端的播放状态、切换前后的文件路径和失焦行为 | `python3 scripts/check-player-ui.py --media-keys` |
 | 窗口标题栏 | X11 下检查 Qt 和 11 个 Rust 前端的应用图标、拖窗、边缘缩放、双击、最大化、还原、最小化和关闭 | `python3 scripts/check-window-chrome.py` |
 | 窗口焦点 | X11 下在播放器和另一个窗口之间切换，比较四种主题激活、失焦、恢复时的背景、边框和三个按钮 | `python3 scripts/check-title-focus.py` |
 | 四种主题 | X11 下对照 Qt 和 11 个 Rust 前端，检查长标题滚动、切换短标题后停止滚动、空标题外观、最大化、还原和关闭 | `python3 scripts/check-title-themes.py` |
 | Linux 读屏接口 | 通过 AT-SPI 读取 11 个前端的标题按钮和播放按钮并关闭窗口。另对 iced、Floem、Makepad 设置音量并读回 | `python3 scripts/check-accessibility.py` |
 | 原生 Wayland | 除 Makepad 外的 10 个前端，检查建立窗口、播放、暂停、前后跳转、全屏往返、置顶失败提示和新列表落盘 | `scripts/test-wayland.sh` |
+| 实际音量 | C++ 和 GTK4 播放半幅测试音，分别采集静音、5%、80%、100%、125% 和 150% 的输出峰值 | `VP_COMPARE_GAIN=1 python3 scripts/compare-players.py` |
+| 声音延迟 | 连按两次 Ctrl+]，对照虚拟声卡和窗口的四次切换。改为 `-200` 时用 Ctrl+[ 检查提前 | `VP_COMPARE_DELAY_MS=200 python3 scripts/compare-players.py` |
 | 播放位置和音画切换 | C++ 与 Rust GTK4，使用同一段 VP8/Vorbis 视频、虚拟声卡和真实窗口 | `python3 scripts/compare-players.py` |
 | HDR 转 SDR | C++ 与 Rust GTK4，分别检查 PQ 和 HLG 的三个灰阶，每个 RGB 通道与参考值相差至多 3 级 | `VP_COMPARE_HDR=1 python3 scripts/compare-players.py` |
 | 字幕 | 共享内核检查 SRT、ASS、SSA 的显示和跳转、旧编码与失败恢复。GTK4 窗口检查内嵌 PGS、VobSub 图形的出现和清除 | `cargo test --locked -p player-core subtitle` 和 `scripts/test-subtitles.sh` |
@@ -56,6 +60,9 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 读屏检查另需 `python3-gi`、`gir1.2-atspi-2.0` 和 `at-spi2-core`。脚本为每个前端启动独立的总线与 AT-SPI 服务，不修改桌面读屏设置。可用 `python3 scripts/check-accessibility.py iced floem makepad` 单测共享适配层。
 
 ## 渲染与可访问性边界
+
+- 播放列表的批量编辑入口在“管理播放列表 → 整理列表文件”。Rust 的菜单层级、列表布局和系统文件对话框与 Qt 仍有差异。
+- 普通文本字幕会避让全屏控制栏。ASS、SSA 和图形字幕的位置由插件决定。截图会优先提取无字幕的原视频帧，重新解码失败时保存当前画面。
 
 - 四种主题的按钮位置、长标题滚动和失焦样式已在 X11 下按 Qt 对照。空窗口的标题栏背景渐变一致，文字、图标和按钮边缘仍有像素差异。Wayland 脚本未覆盖焦点切换的像素对照。
 - X11 下，Qt 和 11 个 Rust 前端的普通窗口在左右和底部保留主题外框。深色无外框，浅色和 macOS 宽 1 个逻辑像素，XP 宽 4 个逻辑像素。最大化或全屏时取消外框。播放列表分隔条宽 7 个逻辑像素，包含 1 像素左边框。
