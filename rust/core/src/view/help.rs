@@ -8,6 +8,7 @@ pub(crate) struct HelpWindow {
     position: Option<(f64, f64)>,
     drag: Option<Drag>,
     close_hover: bool,
+    track_pointer: Option<f64>,
 }
 
 enum Drag {
@@ -86,7 +87,9 @@ impl Layout {
         if last == 0 || length < 30. {
             return None;
         }
-        let size = (length * self.capacity as f64 / count as f64).max(28.);
+        let size = (length * self.capacity as f64 / count as f64)
+            .floor()
+            .max(28.);
         let step = (length - size) / last as f64;
         let start = self.top + self.rows_top + 4.;
         Some(Scrollbar {
@@ -106,10 +109,14 @@ impl Layout {
         y: f64,
     ) -> bool {
         let on_close = event != SurfaceEvent::Leave && self.close_help(x, y);
-        let changed = menu.help.close_hover != on_close;
+        let mut changed = menu.help.close_hover != on_close;
         menu.help.close_hover = on_close;
         let (x, y) = (x * self.surface_width, y * self.surface_height);
         let right = self.x + self.w;
+        let pointer =
+            (event != SurfaceEvent::Leave && (right - 10. ..right).contains(&x)).then_some(y);
+        changed |= menu.help.track_pointer != pointer;
+        menu.help.track_pointer = pointer;
         match event {
             SurfaceEvent::Down
                 if (self.x..right - CLOSE).contains(&x)
@@ -120,7 +127,7 @@ impl Layout {
                     y: y - self.top,
                 });
             }
-            SurfaceEvent::Down if (right - 12. ..right).contains(&x) => {
+            SurfaceEvent::Down if (right - 10. ..right).contains(&x) => {
                 if let Some(bar) = self.scrollbar(menu)
                     && (bar.start..self.h).contains(&y)
                 {
@@ -178,7 +185,9 @@ impl Canvas {
         self.cr.clip();
         self.block(l.x, l.top, l.w, l.h - l.top, colors.seek_row);
         self.block(l.x, l.top, l.w, l.rows_top, colors.background);
+        self.bold(true);
         self.text("快捷键说明", l.x + 14., mid, l.w - 60., 14., colors.text);
+        self.bold(false);
         if menu.help.close_hover {
             self.block(
                 right - CLOSE,
@@ -198,28 +207,41 @@ impl Canvas {
             mid - half,
         )?;
         let grid = colors.splitter_border;
+        let text = if p.lib.theme == "dark" {
+            0xd8d8d8
+        } else {
+            colors.text
+        };
         self.block(l.x + column, table, 1., l.h - table, grid);
         let rows = menu.rows_cache.as_ref().unwrap();
         for (i, row) in rows.iter().skip(menu.scroll).take(l.capacity).enumerate() {
             let y = table + ROW * i as f64;
-            self.block(l.x, y, l.w, 1., grid);
+            self.block(l.x, y, l.w - 10., 1., grid);
             let (description, keys) = row.label.split_once("   ").unwrap_or((&row.label, ""));
             self.layout.set_alignment(pango::Alignment::Center);
-            self.text(keys, l.x + 6., y + ROW / 2., column - 12., 13., colors.text);
+            self.text(keys, l.x + 6., y + ROW / 2., column - 12., 13., text);
             self.layout.set_alignment(pango::Alignment::Left);
             self.text(
                 description,
-                l.x + column + 10.,
+                l.x + column + 13.,
                 y + ROW / 2.,
-                column - 16.,
+                column - 25.,
                 13.,
-                colors.text,
+                text,
             );
         }
         if let Some(bar) = l.scrollbar(menu) {
-            self.color_alpha(colors.text, 72);
-            self.cr.rectangle(right - 9., bar.top, 7., bar.size);
-            self.cr.fill()?;
+            let hot = menu
+                .help
+                .track_pointer
+                .is_some_and(|y| (bar.top..bar.top + bar.size).contains(&y))
+                || matches!(menu.help.drag, Some(Drag::Scrollbar(_)));
+            if p.lib.theme == "dark" {
+                self.color_alpha(0xffffff, if hot { 91 } else { 61 });
+            } else {
+                self.color_alpha(0, if hot { 112 } else { 71 });
+            }
+            self.scroll_thumb(right - 10., bar.top, 8., bar.size, 4.)?;
         }
         self.cr.restore()?;
         Ok(())

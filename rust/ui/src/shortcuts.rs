@@ -19,42 +19,49 @@ const BINDINGS: &[Binding] = &[
         &[("Ctrl+[", AudioDelay(-100)), ("Ctrl+]", AudioDelay(100))],
     ),
     Binding("上一帧 / 下一帧", &[(",", Step(false)), (".", Step(true))]),
-    Binding("设置 AB 循环起点、终点，再按取消", &[("L", LoopMark)]),
+    Binding("依次设置 AB 循环的起点、终点，再按取消", &[("L", LoopMark)]),
     Binding(
         "上一章 / 下一章",
         &[("PageUp", Chapter(false)), ("PageDown", Chapter(true))],
     ),
     Binding("显示快捷键说明", &[("?", Help)]),
-    Binding("播放 / 暂停", &[("Space", Toggle)]),
-    Binding("快退 / 快进 15 秒", &[("←", Back), ("→", Forward)]),
+    Binding("播放/暂停", &[("Space", Toggle)]),
+    Binding("快退 / 快进 15 秒", &[("Left", Back), ("Right", Forward)]),
     Binding(
         "音量加 / 减，最大 150%",
-        &[("↑", Scroll(1.)), ("↓", Scroll(-1.))],
+        &[("Up", Scroll(1.)), ("Down", Scroll(-1.))],
     ),
     Binding("窗口置顶", &[("T", OnTop)]),
-    Binding(
-        "切换全屏，也可双击画面",
-        &[("F", Fullscreen), ("F11", Fullscreen)],
-    ),
+    Binding("切换全屏", &[("F", Fullscreen), ("F11", Fullscreen)]),
     Binding("退出全屏", &[("Esc", ExitFullscreen)]),
-    Binding("更多", &[("F10", Menu)]),
-    Binding("播放列表", &[("Ctrl+P", Playlist)]),
-    Binding("打开文件夹", &[("Ctrl+Shift+O", Folder)]),
-    Binding("静音", &[("M", Mute)]),
-    Binding("播放 / 暂停", &[("MediaPlayPause", Toggle)]),
-    Binding("暂停", &[("MediaPause", Pause)]),
-    Binding("停止", &[("MediaStop", Stop)]),
-    Binding("上一项", &[("MediaTrackPrevious", Previous)]),
-    Binding("下一项", &[("MediaTrackNext", Next)]),
 ];
+
+const EXTRA: &[(&str, Action)] = &[
+    ("F10", Menu),
+    ("Ctrl+P", Playlist),
+    ("Ctrl+Shift+O", Folder),
+    ("M", Mute),
+    ("MediaPlayPause", Toggle),
+    ("MediaPause", Pause),
+    ("MediaStop", Stop),
+    ("MediaTrackPrevious", Previous),
+    ("MediaTrackNext", Next),
+];
+
+fn bindings() -> impl Iterator<Item = &'static (&'static str, Action)> {
+    BINDINGS.iter().flat_map(|group| group.1).chain(EXTRA)
+}
 
 pub fn help() -> impl ExactSizeIterator<Item = String> {
     BINDINGS.iter().map(|Binding(label, bindings)| {
-        let keys = bindings
+        let mut keys = bindings
             .iter()
             .map(|(key, _)| *key)
             .collect::<Vec<_>>()
             .join(" / ");
+        if matches!(bindings.first(), Some((_, Fullscreen))) {
+            keys.push_str(" / 双击画面");
+        }
         format!("{label}   {keys}")
     })
 }
@@ -70,10 +77,10 @@ pub fn lookup(normalized: &str) -> Option<Action> {
     let key = match normalized {
         "escape" => "Esc",
         " " => "Space",
-        "left" => "←",
-        "right" => "→",
-        "up" => "↑",
-        "down" => "↓",
+        "←" => "Left",
+        "→" => "Right",
+        "↑" => "Up",
+        "↓" => "Down",
         "mediaplay" | "media play" | "toggle media play/pause" | "audioplay" | "xf86audioplay" => {
             "MediaPlayPause"
         }
@@ -92,9 +99,7 @@ pub fn lookup(normalized: &str) -> Option<Action> {
         "shift+/" | "shift+slash" | "questionmark" => "?",
         name => name,
     };
-    BINDINGS
-        .iter()
-        .flat_map(|group| group.1)
+    bindings()
         .find(|(name, _)| name.eq_ignore_ascii_case(key))
         .map(|(_, action)| action.clone())
 }
@@ -136,9 +141,21 @@ mod tests {
     }
 
     #[test]
+    fn help_lists_the_main_commands_and_keeps_extra_shortcuts_available() {
+        let rows: Vec<_> = help().collect();
+        assert_eq!(rows.len(), 18);
+        assert_eq!(rows[13], "快退 / 快进 15 秒   Left / Right");
+        assert_eq!(rows[16], "切换全屏   F / F11 / 双击画面");
+        assert_eq!(rows[17], "退出全屏   Esc");
+        assert!(matches!(lookup("←"), Some(Back)));
+        assert!(matches!(lookup("ctrl+p"), Some(Playlist)));
+        assert!(matches!(lookup("xf86audiopause"), Some(Pause)));
+    }
+
+    #[test]
     fn shortcuts_are_unique_and_reachable() {
         let mut keys = std::collections::HashSet::new();
-        for (name, _) in BINDINGS.iter().flat_map(|group| group.1) {
+        for (name, _) in bindings() {
             let normalized = name.to_ascii_lowercase();
             assert!(lookup(&normalized).is_some());
             assert!(keys.insert(normalized));

@@ -43,7 +43,7 @@ impl Canvas {
         Ok(())
     }
 
-    fn bold(&self, yes: bool) {
+    pub(super) fn bold(&self, yes: bool) {
         let attributes = yes.then(|| {
             let attrs = pango::AttrList::new();
             attrs.insert(pango::AttrInt::new_weight(pango::Weight::Bold));

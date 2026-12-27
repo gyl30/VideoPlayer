@@ -179,12 +179,23 @@ impl Canvas {
                 (8., 4.)
             }
         };
+        self.scroll_thumb(bar.left, bar.top, width, bar.size, radius)
+    }
+
+    pub(super) fn scroll_thumb(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        radius: f64,
+    ) -> Result<()> {
         self.cr.save()?;
         self.cr.rectangle(
-            bar.left + radius,
-            bar.top + radius,
+            x + radius,
+            y + radius,
             width - 2. * radius,
-            bar.size - 2. * radius,
+            height - 2. * radius,
         );
         self.cr.set_line_join(cairo::LineJoin::Round);
         self.cr.set_line_cap(cairo::LineCap::Round);
