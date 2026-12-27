@@ -31,9 +31,18 @@ fn rgb(value: u32) -> Color {
     Color::rgb8(r, g, b)
 }
 // Wayland 不支持隐藏窗口，暂停普通窗口的输入队列，避免积压鼠标事件。
-type Actions = RwSignal<Option<Vec<Action>>>;
+type Actions = RwSignal<Option<Vec<Input>>>;
+
+enum Input {
+    Command(Action),
+    Key(KeyEvent),
+}
 
 fn dispatch(actions: Actions, action: Action) {
+    enqueue(actions, Input::Command(action));
+}
+
+fn enqueue(actions: Actions, action: Input) {
     actions.update(|queue| {
         if let Some(list) = queue {
             list.push(action);
@@ -235,8 +244,11 @@ impl Session {
             if let Some(action) = panel.dropped.try_update(drops::FileDrop::take).flatten() {
                 self.player.dispatch(action);
             }
-            for action in actions {
-                self.player.dispatch(action);
+            for input in actions {
+                match input {
+                    Input::Command(action) => self.player.dispatch(action),
+                    Input::Key(key) => handle_key(&mut self.player, key),
+                }
             }
             let picture = panel.picture.layout_rect();
             let size = picture.size();
@@ -485,7 +497,7 @@ impl Session {
                 if let Event::KeyDown(key) = event
                     && !panel.composing.get_untracked()
                 {
-                    handle_key(actions, key, panel.state.with_untracked(|s| s.editing));
+                    enqueue(actions, Input::Key(key.clone()));
                 }
             })
             .on_event_stop(EventListener::DroppedFile, move |event| {
@@ -503,14 +515,14 @@ impl Session {
     }
 }
 
-fn handle_key(actions: Actions, event: &KeyEvent, editing: bool) {
+fn handle_key(player: &mut Player, event: KeyEvent) {
     let ctrl = event.modifiers.control() || event.modifiers.meta();
-    if editing
+    if player.text_input()
         && !ctrl
         && let Some(text) = &event.key.text
         && !text.chars().any(char::is_control)
     {
-        dispatch(actions, Action::Text(text.to_string()));
+        player.dispatch(Action::Text(text.to_string()));
         return;
     }
     let name = match &event.key.logical_key {
@@ -525,7 +537,7 @@ fn handle_key(actions: Actions, event: &KeyEvent, editing: bool) {
         _ => return,
     };
     let key = ui::shortcuts::chord(&name, ctrl, event.modifiers.shift(), event.modifiers.alt());
-    dispatch(actions, Action::Key(key));
+    player.dispatch(Action::Key(key));
 }
 
 fn controls(panel: Panel) -> impl IntoView {
