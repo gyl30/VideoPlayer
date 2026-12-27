@@ -82,7 +82,6 @@ pub enum Request {
     Action(Action),
     Order(Order),
     Rate(f64),
-    Play(bool),
     Seek(i64),
     SetPosition(OwnedObjectPath, i64),
 }
@@ -170,10 +169,10 @@ impl Remote {
         self.command(Action::Toggle)
     }
     fn play(&self) {
-        self.send(Request::Play(true))
+        self.command(Action::Play)
     }
     fn pause(&self) {
-        self.send(Request::Play(false))
+        self.command(Action::Pause)
     }
     fn stop(&self) {
         self.command(Action::Stop)
@@ -425,15 +424,6 @@ impl Player {
                     }
                 }
                 Request::Action(a) => self.dispatch(a),
-                Request::Play(play) => {
-                    if let Some(s) = &self.session {
-                        if play == s.paused {
-                            self.dispatch(Action::Toggle)
-                        }
-                    } else if play && !self.lib.list().files.is_empty() {
-                        self.dispatch(Action::Toggle)
-                    }
-                }
                 Request::Order(order) => self.lib.set_order(order),
                 Request::Rate(rate) => {
                     if let Some((index, _)) = SPEEDS

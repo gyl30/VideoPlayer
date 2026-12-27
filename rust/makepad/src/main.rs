@@ -135,7 +135,7 @@ struct App {
     access: Bridge,
     #[cfg(target_os = "linux")]
     #[rust]
-    focus: Option<player_x11::WindowFocus>,
+    window_events: Option<player_x11::WindowEvents>,
     #[rust]
     timer: Timer,
     #[rust]
@@ -185,7 +185,7 @@ impl AppMain for App {
             event,
             Event::Timer(_) | Event::MouseDown(_) | Event::MouseUp(_)
         ) {
-            self.sync_focus();
+            self.sync_window_events();
         }
         self.ui.handle_event(cx, event, &mut Scope::empty());
         match event {
@@ -467,14 +467,17 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn sync_focus(&mut self) {
-        while let Some(focus) = &mut self.focus {
-            match focus.poll() {
-                Ok(Some(active)) => self.set_focus(active),
+    fn sync_window_events(&mut self) {
+        while let Some(events) = &mut self.window_events {
+            match events.poll() {
+                Ok(Some(player_x11::WindowEvent::Focus(active))) => self.set_focus(active),
+                Ok(Some(player_x11::WindowEvent::MediaKey(key))) => {
+                    self.player.dispatch(Command::Key(key.into()))
+                }
                 Ok(None) => break,
                 Err(error) => {
-                    self.focus = None;
-                    eprintln!("读取窗口焦点失败 {error}");
+                    self.window_events = None;
+                    eprintln!("读取窗口事件失败 {error}");
                 }
             }
         }
@@ -482,7 +485,7 @@ impl App {
 
     fn platform_focus(&mut self, active: bool) {
         #[cfg(target_os = "linux")]
-        if self.focus.is_some() {
+        if self.window_events.is_some() {
             return;
         }
         self.set_focus(active);
@@ -512,9 +515,9 @@ impl App {
                 return;
             };
             if self.title.is_empty() {
-                match player_x11::WindowFocus::watch(id) {
-                    Ok(focus) => self.focus = Some(focus),
-                    Err(error) => eprintln!("监听窗口焦点失败 {error}"),
+                match player_x11::WindowEvents::watch_xid(id) {
+                    Ok(events) => self.window_events = Some(events),
+                    Err(error) => eprintln!("监听窗口事件失败 {error}"),
                 }
                 match player_x11::set_decorated_xid(id, false) {
                     Ok(()) => self.custom_title = true,

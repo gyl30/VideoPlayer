@@ -8,7 +8,14 @@ const BINDINGS: &[Binding] = &[
     Binding("播放列表", &[("Ctrl+P", Playlist)]),
     Binding("打开文件", &[("Ctrl+O", Open)]),
     Binding("打开文件夹", &[("Ctrl+Shift+O", Folder)]),
-    Binding("播放 / 暂停", &[("Space", Toggle)]),
+    Binding(
+        "播放 / 暂停",
+        &[("Space", Toggle), ("MediaPlayPause", Toggle)],
+    ),
+    Binding("暂停", &[("MediaPause", Pause)]),
+    Binding("停止", &[("MediaStop", Stop)]),
+    Binding("上一项", &[("MediaTrackPrevious", Previous)]),
+    Binding("下一项", &[("MediaTrackNext", Next)]),
     Binding("快退 / 快进 15 秒", &[("←", Back), ("→", Forward)]),
     Binding("音量", &[("↑", Scroll(1.)), ("↓", Scroll(-1.))]),
     Binding("静音", &[("M", Mute)]),
@@ -56,6 +63,13 @@ pub fn lookup(normalized: &str) -> Option<Action> {
         "right" => "→",
         "up" => "↑",
         "down" => "↓",
+        "mediaplay" | "media play" | "toggle media play/pause" | "audioplay" | "xf86audioplay" => {
+            "MediaPlayPause"
+        }
+        "media pause" | "audiopause" | "xf86audiopause" => "MediaPause",
+        "media stop" | "audiostop" | "xf86audiostop" => "MediaStop",
+        "media previous" | "audioprev" | "xf86audioprev" => "MediaTrackPrevious",
+        "media next" | "audionext" | "xf86audionext" => "MediaTrackNext",
         "shift+ctrl+o" => "Ctrl+Shift+O",
         "shift+ctrl+s" => "Ctrl+Shift+S",
         "bracketleft" | "openbracket" => "[",
@@ -77,6 +91,20 @@ pub fn lookup(normalized: &str) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn media_keys_do_not_claim_unrelated_shortcuts() {
+        for key in [
+            "pause",
+            "break",
+            "play",
+            "stop",
+            "ctrl+mediaplay",
+            "shift+xf86audiopause",
+        ] {
+            assert!(lookup(key).is_none(), "{key}");
+        }
+    }
+
     #[test]
     fn shortcuts_are_unique_and_reachable() {
         let mut keys = std::collections::HashSet::new();

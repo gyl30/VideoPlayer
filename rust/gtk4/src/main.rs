@@ -585,6 +585,15 @@ fn bind_input(
                 None => key.name().unwrap_or_default().to_string(),
             },
         };
+        if name.starts_with("Audio")
+            && state.intersects(
+                gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SUPER_MASK,
+            )
+        {
+            return glib::Propagation::Proceed;
+        }
         let name = if state.contains(gdk::ModifierType::CONTROL_MASK) {
             let shift = if state.contains(gdk::ModifierType::SHIFT_MASK) {
                 "Shift+"

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 struct Viewer {
     player: Player,
+    #[cfg(target_os = "linux")]
+    window_events: Option<player_x11::WindowEvents>,
     caption: player_core::TitleBar,
     caption_texture: Option<egui::TextureHandle>,
     icons: std::collections::HashMap<ui::Icon, egui::TextureHandle>,
@@ -434,6 +436,20 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        while let Some(events) = &mut self.window_events {
+            match events.poll() {
+                Ok(Some(player_x11::WindowEvent::MediaKey(key))) => {
+                    self.player.dispatch(Action::Key(key.into()))
+                }
+                Ok(Some(player_x11::WindowEvent::Focus(_))) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    eprintln!("读取窗口事件失败 {error}");
+                    self.window_events = None;
+                }
+            }
+        }
         self.input(ctx);
         self.player.tick();
         match self.player.take_window_request() {
@@ -580,6 +596,14 @@ fn main() -> eframe::Result {
             load_fonts(&cc.egui_ctx);
             Ok(Box::new(Viewer {
                 player,
+                #[cfg(target_os = "linux")]
+                window_events: if player_core::is_wayland(cc) {
+                    None
+                } else {
+                    player_x11::WindowEvents::watch(cc)
+                        .map_err(|error| eprintln!("监听窗口事件失败 {error}"))
+                        .ok()
+                },
                 caption: Default::default(),
                 caption_texture: None,
                 frame: None,

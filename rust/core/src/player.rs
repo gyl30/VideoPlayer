@@ -570,6 +570,13 @@ impl Player {
     }
     pub fn dispatch(&mut self, a: Action) {
         use Action::*;
+        match (&a, &self.session) {
+            (Play, Some(s)) if !s.paused => return,
+            (Play, None) if self.lib.list().files.is_empty() => return,
+            (Pause, Some(s)) if s.paused => return,
+            (Pause, None) => return,
+            _ => {}
+        }
         let (t, d) = self.times();
         self.last_motion = Instant::now();
         if matches!(a, Pointer(..) | Seek(_) | Scrub(_) | Volume(_)) {
@@ -669,7 +676,7 @@ impl Player {
             Open => self.choose(Picker::Files),
             Folder => self.choose(Picker::Folder),
             Files(p) => self.open_files(p),
-            Toggle => {
+            Toggle | Play | Pause => {
                 if let Some(s) = &mut self.session {
                     if let Err(e) = s.pause(!s.paused) {
                         self.toast(e.to_string())

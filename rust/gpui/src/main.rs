@@ -239,6 +239,9 @@ impl Viewer {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let mods = stroke.modifiers;
+        if mods.alt && stroke.key.starts_with("xf86audio") {
+            return;
+        }
         if self.player.text_input()
             && !mods.control
             && !mods.platform

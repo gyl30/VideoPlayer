@@ -33,6 +33,8 @@ pub enum Action {
     Folder,
     Previous,
     Back,
+    Play,
+    Pause,
     Toggle,
     Forward,
     Next,

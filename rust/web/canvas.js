@@ -112,7 +112,7 @@ function attachCanvas(send, read) {
         if (e.target === editor && !["Enter", "Escape", "Backspace"].includes(e.key)) return;
         e.preventDefault();
         const key = tab ? "Tab" : e.key === " " ? "Space" : e.key === "ContextMenu" ? "Menu" : e.key.replace(/^Arrow/, "");
-        const shift = e.shiftKey && (e.ctrlKey || ["Tab", "F10", "Up", "Down"].includes(key));
+        const shift = e.shiftKey && (e.ctrlKey || key.startsWith("Media") || ["Tab", "F10", "Up", "Down"].includes(key));
         const name = (e.ctrlKey ? "Ctrl+" : "") + (shift ? "Shift+" : "") + (e.ctrlKey ? key.toUpperCase() : key);
         send({ Key: [name, !e.ctrlKey && e.key.length === 1 ? e.key : ""] });
     };

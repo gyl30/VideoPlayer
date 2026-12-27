@@ -122,6 +122,9 @@ fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message
                 Key::Character(value) => value.to_string(),
                 _ => return None,
             };
+            if modifiers.alt() && name.starts_with("Media") {
+                return None;
+            }
             if modifiers.shift() && name != "?" {
                 name.insert_str(0, "Shift+");
             }

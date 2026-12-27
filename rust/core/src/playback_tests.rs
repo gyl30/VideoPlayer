@@ -533,6 +533,46 @@ fn keys(p: &mut Player, sequence: &[&str]) {
 }
 
 #[test]
+fn media_keys_control_playback_without_toggling_an_explicit_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.webm", "b.webm"].map(|name| dir.path().join(name));
+    fixture(&a, RED);
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("media_keys", dir.path().into(), vec![a, b]);
+    wait_for(&mut p, |p| p.has_video());
+    for (key, paused) in [
+        ("MediaPause", true),
+        ("AudioPause", true),
+        ("MediaPlay", false),
+        ("MediaPlay", true),
+        ("Toggle Media Play/Pause", false),
+        ("XF86AudioPlay", true),
+        ("MediaPlayPause", false),
+    ] {
+        keys(&mut p, &[key]);
+        assert_eq!(p.state().paused, paused, "{key}");
+    }
+    keys(&mut p, &["Media Next"]);
+    wait_for(&mut p, |p| p.has_video() && p.state().title == "b.webm");
+    keys(&mut p, &["MediaTrackPrevious"]);
+    wait_for(&mut p, |p| p.has_video() && p.state().title == "a.webm");
+    keys(&mut p, &["AudioStop", "MediaPause"]);
+    assert!(!p.state().playing);
+    p.dispatch(Action::Play);
+    wait_for(&mut p, |p| p.has_video());
+    p.set_fullscreen(true);
+    for (request, paused) in [(Action::Play, false), (Action::Pause, true)] {
+        p.dispatch(request.clone());
+        p.last_motion = Instant::now() - Duration::from_secs(4);
+        p.sync();
+        assert!(!p.state().controls);
+        p.dispatch(request);
+        assert_eq!(p.state().paused, paused);
+        assert!(!p.state().controls);
+    }
+}
+
+#[test]
 fn playlist_shortcuts_keep_playback_separate_from_selection() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = ["a.mkv", "b.mkv"].map(|name| dir.path().join(name));

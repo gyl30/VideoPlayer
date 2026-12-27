@@ -10049,6 +10049,7 @@ dependencies = [
  "eframe",
  "fontdb 0.23.0",
  "player-core",
+ "player-x11",
 ]
 
 [[package]]
@@ -10137,6 +10138,7 @@ version = "0.1.0"
 dependencies = [
  "raw-window-handle 0.6.2",
  "x11rb",
+ "xkeysym",
 ]
 
 [[package]]

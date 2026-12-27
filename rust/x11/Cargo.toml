@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 raw-window-handle = { version = "0.6", features = ["std"] }
 x11rb = "0.13"
+xkeysym = "0.2"

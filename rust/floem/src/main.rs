@@ -408,6 +408,9 @@ fn handle_key(actions: Actions, event: &KeyEvent, editing: bool) {
         Key::Named(name) => format!("{name:?}").trim_start_matches("Arrow").to_owned(),
         _ => return,
     };
+    if event.modifiers.alt() && name.starts_with("Media") {
+        return;
+    }
     let key = if ctrl {
         format!(
             "Ctrl+{}{name}",

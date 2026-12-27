@@ -194,6 +194,11 @@ impl Keyboard {
                     Key::Named(key) => format!("{key:?}").trim_start_matches("Arrow").to_owned(),
                     _ => return None,
                 };
+                if name.starts_with("Media")
+                    && (self.modifiers.shift_key() || self.modifiers.alt_key())
+                {
+                    return None;
+                }
                 if self.modifiers.shift_key()
                     && (ctrl || matches!(name.as_str(), "Tab" | "Up" | "Down" | "F10"))
                 {

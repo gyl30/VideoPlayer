@@ -131,41 +131,99 @@ fn set_state(xid: u32, name: &[u8], enabled: bool) -> Result {
     Ok(())
 }
 
-pub struct WindowFocus {
-    connection: x11rb::rust_connection::RustConnection,
-    initial: Option<bool>,
+pub enum WindowEvent {
+    Focus(bool),
+    MediaKey(&'static str),
 }
 
-impl WindowFocus {
-    pub fn watch(xid: u32) -> Result<Self> {
+pub struct WindowEvents {
+    connection: x11rb::rust_connection::RustConnection,
+    initial: Option<bool>,
+    keys: Vec<(u8, &'static str)>,
+}
+
+impl WindowEvents {
+    pub fn watch(window: &impl HasWindowHandle) -> Result<Self> {
+        Self::watch_xid(xid(window)?)
+    }
+
+    pub fn watch_xid(xid: u32) -> Result<Self> {
         use x11rb::protocol::xproto::ChangeWindowAttributesAux;
         let (connection, _) = x11rb::connect(None)?;
-        let events = ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE);
+        let events = ChangeWindowAttributesAux::new()
+            .event_mask(EventMask::FOCUS_CHANGE | EventMask::KEY_PRESS);
         connection.change_window_attributes(xid, &events)?.check()?;
         let active = connection.get_input_focus()?.reply()?.focus == xid;
         Ok(Self {
+            keys: media_keys(&connection)?,
             connection,
             initial: Some(active),
         })
     }
 
-    pub fn poll(&mut self) -> Result<Option<bool>> {
-        use x11rb::protocol::{Event, xproto::NotifyMode};
+    pub fn poll(&mut self) -> Result<Option<WindowEvent>> {
+        use x11rb::protocol::{
+            Event,
+            xproto::{KeyButMask as Mask, Mapping, NotifyMode},
+        };
         if let Some(initial) = self.initial.take() {
-            return Ok(Some(initial));
+            return Ok(Some(WindowEvent::Focus(initial)));
         }
         while let Some(event) = self.connection.poll_for_event()? {
             let (active, mode) = match event {
+                Event::MappingNotify(e) if e.request == Mapping::KEYBOARD => {
+                    self.keys = media_keys(&self.connection)?;
+                    continue;
+                }
+                Event::KeyPress(e) => {
+                    let modifiers =
+                        Mask::SHIFT | Mask::CONTROL | Mask::MOD1 | Mask::MOD4 | Mask::MOD5;
+                    if !e.state.intersects(modifiers)
+                        && let Some((_, name)) =
+                            self.keys.iter().find(|(code, _)| *code == e.detail)
+                    {
+                        return Ok(Some(WindowEvent::MediaKey(name)));
+                    }
+                    continue;
+                }
                 Event::FocusIn(e) => (true, e.mode),
                 Event::FocusOut(e) => (false, e.mode),
                 _ => continue,
             };
             if matches!(mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED) {
-                return Ok(Some(active));
+                return Ok(Some(WindowEvent::Focus(active)));
             }
         }
         Ok(None)
     }
+}
+
+fn media_keys(
+    connection: &x11rb::rust_connection::RustConnection,
+) -> Result<Vec<(u8, &'static str)>> {
+    use xkeysym::key;
+    let setup = connection.setup();
+    let first = setup.min_keycode;
+    let last = setup.max_keycode;
+    let map = connection
+        .get_keyboard_mapping(first, last - first + 1)?
+        .reply()?;
+    let mut keys = Vec::new();
+    for (code, row) in (first..=last).zip(
+        map.keysyms
+            .chunks(usize::from(map.keysyms_per_keycode).max(1)),
+    ) {
+        let name = match row[0] {
+            key::XF86_AudioPlay => "MediaPlay",
+            key::XF86_AudioPause => "MediaPause",
+            key::XF86_AudioStop => "MediaStop",
+            key::XF86_AudioNext => "MediaTrackNext",
+            key::XF86_AudioPrev => "MediaTrackPrevious",
+            _ => continue,
+        };
+        keys.push((code, name));
+    }
+    Ok(keys)
 }
 
 pub fn query_pointer_xid(xid: u32) -> Result<(i16, i16)> {
