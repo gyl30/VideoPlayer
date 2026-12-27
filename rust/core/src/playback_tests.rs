@@ -317,8 +317,12 @@ fn external_subtitles_are_composited() {
             .iter()
             .any(|px| px[0] > 100 && px[1] > 100)
     );
-    let capture = p.session.as_ref().unwrap().capture(&p.lib).unwrap();
-    let clean = capture.picture();
+    let capture = p.session.as_ref().unwrap().capture().unwrap();
+    let media = capture.media.clone();
+    let moved = tmp.path().join("moved.webm");
+    std::fs::rename(&media, &moved).unwrap();
+    let clean = capture.picture().unwrap();
+    std::fs::rename(&moved, &media).unwrap();
     assert_eq!((clean.width, clean.height), (160, 90));
     assert!(
         clean

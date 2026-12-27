@@ -100,15 +100,17 @@ impl Player {
             .session
             .as_ref()
             .filter(|_| !self.opts.audio_only)
-            .and_then(|s| s.capture(&self.lib))
+            .and_then(|s| s.capture())
         else {
             return self.toast("当前没有可截图的视频画面");
         };
         self.dialog_task(move || {
-            let picture = capture.picture();
             let path = screenshot_path(&capture.media)?;
             Some(Selection::Saved(
-                view::screenshot(&picture, &path).map(|_| path),
+                capture
+                    .picture()
+                    .and_then(|picture| view::screenshot(&picture, &path))
+                    .map(|_| path),
             ))
         });
     }

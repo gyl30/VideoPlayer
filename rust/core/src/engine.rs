@@ -1,4 +1,5 @@
 mod audio;
+mod capture;
 mod decoder;
 mod details;
 mod text;
@@ -172,6 +173,7 @@ pub struct Session {
     decode: Decode,
     pending_tracks: Option<Tracks>,
     text_layout: Option<text::TextLayout>,
+    original: Option<capture::Original>,
 }
 
 fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
@@ -262,6 +264,9 @@ impl Session {
         set_flag(&pipeline, "audio", !preview);
         set_flag(&pipeline, "deinterlace", lib.deinterlace);
         decoder::configure(&pipeline, decode);
+        if !preview {
+            capture::preserve_originals(&pipeline);
+        }
         if let Some(s) = &sub {
             pipeline.set_property("suburi", uri(s.path())?)
         }
@@ -292,6 +297,7 @@ impl Session {
             decode,
             pending_tracks: None,
             text_layout: None,
+            original: None,
         };
         s.apply(lib, opts);
         s.pause(paused)?;
@@ -535,15 +541,20 @@ impl Session {
             self.fps = fps.numer() as f64 / fps.denom() as f64;
             self.details.fps = Some(self.fps);
         }
+        let mut orientation = None;
         if let Some(pad) = self.sink.static_pad("sink") {
             let mut index = 0;
             while let Some(tags) = pad.sticky_event::<gst::event::Tag>(index) {
                 if let Some(method) = Orientation::from_tag(tags.tag()) {
+                    orientation = Some(method);
                     picture.orient(method);
                     break;
                 }
                 index += 1;
             }
+        }
+        if self.decode != Decode::Preview {
+            self.original = capture::Original::from_sample(sample, orientation);
         }
         Some(picture)
     }
@@ -563,16 +574,6 @@ impl Session {
         }
         false
     }
-    pub fn capture(&self, lib: &Library) -> Option<Capture> {
-        Some(Capture {
-            media: self.path.clone(),
-            picture: self.picture.clone()?,
-            clean_at: (self.has_text() && !lib.hide_subs)
-                .then_some(self.shown_start.unwrap_or(self.position)),
-            deinterlace: lib.deinterlace,
-        })
-    }
-
     pub fn thumbnail(&mut self, target: f64) -> Option<Picture> {
         let timeout = ClockTime::from_mseconds(Duration::from_secs(2).as_millis() as u64);
         self.pipeline.state(timeout).0.ok()?;
@@ -584,34 +585,6 @@ impl Session {
             .ok()?;
         let sample = self.sink.try_pull_preroll(timeout)?;
         self.picture_from(&sample)
-    }
-}
-
-pub(crate) struct Capture {
-    pub media: PathBuf,
-    picture: std::sync::Arc<Picture>,
-    clean_at: Option<f64>,
-    deinterlace: bool,
-}
-
-impl Capture {
-    pub fn picture(&self) -> std::sync::Arc<Picture> {
-        if let Some(time) = self.clean_at {
-            let mut lib = Library::default();
-            lib.deinterlace = self.deinterlace;
-            if let Ok(mut reader) = Session::open(
-                self.media.clone(),
-                None,
-                &lib,
-                &Options::default(),
-                true,
-                true,
-            ) && let Some(frame) = reader.thumbnail(time)
-            {
-                return std::sync::Arc::new(frame);
-            }
-        }
-        self.picture.clone()
     }
 }
 
