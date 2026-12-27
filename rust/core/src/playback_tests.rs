@@ -1237,7 +1237,7 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
     wait_for(&mut p, |p| p.has_video());
     p.dispatch(Action::Pause);
     let mut second = library::List::new("另一组".into());
-    second.files = vec![a, b];
+    second.files = vec![a, b.clone()];
     p.lib.lists.push(second);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
@@ -1247,9 +1247,27 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
     let rows = p.rows();
     assert!(rows[3].selected);
     assert!(!rows[5].selected);
+    keys(&mut p, &["Ctrl+P", "Ctrl+P"]);
+    assert_eq!(p.menu.focused_file(), Some((1, 0)));
+    keys(&mut p, &["Ctrl+A"]);
+    assert_eq!(p.menu.focused_file(), Some((1, 0)));
+    keys(&mut p, &["End"]);
+    let extra = dir.path().join("追加.webm");
+    std::fs::copy(&b, &extra).unwrap();
+    let (tx, rx) = mpsc::channel();
+    p.dialog = Some(rx);
+    tx.send(Picker::AppendFiles(p.lib.lists[0].id).collect(vec![extra]))
+        .unwrap();
+    p.tick();
+    p.cache_rows();
+    assert_eq!(p.menu.focused_file(), Some((1, 1)));
     p.dispatch(Action::Key("Enter".into()));
     wait_for(&mut p, |p| {
         p.has_video() && p.state().title == "另一个.webm"
     });
-    assert!(p.rows()[6].selected);
+    assert!(
+        p.rows()
+            .iter()
+            .any(|r| r.selected && r.label == "另一个.webm")
+    );
 }

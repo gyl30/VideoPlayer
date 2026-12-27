@@ -187,7 +187,7 @@ impl Player {
             return self.toast("所选文件已在播放列表中");
         }
         let message = format!("已添加 {added} 项到「{}」", list.name);
-        self.menu.rows_cache = None;
+        self.files_appended(i, before, added);
         self.save();
         self.toast(message);
     }

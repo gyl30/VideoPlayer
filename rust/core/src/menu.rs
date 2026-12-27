@@ -254,6 +254,9 @@ impl Player {
         self.dirty = true;
     }
     pub(crate) fn rows(&self) -> Vec<Row> {
+        self.rows_for(self.menu.panel)
+    }
+    fn rows_for(&self, panel: Panel) -> Vec<Row> {
         use Choice::*;
         let mut r = Vec::new();
         let mut add = |name: &str, choice: Choice| {
@@ -285,7 +288,7 @@ impl Player {
                     .is_some_and(|s| s.chapter_at(s.position) == Some(*i)),
                 Play { list, file } => {
                     let entry = &self.lib.lists[*list];
-                    self.menu.panel == List
+                    panel == List
                         && self.playing_list == Some(entry.id)
                         && self
                             .session
@@ -334,7 +337,7 @@ impl Player {
                 enabled,
             });
         };
-        match self.menu.panel {
+        match panel {
             Closed => {}
             OpenMedia => {
                 add("打开文件…   Ctrl+O", Do(Action::Open));

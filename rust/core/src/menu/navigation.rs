@@ -79,11 +79,7 @@ impl Player {
                         && r.selected
                         && matches!(
                             panel,
-                            Panel::Speed
-                                | Panel::Theme
-                                | Panel::Order
-                                | Panel::Chapters
-                                | Panel::List
+                            Panel::Speed | Panel::Theme | Panel::Order | Panel::Chapters
                         )
                 })
                 .or_else(|| {
@@ -108,6 +104,38 @@ impl Player {
         }
         self.dirty = true;
     }
+    pub(crate) fn files_appended(&mut self, list: usize, before: usize, added: usize) {
+        self.menu.rows_cache = None;
+        if self.lib.lists[list].collapsed
+            || (self.menu.panel != Panel::List
+                && !self.menu.stack.iter().any(|entry| entry.0 == Panel::List))
+        {
+            return;
+        }
+        let rows = self.rows_for(Panel::List);
+        let Some(insert) = rows.iter().position(|row| {
+            matches!(row.choice, Choice::Play {list: source, file} if source == list && file == before)
+        }) else { return };
+        let shift = |index: &mut Option<usize>| {
+            if let Some(i) = index
+                && *i >= insert
+            {
+                *i += added;
+            }
+        };
+        for (panel, _, focus) in &mut self.menu.stack {
+            if *panel == Panel::List {
+                shift(focus);
+            }
+        }
+        if self.menu.panel == Panel::List {
+            shift(&mut self.menu.focus);
+            self.menu.hovered = None;
+            self.menu.rows_cache = Some(rows);
+            self.menu.fit(Layout::new(self).capacity);
+        }
+    }
+
     pub(crate) fn push_panel(&mut self, panel: Panel) {
         let m = &mut self.menu;
         if m.panel != Panel::Closed {

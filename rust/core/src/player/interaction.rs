@@ -359,7 +359,7 @@ impl Player {
                     return true;
                 }
                 self.menu.marked = self.lib.list().files.iter().cloned().collect();
-                if self.menu.focused_file().is_none()
+                if self.menu.focused_file().is_none_or(|(list, _)| list != self.lib.active)
                     && let Some(rows) = &self.menu.rows_cache
                     && let Some(i) = rows
                         .iter()
@@ -370,7 +370,12 @@ impl Player {
                 }
             }
             "delete" => {
-                if self.menu.focused_file().is_some() && !self.menu.marked.is_empty() {
+                if self
+                    .menu
+                    .focused_file()
+                    .is_some_and(|(list, _)| list == self.lib.active)
+                    && !self.menu.marked.is_empty()
+                {
                     self.pick(Choice::RemoveMarked)
                 }
             }
