@@ -15,6 +15,7 @@ mod view;
 pub use desktop::is_wayland;
 pub use player::Player;
 pub use presentation::{Presentation, Texture};
+pub use view::TitleBar;
 
 /// 桌面请求只消费一次，由每个框架在其窗口线程执行。
 #[derive(Clone, Copy, PartialEq, Eq)]

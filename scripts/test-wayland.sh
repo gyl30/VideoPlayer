@@ -37,6 +37,15 @@ frame() {
     import -window "$window" "$tmp/$id-$1.png" &&
         [[ $(convert "$tmp/$id-$1.png" -gravity "$2" -crop "$3" -format "%[fx:$4]" info:) == 1 ]]
 }
+locate_video_edge() {
+    local edge
+    import -window "$window" "$tmp/$id-before.png" || return 1
+    edge=$(convert "$tmp/$id-before.png" -gravity southwest -crop 1x220+22+0 +repage -flip \
+        -fx 'r>0.45&&g<0.07?1:0' -bordercolor black -border 1 -trim -format '%Y' info:) || return 1
+    ((edge > 90 && edge < 160)) || return 1
+    region="164x60+22+$((edge + 3))"
+    [[ $(convert "$tmp/$id-before.png" -gravity southwest -crop "$region" -format '%[fx:mean.g<0.07]' info:) == 1 ]]
+}
 for id in "$@"; do
     name="org.mpris.MediaPlayer2.VideoPlayer_${id//-/_}"
     log="$tmp/$id.log"
@@ -73,9 +82,9 @@ for id in "$@"; do
         expect awk '/\.set_fullscreen\(/{entered=1} entered && /\.unset_fullscreen\(/{left=1} END{exit !left}' "$log"
     fi
     # 红色视频左下角在按 T 后才应出现浅色提示文字。
-    expect frame before southwest 164x60+22+100 'mean.g<0.07'
+    expect locate_video_edge
     xdotool key t
-    expect frame hint southwest 164x60+22+100 'mean.r>0.25&&mean.g>0.09&&maxima.g>0.7'
+    expect frame hint southwest "$region" 'mean.r>0.25&&mean.g>0.09&&maxima.g>0.7'
     xdotool key --delay 140 ctrl+p Home Return Return a b c Return
     expect grep -Esq '"name"[[:space:]]*:[[:space:]]*"abc"' "$XDG_CONFIG_HOME/videoplayer-$id/library.json"
     call org.mpris.MediaPlayer2.Quit >/dev/null

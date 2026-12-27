@@ -34,6 +34,14 @@ pub enum Panel {
     Item(usize),
 }
 use Panel::*;
+impl Panel {
+    pub(crate) fn is_playlist(self) -> bool {
+        matches!(
+            self,
+            List | Batch | Manage | Item(_) | ListActions(_) | TransferTo(..) | Delete(_) | Name(_)
+        )
+    }
+}
 
 #[derive(Clone)]
 pub enum Choice {
@@ -70,6 +78,14 @@ pub enum Choice {
     MoveList(usize, bool),
 }
 impl Choice {
+    pub(crate) fn path<'a>(&self, lib: &'a library::Library) -> Option<&'a std::path::PathBuf> {
+        match *self {
+            Choice::Play(i) | Choice::Mark(i) => lib.list().files.get(i),
+            Choice::Recent(i) => lib.history.paths.get(i),
+            _ => None,
+        }
+    }
+
     pub fn context(&self, panel: Panel) -> Option<Panel> {
         match (panel, self) {
             (List, Self::Play(i)) => Some(Item(*i)),
@@ -144,12 +160,30 @@ impl Player {
     }
     pub(crate) fn click(&mut self, x: f64, y: f64) {
         if self.menu.panel == Closed {
-            if self.session.is_none() {
-                self.choose(Picker::Files)
+            if self.session.is_none()
+                && let Some(target) = view::OpenTarget::hit(self.size, x, y)
+            {
+                self.dispatch(target.action())
             }
             return;
         }
         let layout = view::Layout::new(self);
+        if std::mem::take(&mut self.interaction.split_click) || layout.split_hit(self, x) {
+            return;
+        }
+        if layout.in_viewport(self, x) {
+            let width = (layout.x - 6.).max(1.);
+            if self.session.is_none()
+                && let Some(target) = view::OpenTarget::hit(
+                    (width as u32, self.size.1),
+                    x * self.size.0 as f64 / width,
+                    y,
+                )
+            {
+                self.dispatch(target.action());
+            }
+            return;
+        }
         if self.menu.nested() && layout.back_hit(x, y) {
             return self.back_panel();
         }
@@ -172,9 +206,13 @@ impl Player {
             {
                 self.menu.focus = Some(index);
                 if x > 1. - 48. / self.size.0 as f64
-                    && let Some(panel) = row.choice.context(self.menu.panel)
+                    && row.choice.context(self.menu.panel).is_some()
                 {
-                    self.push_panel(panel)
+                    self.context_at(index)
+                } else if let Choice::Play(i) = row.choice
+                    && self.menu.panel == List
+                {
+                    self.select_file(i, player_ui::SurfaceEvent::Down);
                 } else {
                     self.pick(row.choice.clone())
                 }
@@ -298,7 +336,7 @@ impl Player {
             Closed => {}
             OpenMedia => {
                 add("打开文件…   Ctrl+O", Do(Action::Open));
-                add("打开文件夹…", Do(Action::Folder));
+                add("打开文件夹…   Ctrl+Shift+O", Do(Action::Folder));
             }
             ConfirmClear => {
                 add("取消", Back);
@@ -321,25 +359,19 @@ impl Player {
                 add("撤销清空", UndoClear);
             }
             Main => {
-                for (name, p) in [
-                    ("播放列表   Ctrl+P", List),
-                    ("最近播放   Ctrl+H", History),
-                    ("播放顺序与 AB 循环", Order),
-                    ("画面与逐帧", Picture),
-                    ("音轨与同步", Audio),
-                    ("字幕与同步", Sub),
-                    ("章节", Chapters),
-                    ("界面风格", Theme),
-                    ("快捷键说明   ?", Help),
-                ] {
-                    add(name, Show(p))
-                }
-                add("打开媒体", Show(OpenMedia));
                 add("截图   Ctrl+Shift+S", Do(Action::Screenshot));
+                add("播放顺序", Show(Order));
+                add("章节", Show(Chapters));
                 add("媒体信息   Ctrl+I", Do(Action::Info));
                 add("仅音频", ToggleAudio);
-                add("允许硬件解码", Hardware);
+                add("硬件解码", Hardware);
                 add("窗口置顶   T", Do(Action::OnTop));
+                add("音轨", Show(Audio));
+                add("字幕", Show(Sub));
+                add("画面", Show(Picture));
+                add("界面风格", Show(Theme));
+                add("最近播放   Ctrl+H", Show(History));
+                add("快捷键说明   ?", Show(Help));
             }
             Speed => {
                 for (i, s) in SPEEDS.iter().enumerate() {
@@ -543,7 +575,7 @@ impl Player {
         }
         r
     }
-    fn pick(&mut self, c: Choice) {
+    pub(crate) fn pick(&mut self, c: Choice) {
         use Choice::*;
         self.dirty = true;
         self.menu.rows_cache = None;

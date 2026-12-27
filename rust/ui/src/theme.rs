@@ -1,6 +1,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub background: u32,
+    pub seek_row: u32,
+    pub slider_groove: u32,
     pub text: u32,
     pub accent: u32,
     pub selected: u32,
@@ -11,13 +13,21 @@ pub struct Colors {
 impl Colors {
     pub fn for_theme(name: &str) -> Self {
         let (background, text, accent, selected) = palette(name);
-        let dark = background == 0x1a1c1f;
+        let dark = background == 0x1f1f1f;
+        let (seek_row, slider_groove) = match name {
+            "light" => (0xf7f8f9, 0xc4c8cc),
+            "xp" => (0xece9d8, 0xf0efe6),
+            "macos" => (0xd6d6d6, 0xececec),
+            _ => (0x171717, 0x555555),
+        };
         Self {
             background,
+            seek_row,
+            slider_groove,
             text,
             accent,
             selected,
-            on_accent: if dark { 0x101915 } else { 0xffffff },
+            on_accent: if dark { 0x111111 } else { 0xffffff },
             disabled: if dark { 0x777f85 } else { 0x82868b },
             danger: if dark { 0xff9389 } else { 0x9a261e },
         }
@@ -26,9 +36,9 @@ impl Colors {
 /// 按顺序返回背景、文字、强调色和选中背景，均为 RGB。
 pub fn palette(theme: &str) -> (u32, u32, u32, u32) {
     match theme {
-        "light" => (0xf6f7f8, 0x20252a, 0x087848, 0xddefe5),
-        "xp" => (0xece9d8, 0x142342, 0x204fc0, 0xc8daff),
-        "macos" => (0xe9ebed, 0x20232a, 0x0059bb, 0xcddff4),
-        _ => (0x1a1c1f, 0xeeeeee, 0x28d588, 0x293c36),
+        "light" => (0xf6f7f8, 0x1a1a1a, 0x087848, 0xddefe5),
+        "xp" => (0xece9d8, 0x000000, 0x0046d5, 0xc8daff),
+        "macos" => (0xe9ebed, 0x1a1a1a, 0x1d4f91, 0xcddff4),
+        _ => (0x1f1f1f, 0xf2f2f2, 0x07c160, 0x24332b),
     }
 }

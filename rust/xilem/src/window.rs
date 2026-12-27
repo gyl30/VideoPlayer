@@ -1,14 +1,12 @@
 #[path = "../../winit_input.rs"]
 mod winit_input;
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc};
+pub use winit_input::Viewport;
+use winit_input::chrome::Drag;
 use xilem::winit;
 
 use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, MasonryUserEvent, NewWindow};
-use player_core::{Action, Control, ui::layout};
+use player_core::{Player, ui::layout};
 use xilem::{
     EventLoop, WindowId,
     masonry::{
@@ -17,121 +15,36 @@ use xilem::{
     },
     winit::{
         application::ApplicationHandler,
-        event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+        event::WindowEvent,
         event_loop::ActiveEventLoop,
         window::{Fullscreen, WindowLevel},
     },
 };
 
-// Xilem 0.4 在窗口层分发键盘与文件拖放事件。只传递动作，不在这里持有播放器。
+// 同批按键可能先打开编辑器再输入文字，必须在分发时按顺序读取编辑状态。
 #[derive(Default)]
 pub struct WindowInput {
-    pub actions: Vec<Action>,
+    pending: Vec<WindowEvent>,
     pub request: Option<player_core::WindowRequest>,
-    pub controls: bool,
-    pub fullscreen: bool,
+    pub viewport: Viewport,
+    pub title: String,
     pub on_top: bool,
-    width: f64,
-    height: f64,
     scale: f64,
-    cursor: (f64, f64),
     pub editing: bool,
     pub wayland: bool,
-    keyboard: winit_input::Keyboard,
-    last_click: Option<(Instant, f64, f64)>,
-    preview: bool,
-    seeking: bool,
-    hint: Option<Control>,
+    pub events: winit_input::Input,
 }
 
 impl WindowInput {
     pub fn compact(&self) -> bool {
-        self.width < self.scale * layout::COMPACT_WIDTH as f64
+        self.viewport.width < layout::COMPACT_WIDTH as f64
     }
 
-    pub fn bar_height(&self) -> f64 {
-        layout::BAR_HEIGHT as f64
-    }
-
-    pub fn picture_size(&self) -> (f64, f64) {
-        let bar = if self.controls {
-            self.bar_height() * self.scale
-        } else {
-            0.
-        };
-        (self.width.max(1.), (self.height - bar).max(1.))
-    }
-
-    fn handle(&mut self, event: &WindowEvent) {
-        let (width, height) = self.picture_size();
-        let seek_fraction = |x: f64| layout::seek_fraction(x / self.scale, width / self.scale);
-        let action = match event {
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x, position.y);
-                let preview =
-                    self.controls && position.y > height && position.y < height + self.scale * 38.;
-                if preview {
-                    self.actions.push(Action::Hover(seek_fraction(position.x)));
-                } else if self.preview {
-                    self.actions.push(Action::Leave);
-                }
-                self.preview = preview;
-                let x = position.x / self.scale;
-                let hint = if self.controls && position.y >= height + self.scale * 38. {
-                    layout::positions((width / self.scale) as u32)
-                        .find(|(c, start)| x >= *start as f64 && x < (*start + c.width()) as f64)
-                        .map(|(c, _)| c)
-                } else {
-                    None
-                };
-                if hint != self.hint {
-                    if let Some(c) = hint {
-                        self.actions.push(Action::Hint(c));
-                    }
-                    self.hint = hint;
-                }
-                Action::Motion
-            }
-            WindowEvent::CursorLeft { .. } => Action::Leave,
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } if self.seeking => {
-                self.seeking = false;
-                Action::Seek(seek_fraction(self.cursor.0))
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let (x, y) = self.cursor;
-                if y >= height {
-                    self.seeking = self.controls && y < height + self.scale * 38.;
-                    return;
-                }
-                if self.last_click.take().is_some_and(|(time, px, py)| {
-                    time.elapsed() < Duration::from_millis(350)
-                        && (x - px).hypot(y - py) < 6. * self.scale
-                }) {
-                    Action::Fullscreen
-                } else {
-                    self.last_click = Some((Instant::now(), x, y));
-                    Action::Pointer(x / width, y / height)
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } => Action::Scroll(match delta {
-                MouseScrollDelta::LineDelta(_, dy) => *dy as f64,
-                MouseScrollDelta::PixelDelta(p) => p.y,
-            }),
-            WindowEvent::DroppedFile(path) => Action::Files(vec![path.clone()]),
-            _ => match self.keyboard.handle(event) {
-                Some(action) => action,
-                None => return,
-            },
-        };
-        self.actions.push(action);
+    pub fn dispatch(&mut self, player: &mut Player) {
+        for event in self.pending.drain(..) {
+            self.events
+                .handle(&event, self.viewport, self.scale.max(1.), player);
+        }
     }
 }
 
@@ -139,6 +52,7 @@ struct Driver {
     input: Rc<RefCell<WindowInput>>,
     inner: Box<dyn AppDriver>,
     quit: bool,
+    title: String,
     on_top: bool,
 }
 
@@ -154,6 +68,10 @@ impl AppDriver for Driver {
         widget: WidgetId,
         action: ErasedAction,
     ) {
+        if let Some(drag) = action.downcast_ref::<Drag>() {
+            drag.start(ctx.window(id).handle());
+            return;
+        }
         self.inner.on_action(id, ctx, widget, action);
         let mut input = self.input.borrow_mut();
         match input.request.take() {
@@ -170,14 +88,27 @@ impl AppDriver for Driver {
         }
         let window = ctx.window(id).handle();
         let editing = input.editing;
-        input.keyboard.sync(window, editing);
+        let view = input.viewport;
+        if input.events.sync(window, editing, view) {
+            self.quit = true;
+            return;
+        }
         input.wayland = player_core::is_wayland(window);
-        let size = window.inner_size();
-        input.width = size.width as f64;
-        input.height = size.height as f64;
         input.scale = window.scale_factor();
-        if input.fullscreen != window.fullscreen().is_some() {
-            window.set_fullscreen(input.fullscreen.then_some(Fullscreen::Borderless(None)));
+        let size = window.inner_size().to_logical::<f64>(input.scale);
+        input.viewport.width = size.width;
+        input.viewport.height = size.height;
+        if self.title != input.title {
+            window.set_title(&input.title);
+            self.title.clone_from(&input.title);
+        }
+        if input.viewport.fullscreen != window.fullscreen().is_some() {
+            window.set_fullscreen(
+                input
+                    .viewport
+                    .fullscreen
+                    .then_some(Fullscreen::Borderless(None)),
+            );
         }
         if !input.wayland && self.on_top != input.on_top {
             self.on_top = input.on_top;
@@ -197,6 +128,7 @@ impl AppDriver for Driver {
 pub struct Desktop {
     masonry: MasonryState<'static>,
     driver: Driver,
+    root: (WindowId, WidgetId),
 }
 
 impl Desktop {
@@ -207,11 +139,13 @@ impl Desktop {
         windows: Vec<NewWindow>,
     ) -> Self {
         Self {
+            root: (windows[0].id, windows[0].root_widget.id()),
             masonry: MasonryState::new(events.create_proxy(), windows, default_property_set()),
             driver: Driver {
                 input,
                 inner: Box::new(inner),
                 quit: false,
+                title: String::new(),
                 on_top: false,
             },
         }
@@ -246,9 +180,36 @@ impl ApplicationHandler<MasonryUserEvent> for Desktop {
         id: xilem::winit::window::WindowId,
         event: WindowEvent,
     ) {
-        self.driver.input.borrow_mut().handle(&event);
-        if matches!(event, WindowEvent::KeyboardInput { .. }) {
-            return;
+        let (captured, drag) = {
+            let mut input = self.driver.input.borrow_mut();
+            let view = input.viewport;
+            let scale = input.scale.max(1.);
+            let chrome = &mut input.events.chrome;
+            (chrome.handle(&event, view, scale), chrome.take_drag())
+        };
+        if let Some(drag) = drag {
+            let action = MasonryUserEvent::Action(self.root.0, Box::new(drag), self.root.1);
+            self.masonry
+                .handle_user_event(events, action, &mut self.driver);
+        }
+        match event {
+            _ if captured => {}
+            WindowEvent::KeyboardInput { .. } => {
+                self.driver.input.borrow_mut().pending.push(event);
+                return;
+            }
+            WindowEvent::DroppedFile(_)
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::Touch(_)
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Ime(_)
+            | WindowEvent::Focused(false) => {
+                self.driver.input.borrow_mut().pending.push(event.clone());
+            }
+            _ => {}
         }
         self.masonry
             .handle_window_event(events, id, event, &mut self.driver);

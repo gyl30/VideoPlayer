@@ -1,5 +1,5 @@
 use cxx_qt::CxxQtType;
-use player_core::{Action, Control, Player, State, ui};
+use player_core::{Action, Control, Player, State, TitleBar, ui};
 use std::pin::Pin;
 
 #[cxx_qt::bridge]
@@ -10,8 +10,22 @@ mod ffi {
         icon: Vec<u8>,
         enabled: bool,
         primary: bool,
+        playlist: bool,
+        pressed: bool,
         width: u32,
         group: usize,
+    }
+    struct CaptionButton {
+        label: String,
+        x: i32,
+        width: u32,
+    }
+    #[derive(Default)]
+    struct Caption {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        buttons: Vec<CaptionButton>,
     }
     struct Snapshot {
         width: u32,
@@ -20,8 +34,15 @@ mod ffi {
         elapsed: String,
         duration: String,
         title: String,
+        filename: String,
+        accessible_text: String,
+        chapters: Vec<f64>,
+        loop_a: f64,
+        loop_b: f64,
         buttons: Vec<Button>,
         background: u32,
+        seek_row: u32,
+        slider_groove: u32,
         foreground: u32,
         accent: u32,
         hover: u32,
@@ -39,9 +60,19 @@ mod ffi {
     }
 
     enum Command {
-        Menu,
-        Fullscreen,
-        Motion,
+        Move,
+        Down,
+        Up,
+        SurfaceLeave,
+        Context,
+        Toggle,
+        Range,
+        Double,
+        ControlsHover,
+        ControlsFocus,
+        Scrub,
+        CommitSeek,
+        CancelSeek,
         Leave,
         Hover,
         Seek,
@@ -59,6 +90,16 @@ mod ffi {
             height: u32,
             wayland: bool,
         ) -> Snapshot;
+        fn app_icon(self: &Controller) -> Vec<u8>;
+        fn caption(
+            self: Pin<&mut Controller>,
+            width: u32,
+            active: bool,
+            maximized: bool,
+            hover: usize,
+            pressed: usize,
+        ) -> Caption;
+        fn resize_edges(self: &Controller, x: f64, y: f64, width: f64, height: f64) -> u8;
         fn activate(self: Pin<&mut Controller>, index: usize);
         fn dispatch(self: Pin<&mut Controller>, command: Command, x: f64, y: f64);
         fn files(self: Pin<&mut Controller>, paths: Vec<String>);
@@ -71,17 +112,25 @@ mod ffi {
     }
 }
 
-pub struct Session(Player, State);
+pub struct Session {
+    player: Player,
+    last: State,
+    title: TitleBar,
+}
 
 impl Default for Session {
     fn default() -> Self {
-        Self(Player::new("cxx-qt"), State::default())
+        Self {
+            player: Player::new("cxx-qt"),
+            last: State::default(),
+            title: TitleBar::default(),
+        }
     }
 }
 
 impl ffi::Controller {
     fn update_ui(self: Pin<&mut Self>, width: u32, height: u32, wayland: bool) -> ffi::Snapshot {
-        let Session(player, last) = self.rust_mut().get_mut();
+        let Session { player, last, .. } = self.rust_mut().get_mut();
         player.resize(width, height);
         player.tick();
         if wayland && player.state().on_top {
@@ -93,7 +142,15 @@ impl ffi::Controller {
             .map(|f| (f.width, f.height, f.rgba))
             .unwrap_or_default();
         let state = player.state();
-        let (background, foreground, accent, hover) = player_core::palette(&state.theme);
+        let ui::Colors {
+            background,
+            text: foreground,
+            accent,
+            selected: hover,
+            seek_row,
+            slider_groove,
+            ..
+        } = state.colors();
         let mut buttons = Vec::new();
         if state.toolbar_changed(last) {
             for (group, controls) in ui::GROUPS.into_iter().enumerate() {
@@ -103,6 +160,8 @@ impl ffi::Controller {
                         group,
                         width: c.width(),
                         primary: c == Control::Toggle,
+                        playlist: c == Control::Playlist,
+                        pressed: c == Control::Playlist && state.playlist_open,
                         enabled: c.enabled(state),
                         label: c.tooltip(state),
                         text: if icon.is_none() {
@@ -123,9 +182,16 @@ impl ffi::Controller {
             pixels,
             elapsed: elapsed.into(),
             duration: duration.into(),
-            title: state.title.clone(),
+            title: state.window_title(),
+            filename: state.title.clone(),
+            accessible_text: state.accessible_text.clone(),
+            chapters: state.timeline.chapters.clone(),
+            loop_a: state.timeline.a.unwrap_or(-1.),
+            loop_b: state.timeline.b.unwrap_or(-1.),
             buttons,
             background,
+            seek_row,
+            slider_groove,
             foreground,
             accent,
             hover,
@@ -143,20 +209,100 @@ impl ffi::Controller {
         }
     }
 
+    fn app_icon(&self) -> Vec<u8> {
+        ui::title::app_rgba(22)
+    }
+
+    fn caption(
+        self: Pin<&mut Self>,
+        width: u32,
+        active: bool,
+        maximized: bool,
+        hover: usize,
+        pressed: usize,
+    ) -> ffi::Caption {
+        use ui::title::{BUTTONS, Layout};
+        let Session { player, title, .. } = self.rust_mut().get_mut();
+        let state = player.state();
+        let Some(frame) = title.update(
+            state,
+            width,
+            ui::title::WindowState {
+                active,
+                maximized,
+                hover: BUTTONS.get(hover).copied(),
+                pressed: BUTTONS.get(pressed).copied(),
+            },
+        ) else {
+            return ffi::Caption::default();
+        };
+        let layout = Layout::for_theme(&state.theme);
+        let origin = layout.buttons_start(width.into()) as i32;
+        let buttons = BUTTONS
+            .into_iter()
+            .map(|kind| {
+                let preceding: u32 = layout
+                    .buttons
+                    .into_iter()
+                    .take_while(|&button| button != kind)
+                    .map(|button| layout.button_width(button))
+                    .sum();
+                ffi::CaptionButton {
+                    label: kind.label(maximized).into(),
+                    x: origin + preceding as i32,
+                    width: layout.button_width(kind),
+                }
+            })
+            .collect();
+        ffi::Caption {
+            width: frame.width,
+            height: frame.height,
+            pixels: frame.rgba,
+            buttons,
+        }
+    }
+
+    fn resize_edges(&self, x: f64, y: f64, width: f64, height: f64) -> u8 {
+        use ui::title::Edge::*;
+        match ui::title::resize_edge(x, y, width, height) {
+            Some(North) => 1,
+            Some(West) => 2,
+            Some(East) => 4,
+            Some(South) => 8,
+            Some(NorthWest) => 3,
+            Some(NorthEast) => 5,
+            Some(SouthWest) => 10,
+            Some(SouthEast) => 12,
+            None => 0,
+        }
+    }
+
     fn activate(self: Pin<&mut Self>, index: usize) {
         if let Some(c) = ui::controls().nth(index)
-            && c.enabled(self.rust().0.state())
+            && c.enabled(self.rust().player.state())
         {
-            self.rust_mut().0.dispatch(c.into());
+            self.rust_mut().player.dispatch(c.into());
         }
     }
 
     fn dispatch(self: Pin<&mut Self>, command: ffi::Command, x: f64, y: f64) {
         use ffi::Command as C;
+        use ui::SurfaceEvent as E;
+        let surface = |event| Action::Surface(event, x, y);
         let action = match command {
-            C::Menu => Action::Menu,
-            C::Fullscreen => Action::Fullscreen,
-            C::Motion => Action::Motion,
+            C::Move => surface(E::Move),
+            C::Down => surface(E::Down),
+            C::Up => surface(E::Up),
+            C::SurfaceLeave => surface(E::Leave),
+            C::Context => surface(E::Context),
+            C::Toggle => surface(E::Toggle),
+            C::Range => surface(E::Range),
+            C::Double => surface(E::Double),
+            C::ControlsHover => Action::ControlsHover(x != 0.),
+            C::ControlsFocus => Action::ControlsFocus(x != 0.),
+            C::Scrub => Action::Scrub(x),
+            C::CommitSeek => Action::CommitSeek,
+            C::CancelSeek => Action::CancelSeek,
             C::Leave => Action::Leave,
             C::Hover => Action::Hover(x),
             C::Seek => Action::Seek(x),
@@ -165,22 +311,22 @@ impl ffi::Controller {
             C::Scroll => Action::Scroll(x),
             _ => return,
         };
-        self.rust_mut().0.dispatch(action);
+        self.rust_mut().player.dispatch(action);
     }
 
     fn files(self: Pin<&mut Self>, paths: Vec<String>) {
         self.rust_mut()
-            .0
+            .player
             .dispatch(Action::Files(paths.into_iter().map(Into::into).collect()));
     }
 
     fn key(self: Pin<&mut Self>, name: String, text: String) {
-        let action = if self.rust().0.text_input() && !text.is_empty() {
+        let action = if self.rust().player.text_input() && !text.is_empty() {
             Action::Text(text)
         } else {
             Action::Key(name)
         };
-        self.rust_mut().0.dispatch(action);
+        self.rust_mut().player.dispatch(action);
     }
 }
 

@@ -1,11 +1,17 @@
+mod title;
 use eframe::egui::{
     self, Color32, Event, Key, Sense, TextureOptions, ViewportCommand, WindowLevel,
 };
-use player_core::{Action, Control, Player, Presentation, Texture, ui};
+use player_core::{
+    Action, Control, Player, Presentation, Texture,
+    ui::{self, SurfaceEvent},
+};
 use std::time::Duration;
 
 struct Viewer {
     player: Player,
+    caption: player_core::TitleBar,
+    caption_texture: Option<egui::TextureHandle>,
     icons: std::collections::HashMap<ui::Icon, egui::TextureHandle>,
     frame: Option<egui::TextureHandle>,
     background: Option<egui::TextureHandle>,
@@ -13,6 +19,15 @@ struct Viewer {
     on_top: bool,
     preview: bool,
     theme: String,
+    title: String,
+    controls_hover: bool,
+    controls_focus: bool,
+    scrubbing: bool,
+}
+
+fn rgb(color: u32) -> Color32 {
+    let [_, r, g, b] = color.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 fn pixels(texture: Texture) -> egui::ColorImage {
@@ -65,6 +80,38 @@ fn load_fonts(ctx: &egui::Context) {
 }
 
 impl Viewer {
+    fn pointer(&mut self, ctx: &egui::Context, pos: egui::Pos2, kind: SurfaceEvent) {
+        let mut rect = ctx.content_rect();
+        rect.min.y += self.header_height();
+        let state = self.player.state();
+        if kind == SurfaceEvent::Down && !state.fullscreen && title::edge(ctx, pos).is_some() {
+            return;
+        }
+        let over_controls = (state.controls || state.fullscreen)
+            && pos.y >= rect.bottom() - ui::layout::BAR_HEIGHT as f32;
+        if state.controls && !state.fullscreen {
+            rect.max.y -= ui::layout::BAR_HEIGHT as f32;
+        }
+        if kind == SurfaceEvent::Move && over_controls != self.controls_hover {
+            self.controls_hover = over_controls;
+            self.player.dispatch(Action::ControlsHover(over_controls));
+            if over_controls {
+                self.player
+                    .dispatch(Action::Surface(SurfaceEvent::Leave, 0., 0.));
+            }
+        }
+        if pos.y < rect.min.y && kind != SurfaceEvent::Up {
+            self.player
+                .dispatch(Action::Surface(SurfaceEvent::Leave, 0., 0.));
+            return;
+        }
+        if !self.scrubbing && (!over_controls || kind == SurfaceEvent::Up) {
+            let ratio = (pos - rect.min) / rect.size();
+            self.player
+                .dispatch(Action::Surface(kind, ratio.x.into(), ratio.y.into()));
+        }
+    }
+
     fn input(&mut self, ctx: &egui::Context) {
         let (events, files) = ctx.input(|input| {
             let files: Vec<_> = input
@@ -80,7 +127,36 @@ impl Viewer {
         }
         for event in events {
             let action = match event {
-                Event::PointerMoved(_) => Action::Motion,
+                Event::PointerMoved(pos) => {
+                    self.pointer(ctx, pos, SurfaceEvent::Move);
+                    continue;
+                }
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    ..
+                } => {
+                    self.pointer(
+                        ctx,
+                        pos,
+                        if pressed {
+                            SurfaceEvent::Down
+                        } else {
+                            SurfaceEvent::Up
+                        },
+                    );
+                    continue;
+                }
+                Event::WindowFocused(false) | Event::PointerGone => {
+                    if matches!(event, Event::WindowFocused(false)) {
+                        self.scrubbing = false;
+                        self.player.dispatch(Action::CancelSeek);
+                    }
+                    self.controls_hover = false;
+                    self.player.dispatch(Action::ControlsHover(false));
+                    Action::Surface(SurfaceEvent::Leave, 0., 0.)
+                }
                 Event::MouseWheel { delta, .. } => Action::Scroll(delta.y.into()),
                 Event::Key {
                     key,
@@ -142,6 +218,11 @@ impl Viewer {
             self.player.on_top_failed();
         }
         let state = self.player.state();
+        let title = state.window_title();
+        if self.title != title {
+            self.title = title;
+            ctx.send_viewport_cmd(ViewportCommand::Title(self.title.clone()));
+        }
         if self.fullscreen != state.fullscreen {
             self.fullscreen = state.fullscreen;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
@@ -162,10 +243,7 @@ impl Viewer {
                 egui::Visuals::light()
             };
             let (bg, fg, accent, hover) = player_core::palette(&self.theme);
-            let rgb = |color: u32| {
-                let [_, r, g, b] = color.to_be_bytes();
-                Color32::from_rgb(r, g, b)
-            };
+            visuals.handle_shape = egui::style::HandleShape::Circle;
             visuals.panel_fill = rgb(bg);
             visuals.override_text_color = Some(rgb(fg));
             visuals.widgets.hovered.weak_bg_fill = rgb(hover);
@@ -178,24 +256,78 @@ impl Viewer {
         let state = self.player.state().clone();
         let (elapsed, duration) = state.times();
         let mut position = state.progress;
-        ui.spacing_mut().interact_size.y = 30.;
+        ui.spacing_mut().interact_size.y = 28.;
+        ui.spacing_mut().item_spacing.y = 15.;
         let seek = ui
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
-                ui.add_sized([68., 30.], egui::Label::new(elapsed));
+                ui.add_sized([68., 28.], egui::Label::new(elapsed));
                 ui.spacing_mut().slider_width = ui.available_width() - 72.;
+                ui.spacing_mut().interact_size.y = 17.;
+                ui.spacing_mut().slider_rail_height = 4.;
+                ui.visuals_mut().widgets.inactive.bg_fill = rgb(state.colors().slider_groove);
+                ui.visuals_mut().widgets.inactive.fg_stroke =
+                    egui::Stroke::new(2., rgb(state.colors().accent));
                 let seek = ui.add_enabled(
                     state.can_seek,
                     egui::Slider::new(&mut position, 0.0..=1.)
+                        .smart_aim(false)
                         .show_value(false)
                         .trailing_fill(true),
                 );
-                ui.add_sized([68., 30.], egui::Label::new(duration));
+                ui.ctx().accesskit_node_builder(seek.id, |node| {
+                    node.set_label("播放进度");
+                    node.set_value(elapsed);
+                });
+                ui.add_sized([68., 28.], egui::Label::new(duration));
                 seek
             })
             .inner;
+        let track =
+            egui::Rect::from_center_size(seek.rect.center(), egui::vec2(seek.rect.width(), 22.));
+        let x = |v: f64| (track.left() + track.width() * v as f32).min(track.right() - 2.);
+        let accent = ui.visuals().selection.bg_fill;
+        if state.can_seek {
+            let center = egui::lerp(seek.rect.shrink(7.).x_range(), position as f32);
+            ui.painter().circle_filled(
+                egui::pos2(center, seek.rect.center().y),
+                5.,
+                Color32::WHITE,
+            );
+        }
+        if let Some((a, b)) = state.timeline.a.zip(state.timeline.b) {
+            let range = egui::Rect::from_min_size(
+                egui::pos2(x(a), track.top()),
+                egui::vec2((x(b) - x(a)).max(2.), 2.),
+            );
+            ui.painter().rect_filled(range, 0., accent);
+        }
+        for (value, label) in state.timeline.markers() {
+            let (top, color) = if label.is_empty() {
+                (track.bottom() - 3., ui.visuals().text_color())
+            } else {
+                (track.top(), accent)
+            };
+            let mark = egui::Rect::from_min_max(
+                egui::pos2(x(value), top),
+                egui::pos2(x(value) + 2., track.bottom()),
+            );
+            ui.painter().rect_filled(mark, 0., color);
+        }
         if seek.changed() {
-            self.player.dispatch(Action::Seek(position));
+            if seek.is_pointer_button_down_on() || self.scrubbing {
+                self.scrubbing = true;
+                let fraction = seek.interact_pointer_pos().map_or(position, |p| {
+                    f64::from(((p.x - seek.rect.left()) / seek.rect.width()).clamp(0., 1.))
+                });
+                self.player.dispatch(Action::Scrub(fraction));
+            } else {
+                self.player.dispatch(Action::Seek(position));
+            }
+        }
+        if self.scrubbing && !seek.is_pointer_button_down_on() {
+            self.scrubbing = false;
+            self.player.dispatch(Action::CommitSeek);
         }
         if let Some(cursor) = seek.hover_pos() {
             let ratio = (cursor.x - seek.rect.left()) / seek.rect.width();
@@ -237,6 +369,10 @@ impl Viewer {
                     button
                         .frame_when_inactive(true)
                         .fill(ui.visuals().selection.bg_fill)
+                } else if c == Control::Playlist && state.playlist_open {
+                    button
+                        .frame_when_inactive(true)
+                        .fill(ui.visuals().widgets.hovered.weak_bg_fill)
                 } else {
                     button
                 };
@@ -255,16 +391,24 @@ impl Viewer {
                 }
                 if c == Control::Mute && !state.compact {
                     let mut volume = state.volume;
-                    ui.spacing_mut().slider_width = 88.;
-                    if ui
+                    ui.spacing_mut().slider_width = ui::layout::VOLUME_WIDTH as f32;
+                    ui.spacing_mut().slider_rail_height = 4.;
+                    ui.spacing_mut().interact_size.y = 13.;
+                    ui.visuals_mut().widgets.inactive.fg_stroke =
+                        egui::Stroke::new(1., Color32::WHITE);
+                    ui.visuals_mut().widgets.inactive.bg_fill = rgb(state.colors().slider_groove);
+                    let slider = ui
                         .add(
                             egui::Slider::new(&mut volume, 0..=150)
                                 .show_value(false)
                                 .trailing_fill(true),
                         )
-                        .on_hover_text(format!("音量 {}%", state.volume))
-                        .changed()
-                    {
+                        .on_hover_text(format!("音量 {}%", state.volume));
+                    ui.ctx().accesskit_node_builder(slider.id, |node| {
+                        node.set_label("音量");
+                        node.set_value(format!("{volume}%"));
+                    });
+                    if slider.changed() {
                         self.player.dispatch(Action::Volume(volume));
                     }
                 }
@@ -292,15 +436,30 @@ impl eframe::App for Viewer {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        if self.player.state().controls {
-            egui::Panel::bottom("controls")
-                .exact_size(ui::layout::BAR_HEIGHT as f32)
-                .show(ui, |ui| self.controls(ui));
-        }
+        ui.ctx()
+            .accesskit_node_builder(egui::accesskit_root_id(), |node| {
+                node.set_label(self.title.as_str());
+            });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+                let mut bounds = ui.max_rect();
+                if !self.player.state().fullscreen {
+                    self.header(ui, bounds);
+                    bounds.min.y += self.header_height();
+                }
+                let state = self.player.state();
+                let mut visible = bounds;
+                if state.controls {
+                    visible.max.y -= ui::layout::BAR_HEIGHT as f32;
+                } else if state.fullscreen {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                }
+                let response = ui.allocate_rect(visible, Sense::click_and_drag());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Image, true, &state.accessible_text)
+                });
+                let rect = if state.fullscreen { bounds } else { visible };
                 self.player
                     .resize(rect.width() as u32, rect.height() as u32);
                 if self.player.text_input() {
@@ -347,14 +506,41 @@ impl eframe::App for Viewer {
                     };
                     ui.painter().image(handle.id(), target, uv, Color32::WHITE);
                 }
-                if response.double_clicked() {
-                    self.player.dispatch(Action::Fullscreen);
-                } else if response.clicked()
+                if (response.clicked() || response.secondary_clicked())
                     && let Some(pos) = response.interact_pointer_pos()
                 {
                     let ratio = (pos - rect.min) / rect.size();
-                    self.player
-                        .dispatch(Action::Pointer(ratio.x.into(), ratio.y.into()));
+                    let (x, y) = (ratio.x.into(), ratio.y.into());
+                    let mods = ui.input(|i| i.modifiers);
+                    self.player.dispatch(if response.secondary_clicked() {
+                        Action::Surface(SurfaceEvent::Context, x, y)
+                    } else if mods.command || mods.ctrl {
+                        Action::Surface(SurfaceEvent::Toggle, x, y)
+                    } else if mods.shift {
+                        Action::Surface(SurfaceEvent::Range, x, y)
+                    } else if response.double_clicked() {
+                        Action::Surface(SurfaceEvent::Double, x, y)
+                    } else {
+                        Action::Pointer(x, y)
+                    });
+                }
+                if visible.bottom() < bounds.bottom() {
+                    let bar = egui::Rect::from_min_max(visible.left_bottom(), bounds.max);
+                    ui.painter().rect_filled(bar, 0., ui.visuals().panel_fill);
+                    let row = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width(), 28.));
+                    ui.painter()
+                        .rect_filled(row, 0., rgb(self.player.state().colors().seek_row));
+                    let inner = bar.shrink2(egui::vec2(ui::layout::PADDING as f32, 0.));
+                    self.controls(
+                        &mut ui
+                            .new_child(egui::UiBuilder::new().id_salt("controls").max_rect(inner)),
+                    );
+                }
+                let focus = ui.memory(|m| m.focused().is_some_and(|id| id != response.id))
+                    && ui.input(|i| i.focused);
+                if focus != self.controls_focus {
+                    self.controls_focus = focus;
+                    self.player.dispatch(Action::ControlsFocus(focus));
                 }
             });
     }
@@ -364,6 +550,7 @@ fn main() -> eframe::Result {
     let player = Player::new("egui");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
             .with_inner_size([1000., 650.])
             .with_min_inner_size([ui::layout::MIN_WIDTH as f32, 320.]),
         ..Default::default()
@@ -375,6 +562,8 @@ fn main() -> eframe::Result {
             load_fonts(&cc.egui_ctx);
             Ok(Box::new(Viewer {
                 player,
+                caption: Default::default(),
+                caption_texture: None,
                 frame: None,
                 background: None,
                 icons: Default::default(),
@@ -382,6 +571,10 @@ fn main() -> eframe::Result {
                 on_top: false,
                 preview: false,
                 theme: String::new(),
+                title: String::new(),
+                controls_hover: false,
+                controls_focus: false,
+                scrubbing: false,
             }))
         }),
     )

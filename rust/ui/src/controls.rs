@@ -56,7 +56,8 @@ impl Control {
             Forward => "快进 15 秒",
             Next => "下一项",
             Open => "打开媒体",
-            Playlist => "播放列表",
+            Playlist if s.playlist_open => "隐藏播放列表",
+            Playlist => "显示播放列表",
             Menu => "更多",
             Fullscreen if s.fullscreen => "退出全屏",
             Fullscreen => "全屏",
@@ -73,6 +74,8 @@ impl Control {
         let colors = s.colors();
         let color = if !self.enabled(s) {
             colors.disabled
+        } else if self == Playlist && s.playlist_open {
+            colors.accent
         } else if self == Toggle {
             colors.on_accent
         } else {

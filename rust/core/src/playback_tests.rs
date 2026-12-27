@@ -101,7 +101,19 @@ fn playback_seeks_switches_and_stops() {
     assert!(!p.state().fullscreen);
     p.dispatch(Action::Key("Space".into()));
     assert!(p.state().paused);
-    p.dispatch(Action::Seek(0.5));
+    let start = p.times().0;
+    for fraction in [0.05, 0.84, 0.4, 0.75] {
+        p.dispatch(Action::Scrub(fraction));
+        assert!((p.state.progress - fraction).abs() < 0.001);
+        assert_eq!(p.times().0, start);
+        assert_eq!(p.preview.fraction, Some(fraction));
+    }
+    p.dispatch(Action::CancelSeek);
+    assert!(p.preview.fraction.is_none());
+    assert_eq!(p.times().0, start);
+    p.dispatch(Action::Scrub(0.5));
+    p.dispatch(Action::CommitSeek);
+    assert!(p.preview.fraction.is_none());
     wait_for(&mut p, |p| (p.state().progress - 0.5).abs() < 0.02);
     p.dispatch(Action::Key("Ctrl+I".into()));
     assert_ne!(p.frame().unwrap().rgba, f.rgba);
@@ -198,6 +210,8 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     assert!(!p.state.fullscreen);
     let s = p.session.as_mut().unwrap();
     assert_eq!(s.tracks("audio").len(), 2);
+    assert_eq!(s.details.rate, Some(48000));
+    assert_eq!(s.details.channels, Some(1));
     s.request_track("audio", 1);
     p.dispatch(Action::Toggle);
     p.dispatch(Action::Seek(0.5));
@@ -337,6 +351,10 @@ fn chapters_and_ab_loop_follow_playback() {
     p.mark();
     p.tick();
     assert!(p.times().0 > 2.9);
+    let duration = p.times().1;
+    assert_eq!(p.state.timeline.chapters, vec![4. / duration]);
+    assert_eq!(p.state.timeline.a, Some(2. / duration));
+    assert_eq!(p.state.timeline.b, Some(3. / duration));
     p.dispatch(Action::Toggle);
     wait_for(&mut p, |p| (2.0..2.5).contains(&p.times().0));
     p.mark();
@@ -386,11 +404,13 @@ fn menu_has_read_only_help_and_restores_parent_focus() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_check", dir.path().into(), vec![]);
     p.key("F10");
-    p.key("Down");
+    p.key("End");
+    p.key("Up");
+    let history = p.menu.focus.unwrap();
     p.key("Right");
     assert_eq!(p.menu.panel, Panel::History);
     p.key("Escape");
-    assert_eq!((p.menu.panel, p.menu.focus), (Panel::Main, Some(1)));
+    assert_eq!((p.menu.panel, p.menu.focus), (Panel::Main, Some(history)));
     p.key("Escape");
     p.key("?");
     assert!(p.rows().iter().all(|r| !r.enabled));

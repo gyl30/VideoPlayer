@@ -7,6 +7,11 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 场景 | 验证范围 | 如何复测 |
 | --- | --- | --- |
 | 播放、暂停、跳转、停止、切换文件、全屏、单实例 | Linux X11 的 11 个前端，检查窗口像素和 MPRIS 状态 | `scripts/test-rust-players.sh` |
+| 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
+| 窗口标题栏 | X11 下检查 Qt 和 11 个 Rust 前端的应用图标、拖窗、边缘缩放、双击、最大化、还原、最小化和关闭 | `python3 scripts/check-window-chrome.py` |
+| 窗口焦点 | X11 下在播放器和另一个窗口之间切换，比较四种主题激活、失焦、恢复时的背景、边框和三个按钮 | `python3 scripts/check-title-focus.py` |
+| 四种主题 | X11 下对照 Qt 和 11 个 Rust 前端，检查长标题滚动、切换短标题后停止滚动、空标题外观、最大化、还原和关闭 | `python3 scripts/check-title-themes.py` |
+| Linux 读屏接口 | 通过 AT-SPI 读取 11 个前端的标题按钮和播放按钮并关闭窗口。另对 iced、Floem、Makepad 设置音量并读回 | `python3 scripts/check-accessibility.py` |
 | 原生 Wayland | 除 Makepad 外的 10 个前端，检查建立窗口、播放、暂停、前后跳转、全屏往返、置顶失败提示和新列表落盘 | `scripts/test-wayland.sh` |
 | 播放位置和音画切换 | C++ 与 Rust GTK4，使用同一段 VP8/Vorbis 视频、虚拟声卡和真实窗口 | `python3 scripts/compare-players.py` |
 | HDR 转 SDR | C++ 与 Rust GTK4，分别检查 PQ 和 HLG 的三个灰阶，每个 RGB 通道与参考值相差至多 3 级 | `VP_COMPARE_HDR=1 python3 scripts/compare-players.py` |
@@ -15,7 +20,13 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 连播与逐帧 | 共享内核检查章节、A–B 循环、变帧率逐帧、暂停续播、缩略图预览和切轨 | `cargo test --locked -p player-core player::tests` |
 | 列表与历史 | 浏览另一列表时保持上下项和断点归属，移动、复制、删除、撤销和随机回退 | [随机操作重放](rust-player.md#重放随机界面和播放列表操作) |
 
-先构建 `build/VideoPlayer` 和 Cargo 工作区。桌面脚本自行创建隔离的 Xvfb 和 D-Bus 会话。Wayland 另需 Cage，Xilem 和 Dioxus 的辅助组件仍需虚拟 X11 显示，脚本从客户端协议中确认主窗口建立了 Wayland 表面。两个桌面脚本均可传入前端名缩小范围。
+先构建 `build/VideoPlayer` 和 Cargo 工作区。桌面脚本自行创建隔离的 Xvfb 和 D-Bus 会话。Wayland 另需 Cage，Xilem 和 Dioxus 的辅助组件仍需虚拟 X11 显示，脚本从客户端协议中确认主窗口建立了 Wayland 表面。桌面脚本均可传入前端名缩小范围。
+
+窗口对照另需 `python3-dbus`、`python3-xlib` 和 `python3-pil`。运行 `python3 scripts/check-player-ui.py gtk4 gpui` 可只对照两个 Rust 前端。脚本在临时目录中保存暂停、媒体信息、菜单、预览、循环、列表、全屏和空窗口的截图。标题栏检查在 1000×650 的空窗口中单独比较顶部 44 行像素。差异像素数只供排查，测试按标题、预览区域、循环标记、控制栏显隐和播放位置判定。
+
+运行 `python3 scripts/check-title-themes.py --theme macos gpui` 可单测一个主题和前端。脚本在 1000×650 窗口中截取顶部 44 行（深色、浅色）或 28 行（XP、macOS），要求长标题的四次采样至少有三帧不同，短标题两次采样一致且区别于空标题。空标题与 Qt 的差异像素须少于一半，这项检查用于发现主题错配。脚本会按 Qt 按钮的位置点击最大化、还原和关闭。
+
+运行 `python3 scripts/check-title-focus.py --theme xp makepad` 可单测焦点切换。脚本先确认 X11 的活动窗口，再截取标题栏。XP、macOS 须随焦点变色，深色、浅色须保持不变。每个前端重新激活后须与自己的初始截图逐像素相同。与 Qt 对比时，背景和边框采样列的各通道平均绝对误差上限为 3，按钮区域为 14，通道取值范围为 0 到 255。若首次截图为空白，检查临时目录中的 `active.png` 和启动日志。窗口出现后 650 毫秒内尚未画完时，脚本可能误报。
 
 音画对照另需 Python 的 dbus 和 Xlib、PulseAudio、`pacat`、`parec`、`pactl`。脚本在暂停时跳到 3250、4250 和 250 毫秒，检查颜色和位置，容差 80 毫秒。继续播放后采样四次画面与测试音切换，单次时差绝对值上限 150 毫秒。该指标包含虚拟设备和采样延迟，无法代表物理显示器与扬声器。HDR 和图形字幕脚本用 FFmpeg 命令行生成样片。Rust 播放器没有直接引入 FFmpeg。系统插件可用性决定实际格式覆盖。
 
@@ -36,9 +47,14 @@ gst-launch-1.0 -q matroskamux name=m ! filesink location="$VP_HW_VIDEO" \
 cargo test --locked -p player-core hardware_then_software -- --ignored --nocapture
 ```
 
+读屏检查另需 `python3-gi`、`gir1.2-atspi-2.0` 和 `at-spi2-core`。脚本为每个前端启动独立的总线与 AT-SPI 服务，不修改桌面读屏设置。可用 `python3 scripts/check-accessibility.py iced floem makepad` 单测共享适配层。
+
 ## 渲染与可访问性边界
+
+- 四种主题的按钮位置、长标题滚动和失焦样式已在 X11 下按 Qt 对照。空窗口的标题栏背景渐变一致，文字、图标和按钮边缘仍有像素差异。Wayland 脚本未覆盖焦点切换的像素对照。
+- X11 下已检查 Floem、Makepad 全屏静止时隐藏光标、移入其他窗口后恢复。Floem 原生 Wayland 下尚未实现该行为。
 
 - 常规等比或拉伸播放时，GTK4 的 GDK 纹理持有紧密排列的 BGRA 映射，egui 转为 RGB 颜色后交给 OpenGL 缩放。环境光使用 32×32 背景。叠层、特殊画幅和其余九个前端仍由 Cairo 合成。硬解帧可能回读到系统内存，HDR 色调映射仍使用 CPU。
 - 在 Xvfb、llvmpipe 三线程、GTK4 调试构建、900×800 窗口中，用 1080p 25 fps 的 VP8 灰阶片对比 `c6456a9` 与引入纹理路径的工作区构建。每轮预热约 650 毫秒，采样 3 秒，交替各跑 5 轮。进程 CPU 时间中位数从 1.65 秒降至 1.22 秒，范围分别为 1.59–1.69 秒和 1.21–1.25 秒。4K 样片各轮波动较大，无法确认 CPU 改善。没有据此估计发布版或物理 GPU 性能。
-- Wayland 回归脚本使用拉丁字母输入列表名。Slint、Xilem 的输入事件测试覆盖组合文本与提交，尚未逐个验证真实中文输入法、读屏软件与候选框定位。控件语义也取决于工具包是否启用无障碍后端。
+- Wayland 回归脚本使用拉丁字母输入列表名。Slint、Xilem 的输入事件测试覆盖组合文本与提交，尚未逐个验证真实中文输入法、候选框定位与读屏软件的语音输出。AT-SPI 测试只覆盖表中列出的控件。
 - 尚未覆盖所有编码、字幕样式、色域、硬件驱动故障、桌面合成器以及 Windows 和 macOS。

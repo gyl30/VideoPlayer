@@ -1,3 +1,5 @@
+#[path = "../../desktop/track.rs"]
+mod track;
 mod window;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
@@ -6,17 +8,20 @@ use player_core::{Action, Control, Frame, Player, ui};
 use window::WindowInput;
 use xilem::{
     Blob, Color, ImageFormat, WidgetView, WindowOptions, Xilem,
-    core::fork,
+    core::{fork, map_state},
     dpi::LogicalSize,
     masonry::{
-        peniko::{ImageAlphaType, ImageData},
+        peniko::{ImageAlphaType, ImageBrush, ImageData, ImageQuality},
         properties::{
-            Background, BarColor, BorderColor, BorderWidth, ContentColor, DisabledBackground,
-            Padding, ThumbColor,
-            types::{AsUnit, CrossAxisAlignment, MainAxisAlignment},
+            ActiveBackground, Background, BarColor, BorderColor, BorderWidth, ContentColor,
+            DisabledBackground, DisabledContentColor, Padding, ThumbColor,
+            types::{AsUnit, CrossAxisAlignment, MainAxisAlignment, UnitPoint},
         },
     },
-    view::{FlexExt, button, flex_col, flex_row, image, label, sized_box, slider, task},
+    view::{
+        FlexExt, button, flex_col, flex_row, image, label, sized_box, slider, task, transformed,
+        zstack,
+    },
 };
 
 fn rgb(value: u32) -> Color {
@@ -28,6 +33,11 @@ struct App {
     player: Player,
     icons: RefCell<std::collections::HashMap<ui::Icon, ImageData>>,
     frame: ImageData,
+    caption: ImageData,
+    title_bar: player_core::TitleBar,
+    seek: ImageData,
+    track: track::SeekTrack,
+    pending_volume: Option<u32>,
     input: Rc<RefCell<WindowInput>>,
 }
 
@@ -44,13 +54,21 @@ fn pixels(frame: Frame) -> ImageData {
 impl App {
     fn update(&mut self) {
         let mut input = self.input.borrow_mut();
-        for action in input.actions.drain(..) {
-            self.player.dispatch(action);
+        if let Some(volume) = self.pending_volume.take() {
+            self.player.dispatch(Action::Volume(volume));
         }
-        input.controls = self.player.state().controls;
-        let (width, height) = input.picture_size();
-        self.player.resize(width as u32, height as u32);
+        input.dispatch(&mut self.player);
+        let view = window::Viewport::new(
+            input.viewport.width,
+            input.viewport.height,
+            self.player.state(),
+        );
+        self.player
+            .resize(view.width as u32, view.content().picture_height() as u32);
         self.player.tick();
+        if input.viewport.fullscreen != self.player.state().fullscreen {
+            input.events.pointer.cancel(|a| self.player.dispatch(a));
+        }
         input.request = self.player.take_window_request();
         input.editing = self.player.text_input();
         if input.wayland && self.player.state().on_top {
@@ -60,9 +78,35 @@ impl App {
             self.frame = pixels(frame);
         }
         let state = self.player.state();
-        input.fullscreen = state.fullscreen;
+        input.viewport = window::Viewport::new(view.width, view.height, state);
         input.on_top = state.on_top;
+        input.title = state.window_title();
+        let visual = input.events.chrome.visual;
+        if !state.fullscreen
+            && let Some(frame) =
+                self.title_bar
+                    .update(state, input.viewport.width as u32, visual.window)
+        {
+            self.caption = pixels(frame);
+        }
+        let width = (input.viewport.width as u32).saturating_sub(2 * ui::layout::TIME_GUTTER);
+        if state.controls
+            && let Some(frame) = self.track.update(width, state)
+        {
+            self.seek = pixels(frame);
+        }
     }
+}
+
+// Masonry 0.4 的 Image 没有替代文本接口，Label 在 AccessKit 中提供同一控件的名称。
+fn described_image(data: ImageBrush, description: String) -> impl WidgetView<App> + use<> {
+    let hidden = ContentColor::new(Color::TRANSPARENT);
+    zstack((
+        label(description)
+            .prop(hidden)
+            .prop(DisabledContentColor(hidden)),
+        image(data),
+    ))
 }
 
 fn controls(app: &App) -> impl WidgetView<App> + use<> {
@@ -82,10 +126,12 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
                 })
             })
             .clone();
-        let child = sized_box(image(data)).width(22.px()).height(22.px());
+        let child = sized_box(described_image(data.into(), c.tooltip(s)))
+            .width(22.px())
+            .height(22.px());
         let color = if c == Control::Toggle && c.enabled(s) {
             accent
-        } else if s.focus == Some(c) {
+        } else if s.focus == Some(c) || (c == Control::Playlist && s.playlist_open) {
             hover
         } else {
             bg
@@ -96,7 +142,13 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
                 .prop(Background::Color(rgb(color)))
                 .prop(DisabledBackground(Background::Color(rgb(bg))))
                 .prop(BorderColor {
-                    color: rgb(if s.focus == Some(c) { accent } else { bg }),
+                    color: rgb(if s.focus != Some(c) {
+                        bg
+                    } else if c == Control::Toggle {
+                        s.colors().on_accent
+                    } else {
+                        accent
+                    }),
                 })
                 .prop(BorderWidth { width: 1. })
                 .prop(Padding::from_vh(0., 0.)),
@@ -104,24 +156,9 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
         .width((c.width() as f32).px())
         .height(36.px())
     };
-    // Masonry 0.4 的 Slider 最宽 200 像素，时间轴需要占满窗口。
-    let segment = |color, weight: f64| {
-        sized_box(label(""))
-            .height(5.px())
-            .expand_width()
-            .prop(Background::Color(color))
-            .flex(weight.max(0.0001))
-    };
-    let seek = flex_row((
-        segment(rgb(accent), s.progress),
-        sized_box(label(""))
-            .height(12.px())
-            .width(10.px())
-            .prop(Background::Color(rgb(accent))),
-        segment(rgb(s.colors().disabled), 1. - s.progress),
-    ))
-    .gap(0.px())
-    .cross_axis_alignment(CrossAxisAlignment::Center);
+    let seek = sized_box(described_image(app.seek.clone().into(), "播放进度".into()))
+        .height(22.px())
+        .expand_width();
     let speed = sized_box(
         button(
             label(s.rate.clone())
@@ -147,15 +184,25 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
     .height(36.px());
     let input = app.input.borrow();
     let volume = (!input.compact()).then(|| {
-        sized_box(
-            slider(0., 150., s.volume as f64, |app: &mut App, value| {
-                app.player.dispatch(Action::Volume(value.round() as u32))
-            })
-            .prop(Background::Color(rgb(s.colors().disabled)))
-            .prop(BarColor(rgb(accent)))
-            .prop(ThumbColor(rgb(accent))),
-        )
-        .width(88.px())
+        // Masonry 0.4 将滑杆最小宽度固定为 100，变换同时作用于绘制和命中测试。
+        sized_box(map_state(
+            transformed(
+                slider(
+                    0.,
+                    150.,
+                    s.volume as f64,
+                    |pending: &mut Option<u32>, value| {
+                        *pending = Some(value.round() as u32);
+                    },
+                )
+                .prop(Background::Color(rgb(s.colors().slider_groove)))
+                .prop(BarColor(rgb(accent)))
+                .prop(ThumbColor(Color::WHITE)),
+            )
+            .scale_non_uniform(ui::layout::VOLUME_WIDTH as f64 / 100., 1.),
+            |app: &mut App| &mut app.pending_volume,
+        ))
+        .width((ui::layout::VOLUME_WIDTH as f32).px())
     });
     let left = flex_row((
         control(Control::Stop),
@@ -189,20 +236,97 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
     let timeline = flex_row((time(start), seek.flex(1.), time(end)))
         .gap(0.px())
         .cross_axis_alignment(CrossAxisAlignment::Center);
-    sized_box(flex_col((sized_box(timeline).height(38.px()).expand_width(), row)).gap(0.px()))
+    let timeline = sized_box(timeline)
+        .height(28.px())
         .expand_width()
-        .height((input.bar_height() as f32).px())
-        .prop(Padding::from_vh(0., 12.))
+        .prop(Padding::horizontal(ui::layout::PADDING as f64))
+        .prop(Background::Color(rgb(s.colors().seek_row)));
+    let row = sized_box(row)
+        .expand_width()
+        .prop(Padding::horizontal(ui::layout::PADDING as f64));
+    sized_box(flex_col((timeline, row)).gap(15.px()))
+        .expand_width()
+        .height((ui::layout::BAR_HEIGHT as f32).px())
         .prop(Background::Color(rgb(bg)))
 }
 
+fn caption(app: &App) -> impl WidgetView<App> + use<> {
+    let input = app.input.borrow();
+    let maximized = input.events.chrome.visual.window.maximized;
+    let layout = input.viewport.title;
+    let height = (layout.height as f32).px();
+    let transparent = Background::Color(Color::TRANSPARENT);
+    let buttons = layout
+        .buttons
+        .into_iter()
+        .map(|key| {
+            let text = label(key.label(maximized))
+                .text_size(11.)
+                .prop(ContentColor::new(Color::TRANSPARENT));
+            sized_box(
+                button(text, move |app: &mut App| {
+                    app.input.borrow_mut().events.chrome.button = Some(key);
+                })
+                .prop(transparent.clone())
+                .prop(ActiveBackground(transparent.clone()))
+                .prop(BorderWidth { width: 0. })
+                .prop(Padding::from_vh(0., 0.)),
+            )
+            .height(height)
+            .width((layout.button_width(key) as f32).px())
+        })
+        .collect::<Vec<_>>();
+    // 图标已按逻辑像素光栅化，避免 Vello 再次平滑 1px 的线条。
+    let brush = ImageBrush::new(app.caption.clone()).with_quality(ImageQuality::Low);
+    let strip = sized_box(described_image(brush, input.title.clone()))
+        .expand_width()
+        .height(height);
+    let align = if layout.left {
+        UnitPoint::LEFT
+    } else {
+        UnitPoint::RIGHT
+    };
+    let actions =
+        sized_box(flex_row(buttons).gap(0.px())).prop(Padding::horizontal(layout.inset.into()));
+    sized_box(zstack((strip, actions)).alignment(align))
+        .expand_width()
+        .height(height)
+}
+
 fn view(app: &mut App) -> impl WidgetView<App> + use<> {
-    let picture = sized_box(image(app.frame.clone())).expand().flex(1_f64);
-    let panel = app.player.state().controls.then(|| controls(app));
+    let state = app.player.state();
+    let bottom = if state.controls && !state.fullscreen {
+        ui::layout::BAR_HEIGHT as f64
+    } else {
+        0.
+    };
+    let picture = sized_box(described_image(
+        app.frame.clone().into(),
+        state.accessible_text.clone(),
+    ))
+    .expand()
+    .prop(Padding::bottom(bottom));
+    let panel = state.controls.then(|| controls(app));
+    let video = zstack((picture, panel)).alignment(UnitPoint::BOTTOM);
+    let tip = app.input.borrow().events.chrome.visual.tooltip();
+    let hint = (!state.fullscreen && !tip.is_empty()).then(|| {
+        sized_box(
+            label(tip)
+                .text_size(12.)
+                .prop(ContentColor::new(rgb(0xffffff))),
+        )
+        .prop(Padding::from_vh(5., 10.))
+        .prop(Background::Color(rgb(0x2a2a2a)))
+    });
+    let corner = if app.input.borrow().viewport.title.left {
+        UnitPoint::TOP_LEFT
+    } else {
+        UnitPoint::TOP_RIGHT
+    };
+    let video = zstack((video, hint)).alignment(corner);
+    let bar = (!state.fullscreen).then(|| caption(app));
     fork(
-        flex_col((picture, panel))
-            .gap(0.px())
-            .must_fill_major_axis(true),
+        flex_col((bar, video.flex(1.))).gap(0.px()),
         task(
             |proxy| async move {
                 while proxy.message(()).is_ok() {
@@ -216,17 +340,24 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
 
 fn main() -> Result<(), xilem::winit::error::EventLoopError> {
     let input = Rc::new(RefCell::new(WindowInput::default()));
+    let blank = pixels(Frame {
+        width: 1,
+        height: 1,
+        rgba: vec![0, 0, 0, 255],
+    });
     let app = App {
         icons: Default::default(),
         player: Player::new("xilem"),
-        frame: pixels(Frame {
-            width: 1,
-            height: 1,
-            rgba: vec![0, 0, 0, 255],
-        }),
+        frame: blank.clone(),
+        caption: blank.clone(),
+        title_bar: Default::default(),
+        seek: blank,
+        track: Default::default(),
+        pending_volume: None,
         input: input.clone(),
     };
-    let options = WindowOptions::new("VideoPlayer · xilem")
+    let options = WindowOptions::new(app.player.state().window_title())
+        .with_decorations(false)
         .with_initial_inner_size(LogicalSize::new(1000., 650.))
         .with_min_inner_size(LogicalSize::new(500., 320.));
     let builder = Xilem::new_simple(app, view, options);

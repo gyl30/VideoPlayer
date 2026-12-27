@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "rust/accessibility",
     "rust/core",
     "rust/ui",
     "rust/cxx-qt",

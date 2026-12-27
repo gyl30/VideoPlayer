@@ -1,6 +1,18 @@
 use crate::Control;
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+pub enum SurfaceEvent {
+    Move,
+    Down,
+    Up,
+    Leave,
+    Context,
+    Toggle,
+    Range,
+    Double,
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
     OpenMenu,
@@ -33,6 +45,12 @@ pub enum Action {
     Menu,
     Fullscreen,
     Seek(f64),
+    Scrub(f64),
+    CommitSeek,
+    CancelSeek,
+    ControlsHover(bool),
+    ControlsFocus(bool),
+    Surface(SurfaceEvent, f64, f64),
     Volume(u32),
     Files(Vec<PathBuf>),
     Hover(f64),

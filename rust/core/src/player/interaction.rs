@@ -1,0 +1,307 @@
+use super::{Loop, Player};
+use crate::{
+    Action,
+    menu::{Choice, Panel},
+    view::Layout,
+};
+use player_ui::SurfaceEvent;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(crate) struct Interaction {
+    pub(super) controls_hover: bool,
+    pub(super) controls_focus: bool,
+    pub(super) scrub: Option<f64>,
+    restore_playlist: bool,
+    slide: Option<Instant>,
+    pub(crate) closing: Option<crate::menu::Menu>,
+    splitting: bool,
+    pub(crate) split_click: bool,
+    pub(crate) open_hover: Option<crate::view::OpenTarget>,
+}
+
+impl Interaction {
+    const SLIDE: Duration = Duration::from_millis(160);
+    pub(crate) fn offset(&self) -> f64 {
+        let Some(start) = self.slide else {
+            return 0.;
+        };
+        let remaining = (1. - start.elapsed().div_duration_f64(Self::SLIDE))
+            .max(0.)
+            .powi(3);
+        if self.closing.is_some() {
+            1. - remaining
+        } else {
+            remaining
+        }
+    }
+}
+impl Player {
+    pub(crate) fn replace_panel(&mut self, target: Panel) {
+        let was_open = self.menu.panel.is_playlist();
+        let animate = self.state.fullscreen && (was_open != target.is_playlist());
+        self.interaction.splitting = false;
+        self.interaction.split_click = false;
+        self.interaction.slide = animate.then(Instant::now);
+        self.interaction.closing = if animate && target == Panel::Closed {
+            self.cache_rows();
+            Some(std::mem::take(&mut self.menu))
+        } else {
+            self.menu = Default::default();
+            None
+        };
+    }
+    pub(super) fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.state.fullscreen == fullscreen {
+            return;
+        }
+        if fullscreen {
+            self.interaction.restore_playlist = self.menu.panel.is_playlist();
+            self.show(Panel::Closed);
+        }
+        self.state.fullscreen = fullscreen;
+        if !fullscreen {
+            self.show(Panel::Closed);
+            if std::mem::take(&mut self.interaction.restore_playlist) {
+                self.show(Panel::List);
+            }
+        }
+        self.interaction.controls_hover = false;
+        self.interaction.controls_focus = false;
+        self.dirty = true;
+    }
+
+    pub(super) fn sync_surface(&mut self, duration: f64) {
+        if let Some(start) = self.interaction.slide {
+            self.dirty = true;
+            if start.elapsed() >= Interaction::SLIDE
+                || !self.state.fullscreen
+                || self.session.is_none()
+            {
+                self.interaction.slide = None;
+                self.interaction.closing = None;
+            }
+        }
+        if self.menu.panel != Panel::Closed {
+            self.cache_rows();
+        }
+        let state = &mut self.state;
+        state.playlist_open = self.menu.panel.is_playlist();
+        let timeline = &mut state.timeline;
+        timeline.chapters.clear();
+        if duration > 0.
+            && let Some(session) = &self.session
+        {
+            timeline.chapters.extend(
+                session
+                    .chapters
+                    .iter()
+                    .map(|(t, _)| t / duration)
+                    .filter(|&f| f > 0. && f < 1.),
+            );
+        }
+        let ratio = |time: f64| (duration > 0.).then(|| (time / duration).clamp(0., 1.));
+        (timeline.a, timeline.b) = match self.ab {
+            Loop::Off => (None, None),
+            Loop::Start(a) => (ratio(a), None),
+            Loop::Range(a, b) => (ratio(a), ratio(b)),
+        };
+        let row = self
+            .menu
+            .rows_cache
+            .as_ref()
+            .and_then(|rows| rows.get(self.menu.hovered.or(self.menu.focus)?));
+        let label = if let Some(row) = row {
+            row.choice
+                .path(&self.lib)
+                .and_then(|path| path.to_str())
+                .unwrap_or(&row.label)
+        } else if state.title.is_empty() {
+            self.interaction
+                .open_hover
+                .map_or("打开文件或文件夹", |target| target.label())
+        } else {
+            &state.title
+        };
+        if state.accessible_text != label {
+            label.clone_into(&mut state.accessible_text);
+        }
+    }
+
+    pub(super) fn preview_at(&mut self, fraction: f64, duration: f64) {
+        let f = fraction.clamp(0., 1.);
+        self.dirty |= self.preview.fraction != Some(f);
+        self.preview.fraction = Some(f);
+        if self.has_video()
+            && let Some(session) = &self.session
+        {
+            self.preview.request(&session.path, f * duration);
+        }
+    }
+
+    pub(super) fn surface_event(&mut self, event: SurfaceEvent, x: f64, y: f64) {
+        use SurfaceEvent::*;
+        if matches!(event, Up | Leave) && std::mem::take(&mut self.interaction.splitting) {
+            self.persist();
+        }
+        if event == Leave {
+            self.dirty |= self.interaction.open_hover.take().is_some();
+            self.dirty |= self.menu.hovered.take().is_some();
+            return;
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        if self.menu.panel == Panel::Closed {
+            match event {
+                Double => self.dispatch(Action::Fullscreen),
+                Context => self.dispatch(Action::Menu),
+                Move if self.session.is_none() => {
+                    let target = crate::view::OpenTarget::hit(self.size, x, y);
+                    self.dirty |= target != self.interaction.open_hover;
+                    self.interaction.open_hover = target;
+                }
+                _ => {}
+            }
+            return;
+        }
+        let layout = Layout::new(self);
+        if event == Double && layout.in_viewport(self, x) {
+            self.dispatch(Action::Fullscreen);
+            return;
+        }
+        if event == Down {
+            self.interaction.splitting = layout.split_hit(self, x);
+            self.interaction.split_click = self.interaction.splitting;
+            return;
+        }
+        if self.interaction.splitting && event == Move {
+            let width = self.size.0;
+            self.lib.playlist_width = ((width as f64 * (1. - x)).round() as u32)
+                .clamp(220, width.saturating_sub(250).clamp(220, 480));
+            self.dirty = true;
+            return;
+        }
+        let index = layout
+            .hit(x, y)
+            .filter(|&i| i < layout.capacity)
+            .map(|i| i + self.menu.scroll);
+        if event == Move {
+            self.dirty |= self.menu.hovered != index;
+            self.menu.hovered = index;
+            return;
+        }
+        self.cache_rows();
+        if let Some(i) = index
+            && let Some(row) = self.menu.rows_cache.as_ref().and_then(|rows| rows.get(i))
+            && row.enabled
+        {
+            match (event, &row.choice) {
+                (Context, _) => self.context_at(i),
+                (Double, Choice::Play(file)) if self.menu.panel == Panel::List => {
+                    self.pick(Choice::Play(*file))
+                }
+                (Range | Toggle, Choice::Play(file)) => {
+                    self.menu.focus = Some(i);
+                    self.select_file(*file, event);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn select_file(&mut self, file: usize, event: SurfaceEvent) {
+        let files = &self.lib.list().files;
+        let Some(path) = files.get(file) else {
+            return;
+        };
+        let m = &mut self.menu;
+        if event == SurfaceEvent::Range {
+            let anchor = m.anchor.unwrap_or(file).min(files.len() - 1);
+            m.marked = files[anchor.min(file)..=anchor.max(file)]
+                .iter()
+                .cloned()
+                .collect();
+        } else {
+            m.anchor = Some(file);
+            if event != SurfaceEvent::Toggle {
+                m.marked.clear();
+            }
+            if !m.marked.remove(path) {
+                m.marked.insert(path.clone());
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn context_at(&mut self, i: usize) {
+        let Some(row) = self.menu.rows_cache.as_ref().and_then(|rows| rows.get(i)) else {
+            return;
+        };
+        if let Some(mut panel) = row.choice.context(self.menu.panel) {
+            self.menu.focus = Some(i);
+            if let Panel::Item(file) = panel {
+                if !self.menu.marked.contains(&self.lib.list().files[file]) {
+                    self.select_file(file, SurfaceEvent::Down);
+                } else if self.menu.marked.len() > 1 {
+                    panel = Panel::Batch;
+                }
+            }
+            self.push_panel(panel);
+        }
+    }
+
+    pub(crate) fn playlist_key(&mut self, key: &str) -> bool {
+        if matches!(key, "menu" | "shift+f10")
+            && let Some(i) = self.menu.focus
+        {
+            self.context_at(i);
+            return true;
+        }
+        if self.menu.panel != Panel::List {
+            return false;
+        }
+        match key {
+            "ctrl+a" => {
+                self.menu.marked = self.lib.list().files.iter().cloned().collect();
+                if self.menu.focused_file().is_none()
+                    && let Some(rows) = &self.menu.rows_cache
+                    && let Some(i) = rows
+                        .iter()
+                        .position(|r| matches!(r.choice, Choice::Play(_)))
+                {
+                    self.menu.focus = Some(i);
+                    self.menu.fit(Layout::new(self).capacity);
+                }
+            }
+            "delete" => {
+                if let Some(i) = self.menu.focused_file()
+                    && self.menu.marked.contains(&self.lib.list().files[i])
+                {
+                    self.pick(Choice::RemoveMarked)
+                }
+            }
+            "shift+up" | "shift+down" => {
+                let Some(i) = self.menu.focus else {
+                    return true;
+                };
+                let j = if key == "shift+up" {
+                    i.saturating_sub(1)
+                } else {
+                    i + 1
+                };
+                if let Some(file) = self.menu.file_at(j) {
+                    if let Some(start) = self.menu.focused_file() {
+                        self.menu.anchor.get_or_insert(start);
+                    }
+                    self.select_file(file, SurfaceEvent::Range);
+                    self.menu.focus = Some(j);
+                    self.menu.fit(Layout::new(self).capacity);
+                }
+            }
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+}

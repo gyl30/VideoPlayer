@@ -7,23 +7,70 @@ function attachCanvas(send, read) {
         if (canvas.clientWidth && canvas.clientHeight)
             send({ Resize: [canvas.clientWidth, canvas.clientHeight] });
     }).observe(canvas);
-    canvas.onclick = e => send({ Pointer: [e.offsetX / canvas.clientWidth, e.offsetY / canvas.clientHeight] });
-    canvas.ondblclick = () => send("Fullscreen");
-    canvas.oncontextmenu = e => { e.preventDefault(); send("Menu"); };
-    canvas.onwheel = e => send({ Scroll: -e.deltaY });
-    let lastMotion = -Infinity;
-    let lastX, lastY;
-    document.onmousemove = e => {
-        if (e.clientX === lastX && e.clientY === lastY) return;
-        lastX = e.clientX;
-        lastY = e.clientY;
-        if (performance.now() - lastMotion > 100) {
-            lastMotion = performance.now();
-            send("Motion");
-        }
+    const position = e => [e.offsetX / canvas.clientWidth, e.offsetY / canvas.clientHeight];
+    const surface = (event, e) => send({ Surface: [event, ...position(e)] });
+    canvas.onpointerdown = e => {
+        if (e.button !== 0) return;
+        canvas.setPointerCapture(e.pointerId);
+        if (e.ctrlKey || e.shiftKey) surface(e.ctrlKey ? "Toggle" : "Range", e);
+        else surface("Down", e);
     };
-    seek.onmousemove = e => send({ Hover: e.offsetX / seek.clientWidth });
-    seek.onmouseleave = () => send("Leave");
+    canvas.onpointerup = e => { if (e.button === 0) surface("Up", e); };
+    canvas.onpointermove = e => surface("Move", e);
+    canvas.onpointerleave = canvas.onpointercancel = e => surface("Leave", e);
+    canvas.onclick = e => {
+        if (e.detail < 2 && !e.ctrlKey && !e.shiftKey) send({ Pointer: position(e) });
+    };
+    canvas.ondblclick = e => { if (!e.ctrlKey && !e.shiftKey) surface("Double", e); };
+    canvas.oncontextmenu = e => { e.preventDefault(); surface("Context", e); };
+    canvas.onwheel = e => send({ Scroll: -e.deltaY });
+
+    const footer = document.querySelector("footer");
+    footer.onpointerenter = () => send({ ControlsHover: true });
+    footer.onpointerleave = () => send({ ControlsHover: false });
+    footer.onfocusin = e => send({ ControlsFocus: e.target.matches(":focus-visible") });
+    footer.onfocusout = () => send({ ControlsFocus: false });
+    // WebKit 捕获指针后不会继续更新 range 的原生拖动值，统一按轨道坐标预览。
+    let drag = null;
+    const fraction = e => Math.min(1, Math.max(0, e.offsetX / seek.clientWidth));
+    const scrub = e => {
+        const value = fraction(e);
+        seek.valueAsNumber = value;
+        seek.style.setProperty("--fill", (value * 100) + "%");
+        send({ Scrub: value });
+    };
+    seek.onpointerdown = e => {
+        if (e.button !== 0 || seek.disabled || drag !== null) return;
+        e.preventDefault();
+        drag = e.pointerId;
+        seek.setPointerCapture(drag);
+        scrub(e);
+    };
+    seek.oninput = () => { if (drag === null) send({ Seek: seek.valueAsNumber }); };
+    seek.onpointermove = e => {
+        if (drag === e.pointerId) scrub(e);
+        else if (drag === null) send({ Hover: fraction(e) });
+    };
+    seek.onpointerup = e => {
+        if (drag !== e.pointerId || e.button !== 0) return;
+        scrub(e);
+        drag = null;
+        send("CommitSeek");
+    };
+    seek.onpointercancel = seek.onlostpointercapture = e => {
+        if (drag !== e.pointerId) return;
+        drag = null;
+        send("CancelSeek");
+    };
+    seek.onpointerleave = () => send("Leave");
+    window.addEventListener("blur", () => {
+        drag = null;
+        send("CancelSeek");
+        send("Leave");
+        send({ Surface: ["Leave", 0, 0] });
+        send({ ControlsHover: false });
+        send({ ControlsFocus: false });
+    });
     // 原生输入框接收输入法候选和粘贴，名称由画面上的列表对话框显示。
     const editor = document.querySelector("#name");
     const commit = () => {
@@ -37,18 +84,31 @@ function attachCanvas(send, read) {
         else editor.focus({ preventScroll: true });
     }).observe(editor, { attributes: true, attributeFilter: ["disabled"] });
 
-    const footer = document.querySelector("footer");
     document.onkeydown = e => {
         if (e.isComposing || e.altKey || e.metaKey) return;
+        // GTK 的反向 Tab 在 WebKit 中可能只有 code 能识别为 Tab。
+        const tab = e.key === "Tab" || e.code === "Tab" || e.key === "ISO_Left_Tab";
         if (footer.dataset.menu !== "true") {
-            if (e.key === "Tab") return;
+            if (tab) {
+                if (e.ctrlKey) return;
+                // WebKit 到达首尾后会把焦点移出页面，窗口内的按钮应能双向循环。
+                const controls = [...document.querySelectorAll("button:enabled,input:enabled")]
+                    .filter(node => node !== editor && node.getClientRects().length);
+                const first = controls[0], last = controls.at(-1);
+                if (first && (e.shiftKey ? e.target === first || e.target === document.body : e.target === last)) {
+                    e.preventDefault();
+                    (e.shiftKey ? last : first).focus();
+                }
+                return;
+            }
             if (e.target.closest("button") && ["Enter", " "].includes(e.key)) return;
             if (e.target.type === "range" && /^(Arrow|Home|End|Page)/.test(e.key)) return;
         }
         if (e.target === editor && !["Enter", "Escape", "Backspace"].includes(e.key)) return;
         e.preventDefault();
-        const key = e.key === " " ? "Space" : e.key.replace(/^Arrow/, "");
-        const name = e.ctrlKey ? "Ctrl+" + (e.shiftKey ? "Shift+" : "") + key.toUpperCase() : e.shiftKey && key === "Tab" ? "Shift+Tab" : key;
+        const key = tab ? "Tab" : e.key === " " ? "Space" : e.key === "ContextMenu" ? "Menu" : e.key.replace(/^Arrow/, "");
+        const shift = e.shiftKey && (e.ctrlKey || ["Tab", "F10", "Up", "Down"].includes(key));
+        const name = (e.ctrlKey ? "Ctrl+" : "") + (shift ? "Shift+" : "") + (e.ctrlKey ? key.toUpperCase() : key);
         send({ Key: [name, !e.ctrlKey && e.key.length === 1 ? e.key : ""] });
     };
 

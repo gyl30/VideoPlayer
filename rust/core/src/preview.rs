@@ -45,6 +45,7 @@ impl Worker {
 }
 #[derive(Default)]
 pub struct Preview {
+    pub fraction: Option<f64>,
     worker: Option<Worker>,
     target: Option<Request>,
     pub image: Option<(u64, Picture)>,
@@ -54,10 +55,16 @@ impl Preview {
         *self = Self::default()
     }
     pub fn request(&mut self, path: &Path, t: f64) {
-        let target = (path.to_owned(), t as u64);
-        if self.target.as_ref() == Some(&target) {
+        let second = t.round() as u64;
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|(file, time)| file == path && *time == second)
+        {
             return;
         }
+        let target = (path.to_owned(), second);
+        self.image = None;
         let worker = self.worker.get_or_insert_with(Worker::start);
         let _ = worker.request.send(target.clone());
         self.target = Some(target);

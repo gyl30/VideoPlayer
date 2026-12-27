@@ -1,3 +1,4 @@
+mod interaction;
 mod picker;
 use crate::{
     Action, Frame, State,
@@ -56,6 +57,7 @@ pub struct Player {
     pub(crate) desktop: Desktop,
     pub(crate) window_request: Option<crate::WindowRequest>,
     dialog: Option<mpsc::Receiver<picker::Selection>>,
+    pub(crate) interaction: interaction::Interaction,
     last_motion: Instant,
     last_save: Instant,
     start_at: StartFrom,
@@ -98,6 +100,7 @@ impl Player {
             preview: Preview::default(),
             size: (960, 540),
             dialog: None,
+            interaction: Default::default(),
             last_motion: Instant::now(),
             last_save: Instant::now(),
             start_at: StartFrom::Beginning,
@@ -157,6 +160,8 @@ impl Player {
     }
     fn sync(&mut self) {
         let (pos, dur) = self.times();
+        let pos = self.interaction.scrub.map_or(pos, |f| f * dur);
+        self.sync_surface(dur);
         let paused = self.session.as_ref().is_some_and(|s| s.paused);
         let editing = self.text_input();
         let video = self.has_video();
@@ -188,7 +193,11 @@ impl Player {
         state.rate = format!("{}×", SPEEDS[self.lib.speed]);
         state.controls = !state.fullscreen
             || self.last_motion.elapsed() < Duration::from_secs(3)
-            || self.menu.panel != Panel::Closed;
+            || self.menu.panel != Panel::Closed
+            || state.focus.is_some()
+            || self.interaction.controls_hover
+            || self.interaction.controls_focus
+            || self.interaction.scrub.is_some();
         state.editing = editing;
     }
     pub(crate) fn has_video(&self) -> bool {
@@ -251,8 +260,10 @@ impl Player {
         self.menu.rows_cache = None;
         self.save();
         self.session = None;
+        self.hint = None;
         self.playing_list = None;
         self.ab = Loop::Off;
+        self.interaction.scrub = None;
         self.preview.clear();
         self.state.title.clear();
         self.dirty = true;
@@ -553,29 +564,59 @@ impl Player {
         use Action::*;
         let (t, d) = self.times();
         self.last_motion = Instant::now();
-        if matches!(a, Pointer(..) | Seek(_) | Volume(_)) {
+        if matches!(a, Pointer(..) | Seek(_) | Scrub(_) | Volume(_)) {
             self.state.focus = None;
         }
         if !matches!(
             a,
-            Motion | Hint(_) | Hover(_) | Leave | Scroll(_) | Pointer(..) | Key(_)
+            Motion
+                | Hint(_)
+                | Hover(_)
+                | Leave
+                | Scroll(_)
+                | Pointer(..)
+                | Key(_)
+                | Surface(..)
+                | ControlsHover(_)
+                | ControlsFocus(_)
+                | Scrub(_)
+                | CancelSeek
         ) {
             self.menu.rows_cache = None
         }
         match a {
             Hint(c) if self.menu.panel == Panel::Closed => self.toast(c.tooltip(&self.state)),
             Hint(_) => {}
+            Surface(player_ui::SurfaceEvent::Move, ..)
+                if self.menu.panel == Panel::Closed && self.session.is_some() =>
+            {
+                self.state.controls = true;
+                return;
+            }
             Motion => {
                 self.state.controls = true;
                 return;
             }
-            Hover(frac) if frac.is_finite() && self.has_video() => {
-                if let Some(s) = &self.session
+            ControlsHover(over) => self.interaction.controls_hover = over,
+            ControlsFocus(focused) => self.interaction.controls_focus = focused,
+            Surface(event, x, y) => self.surface_event(event, x, y),
+            Scrub(f) if f.is_finite() && d > 0. => {
+                self.interaction.scrub = Some(f.clamp(0., 1.));
+                self.preview_at(f, d);
+            }
+            Scrub(_) => {}
+            CommitSeek | CancelSeek => {
+                if let Some(f) = self.interaction.scrub.take()
+                    && matches!(a, CommitSeek)
                     && d > 0.
                 {
-                    self.preview.request(&s.path, frac.clamp(0., 1.) * d)
+                    self.seek(f * d);
                 }
+                self.preview.clear();
+                self.dirty = true;
             }
+            Hover(frac) if frac.is_finite() && d > 0. => self.preview_at(frac, d),
+            Leave if self.interaction.scrub.is_some() => {}
             Leave => {
                 self.preview.clear();
                 self.dirty = true
@@ -599,7 +640,7 @@ impl Player {
                 self.toast(self.lib.order.label());
             }
             Chapter(next) => self.chapter(next),
-            ExitFullscreen => self.state.fullscreen = false,
+            ExitFullscreen => self.set_fullscreen(false),
             SubtitleDelay(delta) => self.shift(false, delta),
             AudioDelay(delta) => self.shift(true, delta),
             OpenMenu => self.show(Panel::OpenMedia),
@@ -660,7 +701,7 @@ impl Player {
             Menu => self.show(Panel::Main),
             Fullscreen => {
                 if self.state.fullscreen || self.has_video() {
-                    self.state.fullscreen = !self.state.fullscreen
+                    self.set_fullscreen(!self.state.fullscreen)
                 }
             }
             Key(k) => self.key(&k),

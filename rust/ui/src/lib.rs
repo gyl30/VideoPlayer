@@ -1,17 +1,38 @@
 //! 各前端共享的界面模型。与解码管道、平台窗口和具体控件无关。
 mod actions;
-pub use actions::Action;
+pub use actions::{Action, SurfaceEvent};
 mod controls;
 mod icons;
 pub mod layout;
 pub mod shortcuts;
 mod theme;
+pub mod title;
 pub use controls::*;
 pub use icons::Icon;
 use serde::Serialize;
 pub use theme::{Colors, palette};
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
+pub struct Timeline {
+    pub chapters: Vec<f64>,
+    pub a: Option<f64>,
+    pub b: Option<f64>,
+}
+
+impl Timeline {
+    pub fn markers(&self) -> impl Iterator<Item = (f64, &'static str)> + '_ {
+        self.chapters
+            .iter()
+            .map(|&t| (t, ""))
+            .chain(self.a.map(|t| (t, "A")))
+            .chain(self.b.map(|t| (t, "B")))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Default, PartialEq)]
 pub struct State {
+    pub timeline: Timeline,
+    pub playlist_open: bool,
+    pub accessible_text: String,
     pub title: String,
     pub elapsed: String,
     pub duration: String,
@@ -36,6 +57,13 @@ pub struct State {
     pub focus: Option<Control>,
 }
 impl State {
+    pub fn window_title(&self) -> String {
+        if self.title.is_empty() {
+            "VideoPlayer · 视频播放器".into()
+        } else {
+            format!("{} - VideoPlayer", self.title)
+        }
+    }
     pub fn times(&self) -> (&str, &str) {
         (&self.elapsed, &self.duration)
     }

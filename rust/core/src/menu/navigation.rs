@@ -7,6 +7,8 @@ pub(crate) struct Menu {
     pub panel: Panel,
     pub rows_cache: Option<Vec<Row>>,
     pub scroll: usize,
+    pub hovered: Option<usize>,
+    pub anchor: Option<usize>,
     pub focus: Option<usize>,
     pub draft: String,
     pub cleared_history: crate::library::ClearedHistory,
@@ -14,6 +16,15 @@ pub(crate) struct Menu {
     stack: Vec<(Panel, usize, Option<usize>)>,
 }
 impl Menu {
+    pub fn file_at(&self, row: usize) -> Option<usize> {
+        match self.rows_cache.as_ref()?.get(row)?.choice {
+            Choice::Play(index) if self.panel == Panel::List => Some(index),
+            _ => None,
+        }
+    }
+    pub fn focused_file(&self) -> Option<usize> {
+        self.file_at(self.focus?)
+    }
     pub fn nested(&self) -> bool {
         !self.stack.is_empty()
     }
@@ -33,10 +44,11 @@ impl Player {
         } else {
             panel
         };
-        self.menu = Menu::default();
+        self.replace_panel(target);
         self.enter(target);
     }
     fn enter(&mut self, panel: Panel) {
+        self.menu.hovered = None;
         self.menu.panel = panel;
         self.menu.rows_cache = None;
         self.menu.scroll = 0;
@@ -64,14 +76,14 @@ impl Player {
                         )
                 })
                 .or_else(|| rows.iter().position(|r| r.enabled));
+            self.menu.rows_cache = Some(rows);
             if let Some(i) = index {
                 self.menu.reveal(i, Layout::new(self).capacity);
             }
-            self.menu.rows_cache = Some(rows);
         }
         self.dirty = true;
     }
-    pub(super) fn push_panel(&mut self, panel: Panel) {
+    pub(crate) fn push_panel(&mut self, panel: Panel) {
         let m = &mut self.menu;
         if m.panel != Panel::Closed {
             m.stack.push((m.panel, m.scroll, m.focus));
@@ -88,6 +100,11 @@ impl Player {
             self.show(Panel::Closed);
         }
     }
+    fn select_focused_file(&mut self) {
+        if let Some(file) = self.menu.focused_file() {
+            self.select_file(file, player_ui::SurfaceEvent::Down);
+        }
+    }
     pub(crate) fn page(&mut self, down: bool) {
         self.cache_rows();
         let count = self.menu.rows_cache.as_ref().unwrap().len();
@@ -102,6 +119,7 @@ impl Player {
         if next == page {
             return;
         }
+        self.menu.hovered = None;
         self.menu.scroll = next * cap;
         self.menu.focus = self
             .menu
@@ -114,9 +132,10 @@ impl Player {
             .take(cap)
             .find(|(_, r)| r.enabled)
             .map(|(i, _)| i);
+        self.select_focused_file();
         self.dirty = true;
     }
-    fn cache_rows(&mut self) {
+    pub(crate) fn cache_rows(&mut self) {
         if self.menu.rows_cache.is_none() {
             self.menu.rows_cache = Some(self.rows())
         }
@@ -125,8 +144,12 @@ impl Player {
         if self.menu.panel == Panel::Closed {
             return false;
         }
-        let cap = Layout::new(self).capacity;
         self.cache_rows();
+        let cap = Layout::new(self).capacity;
+        self.menu.hovered = None;
+        if self.playlist_key(key) {
+            return true;
+        }
         let m = &mut self.menu;
         let rows = m.rows_cache.as_ref().unwrap();
         match key {
@@ -171,6 +194,7 @@ impl Player {
                     .find(|&i| rows[i].enabled);
                 if let Some(i) = next {
                     m.reveal(i, cap);
+                    self.select_focused_file();
                 }
             }
             "enter" | "return" | "space" | " " | "right" => {

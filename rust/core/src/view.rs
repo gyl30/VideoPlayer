@@ -1,51 +1,117 @@
+mod empty;
+mod info;
+mod menu;
+mod title;
 use crate::{Frame, Player, engine::Picture, menu::Panel, player::clock};
 use anyhow::Result;
 use cairo::{Context, Format, ImageSurface};
+pub(crate) use empty::OpenTarget;
 use pangocairo::{
     functions::{create_layout, show_layout},
     pango,
 };
 use std::path::Path;
+pub use title::TitleBar;
+
+fn overlay_bottom(p: &Player) -> f64 {
+    let inset = if p.state.fullscreen {
+        player_ui::layout::BAR_HEIGHT
+    } else {
+        0
+    };
+    p.size.1.saturating_sub(inset).max(1) as f64
+}
 
 pub struct Layout {
     pub capacity: usize,
-    x: f64,
+    pub(crate) x: f64,
     w: f64,
     h: f64,
+    surface_height: f64,
     row: f64,
+    top: f64,
+    offset: f64,
 }
 impl Layout {
     pub fn new(p: &Player) -> Self {
-        let (width, height) = (p.size.0 as f64, p.size.1 as f64);
-        let w = width.min(match p.menu.panel {
-            Panel::List
-            | Panel::Batch
-            | Panel::Manage
-            | Panel::Item(_)
-            | Panel::ListActions(_)
-            | Panel::TransferTo(..) => p.lib.playlist_width as f64,
+        Self::for_menu(p, &p.menu)
+    }
+    fn for_menu(p: &Player, menu: &crate::menu::Menu) -> Self {
+        let (width, height) = (p.size.0 as f64, overlay_bottom(p));
+        let popup = matches!(
+            menu.panel,
+            Panel::Main
+                | Panel::OpenMedia
+                | Panel::Speed
+                | Panel::Theme
+                | Panel::Order
+                | Panel::Picture
+                | Panel::Audio
+                | Panel::Sub
+        );
+        let w = width.min(match menu.panel {
+            Panel::Name(_) => 340.,
+            panel if panel.is_playlist() => {
+                (p.lib.playlist_width as f64).min((width - 250.).max(220.))
+            }
+            Panel::Main => 250.,
+            Panel::Speed => 168.,
+            _ if popup => 264.,
             _ => 340.,
         });
-        let row = if height >= 540. { 32. } else { 27. };
-        let capacity = ((height - 86.) / row).floor().max(1.) as usize;
+        let mut row = if height >= 540. { 32. } else { 27. };
+        let mut top = 0.;
+        let mut capacity = ((height - 86.) / row).floor().max(1.) as usize;
+        if popup && let Some(rows) = &menu.rows_cache {
+            row = if menu.panel == Panel::Main && height >= 440. {
+                30.
+            } else {
+                28.
+            };
+            let count = rows.len().max(1);
+            let needed = 50. + count as f64 * row;
+            if needed <= height {
+                top = height - needed;
+                capacity = count;
+            } else {
+                capacity = ((height - 86.) / row).floor().max(1.) as usize;
+            }
+        }
+        let offset = if p.state.fullscreen && menu.panel.is_playlist() {
+            p.interaction.offset() * w
+        } else {
+            0.
+        };
         Self {
             capacity,
             x: width - w,
             w,
             h: height,
+            surface_height: p.size.1 as f64,
             row,
+            top,
+            offset,
         }
+    }
+    pub fn in_viewport(&self, p: &Player, x: f64) -> bool {
+        p.menu.panel == Panel::List && !p.state.fullscreen && x * (p.size.0 as f64) < self.x - 6.
+    }
+    pub fn split_hit(&self, p: &Player, x: f64) -> bool {
+        p.menu.panel.is_playlist()
+            && !p.state.fullscreen
+            && (x * p.size.0 as f64 - self.x + 3.).abs() <= 5.
     }
     pub fn back_hit(&self, x: f64, y: f64) -> bool {
-        (0.0..44.).contains(&(x * (self.x + self.w) - self.x)) && y * self.h < 44.
+        (0.0..44.).contains(&(x * (self.x + self.w) - self.x - self.offset))
+            && (self.top..self.top + 44.).contains(&(y * self.surface_height))
     }
     pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
-        let x = x * (self.x + self.w) - self.x;
-        let y = y * self.h;
-        if x < 0. || y < 44. {
+        let x = x * (self.x + self.w) - self.x - self.offset;
+        let y = y * self.surface_height - self.top;
+        if !(0.0..=self.w).contains(&x) || !(44. ..self.h - self.top).contains(&y) {
             return None;
         }
-        if y >= self.h - 40. {
+        if y >= 44. + self.row * self.capacity as f64 && y >= self.h - self.top - 40. {
             return Some(self.capacity + (3. * x / self.w) as usize);
         }
         let i = ((y - 44.) / self.row) as usize;
@@ -57,6 +123,14 @@ struct Canvas {
     layout: pango::Layout,
 }
 impl Canvas {
+    fn new(canvas: &ImageSurface) -> Result<Self> {
+        let cr = Context::new(canvas)?;
+        let layout = create_layout(&cr);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+        layout.set_single_paragraph_mode(true);
+        Ok(Self { cr, layout })
+    }
+
     fn color(&self, rgb: u32) {
         self.cr.set_source_rgb(
             (rgb >> 16) as f64 / 255.,
@@ -69,10 +143,13 @@ impl Canvas {
         self.cr.rectangle(x, y, w, h);
         let _ = self.cr.fill();
     }
-    fn text(&self, text: &str, x: f64, y: f64, width: f64, px: f64, color: u32) {
+    fn set_font_size(&self, px: f64) {
         let mut font = pango::FontDescription::from_string("Noto Sans CJK SC, sans-serif");
         font.set_absolute_size(px * pango::SCALE as f64);
         self.layout.set_font_description(Some(&font));
+    }
+    fn text(&self, text: &str, x: f64, y: f64, width: f64, px: f64, color: u32) {
+        self.set_font_size(px);
         self.layout
             .set_width((width.max(1.) * pango::SCALE as f64) as i32);
         self.layout.set_text(text);
@@ -156,209 +233,27 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         return Ok(frame(width, height, &pic.bgra));
     }
     let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
-    let cr = Context::new(&canvas)?;
-    let layout = create_layout(&cr);
-    layout.set_ellipsize(pango::EllipsizeMode::End);
-    layout.set_single_paragraph_mode(true);
-    let c = Canvas { cr, layout };
-    let colors = p.state.colors();
-    let (bg, fg, accent, hover) = crate::palette(&p.lib.theme);
-    c.block(0., 0., w, h, 0x0e0f11);
-    if let Some(s) = &p.session {
-        if let Some(pic) = &s.picture
-            && !p.opts.audio_only
-        {
-            c.picture(pic, w, h, p.fit)?;
-        } else {
-            c.text(
-                if s.ready {
-                    "♫  正在播放音频"
-                } else {
-                    "正在打开…"
-                },
-                w * 0.12,
-                h * 0.43,
-                w * 0.76,
-                18.,
-                0x28d588,
-            );
-            c.text(&p.state.title, w * 0.12, h * 0.52, w * 0.76, 24., 0xeeeeee);
-        }
-        if p.info {
-            let mut lines = vec![
-                p.state.title.clone(),
-                format!("{} / {}", p.state.elapsed, p.state.duration),
-            ];
-            if let Some(pic) = &s.picture {
-                lines.push(format!("{} × {}", pic.width, pic.height))
-            }
-            lines.extend(s.details.clone());
-            c.block(
-                16.,
-                16.,
-                w.min(460.) - 32.,
-                lines.len() as f64 * 26. + 20.,
-                0x141619,
-            );
-            for (i, l) in lines.iter().enumerate() {
-                c.text(
-                    l,
-                    30.,
-                    40. + i as f64 * 26.,
-                    w.min(460.) - 60.,
-                    14.,
-                    0xffffff,
-                )
-            }
-        }
+    let c = Canvas::new(&canvas)?;
+    let split = p.menu.panel.is_playlist() && !p.state.fullscreen;
+    let viewport = if split {
+        (Layout::new(p).x - 6.).max(1.)
     } else {
-        let x = w * 0.5 - 112.;
-        let y = h * 0.48;
-        c.color(0x20cb7a);
-        c.cr.move_to(x, y - 24.);
-        c.cr.line_to(x + 36., y);
-        c.cr.line_to(x, y + 24.);
-        c.cr.close_path();
-        c.cr.fill()?;
-        c.text("VideoPlayer", x + 52., y, 230., 29., 0xffffff);
-        c.text(
-            "点击打开文件，或拖入媒体和文件夹",
-            w * 0.5 - 124.,
-            y + 58.,
-            285.,
-            15.,
-            0xb1b7bf,
-        );
-    }
-    if let Some((t, pic)) = &p.preview.image {
-        let pw = w.min(216.);
-        let ph = pw * 9. / 16.;
-        c.cr.save()?;
-        c.cr.translate((w - pw) * 0.5, h - ph - 42.);
-        c.block(0., 0., pw, ph + 30., 0x151719);
-        c.picture(pic, pw, ph, 0)?;
-        let mut label = clock(*t as f64);
-        if let Some(s) = &p.session
-            && let Some(i) = s.chapter_at(*t as f64)
-        {
-            label.push_str("  ");
-            label.push_str(&s.chapters[i].1);
-        }
-        c.text(&label, 10., ph + 15., pw - 20., 14., 0xffffff);
-        c.cr.restore()?;
-    }
+        w
+    };
+    c.cr.save()?;
+    c.cr.rectangle(0., 0., viewport, h);
+    c.cr.clip();
+    c.media(p, viewport, h)?;
+    c.cr.restore()?;
+    let h = overlay_bottom(p);
     if p.menu.panel != Panel::Closed {
-        let l = Layout::new(p);
-        if p.menu.rows_cache.is_none() {
-            p.menu.rows_cache = Some(p.rows())
-        }
-        let rows = p.menu.rows_cache.as_ref().unwrap();
-        p.menu.scroll = p
-            .menu
-            .scroll
-            .min(rows.len().saturating_sub(1) / l.capacity * l.capacity);
-        let title = match p.menu.panel {
-            Panel::OpenMedia => "打开媒体",
-            Panel::Cleared => "最近播放",
-            Panel::ConfirmClear => "清空播放历史？",
-            Panel::Main => "更多",
-            Panel::Speed => "播放速度",
-            Panel::List => &p.lib.list().name,
-            Panel::Manage => "管理播放列表",
-            Panel::Batch => "批量管理文件",
-            Panel::ListActions(i) => &p.lib.lists[i].name,
-            Panel::TransferTo(crate::library::Transfer::Copy, _) => "复制到播放列表",
-            Panel::TransferTo(crate::library::Transfer::Move, _) => "移动到播放列表",
-            Panel::Delete(_) => "删除播放列表",
-            Panel::Name(_) => "播放列表名称",
-            Panel::History => "最近播放",
-            Panel::Chapters => "章节",
-            Panel::Audio => "音轨",
-            Panel::Sub => "字幕",
-            Panel::Order => "播放顺序",
-            Panel::Theme => "界面风格",
-            Panel::Help => "快捷键说明",
-            Panel::Picture => "画面",
-            Panel::Item(_) => "管理文件",
-            Panel::Closed => unreachable!(),
-        };
-        c.block(l.x, 0., l.w, h, bg);
-        c.block(l.x, 0., 2., h, accent);
-        let inset = if p.menu.nested() {
-            c.text("‹", l.x + 14., 20., 30., 26., fg);
-            44.
-        } else {
-            16.
-        };
-        c.text(title, l.x + inset, 22., l.w - inset - 52., 17., accent);
-        c.text("×", w - 32., 22., 30., 22., fg);
-        if rows.is_empty() {
-            c.text("暂无可用条目", l.x + 16., 70., l.w - 32., 14., fg)
-        }
-        for (i, row) in rows.iter().skip(p.menu.scroll).take(l.capacity).enumerate() {
-            let y = 44. + l.row * i as f64;
-            let selected = row.selected;
-            let focused = p.menu.focus == Some(i + p.menu.scroll) && row.enabled;
-            let destructive = matches!(
-                row.choice,
-                crate::menu::Choice::Clear { .. }
-                    | crate::menu::Choice::DropList(_)
-                    | crate::menu::Choice::Show(Panel::ConfirmClear)
-            );
-            if selected {
-                c.block(l.x + 6., y, l.w - 12., l.row, hover)
-            }
-            if focused {
-                c.color(accent);
-                c.cr.set_line_width(2.);
-                c.cr.rectangle(l.x + 7., y + 1., l.w - 14., l.row - 2.);
-                c.cr.stroke()?;
-            }
-            if selected {
-                c.text("✓", l.x + 14., y + l.row / 2., 20., 14., accent);
-            }
-            let indent = if selected { 36. } else { 16. };
-            let has_context = row.choice.context(p.menu.panel).is_some();
-            c.text(
-                &row.label,
-                l.x + indent,
-                y + l.row / 2.,
-                l.w - indent - if has_context { 54. } else { 16. },
-                14.,
-                if !row.enabled && !matches!(row.choice, crate::menu::Choice::Note) {
-                    colors.disabled
-                } else if destructive {
-                    colors.danger
-                } else if selected {
-                    accent
-                } else {
-                    fg
-                },
-            );
-            if has_context {
-                c.text("•••", w - 38., y + l.row / 2., 32., 15., fg)
-            }
-        }
-        let pages = rows.len().div_ceil(l.capacity).max(1);
-        if pages > 1 {
-            for (i, text) in [
-                "‹ 上页".into(),
-                format!("{} / {pages}", p.menu.scroll / l.capacity + 1),
-                "下页 ›".into(),
-            ]
-            .iter()
-            .enumerate()
-            {
-                c.text(
-                    text,
-                    l.x + 16. + i as f64 * l.w / 3.,
-                    h - 20.,
-                    l.w / 3. - 16.,
-                    13.,
-                    fg,
-                );
-            }
-        }
+        p.cache_rows();
+        c.menu(p, &p.menu, w, h)?;
+    } else if let Some(menu) = &p.interaction.closing {
+        c.menu(p, menu, w, h)?;
+    }
+    if let Some(fraction) = p.preview.fraction {
+        c.preview(p, w, h, fraction)?;
     }
     if let Some((msg, _)) = &p.hint {
         let width = (msg.chars().count() as f64 * 16. + 32.).min(w - 24.);
@@ -400,5 +295,71 @@ fn frame_preserves_rgb_and_forces_opaque_alpha() {
         {
             assert_eq!(*b, [a[2], a[1], a[0], 255]);
         }
+    }
+}
+
+impl Canvas {
+    fn media(&self, p: &Player, w: f64, h: f64) -> Result<()> {
+        let c = self;
+        let accent = p.state.colors().accent;
+        c.block(0., 0., w, h, 0x000000);
+        if let Some(s) = &p.session {
+            if let Some(pic) = &s.picture
+                && !p.opts.audio_only
+            {
+                c.picture(pic, w, h, p.fit)?;
+            } else {
+                c.text(
+                    if s.ready {
+                        "♫  正在播放音频"
+                    } else {
+                        "正在打开…"
+                    },
+                    w * 0.12,
+                    h * 0.43,
+                    w * 0.76,
+                    18.,
+                    accent,
+                );
+                c.text(&p.state.title, w * 0.12, h * 0.52, w * 0.76, 24., 0xeeeeee);
+            }
+            if p.info {
+                self.info(p, s, w);
+            }
+        } else {
+            self.empty(p, w, h)?;
+        }
+        Ok(())
+    }
+
+    fn preview(&self, p: &Player, w: f64, bottom: f64, fraction: f64) -> Result<()> {
+        let edge = player_ui::layout::TIME_GUTTER as f64;
+        let x = edge + fraction * (w - 2. * edge);
+        let t = (fraction * p.times().1).round();
+        let mut label = clock(t);
+        if let Some(s) = &p.session
+            && let Some(i) = s.chapter_at(t)
+        {
+            label.push_str("  ");
+            label.push_str(&s.chapters[i].1);
+        }
+        let tw = if label.len() > 8 { 212. } else { 80. };
+        let tw = w.min(tw);
+        let left = |width: f64| (x - width * 0.5).clamp(0., w - width);
+        self.block(left(tw), bottom - 24., tw, 24., 0x1f1f1f);
+        self.layout.set_alignment(pango::Alignment::Center);
+        self.text(&label, left(tw) + 4., bottom - 12., tw - 8., 13., 0xf2f2f2);
+        self.layout.set_alignment(pango::Alignment::Left);
+        if let Some((_, pic)) = &p.preview.image {
+            let pw = w.min(212.).min(((bottom - 30.) * 16. / 9.).max(1.));
+            let ph = pw * 9. / 16.;
+            self.cr.save()?;
+            self.cr.translate(left(pw), bottom - ph - 26.);
+            self.block(0., 0., pw, ph, 0x1f1f1f);
+            self.cr.translate(1., 1.);
+            self.picture(pic, (pw - 2.).max(1.), (ph - 2.).max(1.), 0)?;
+            self.cr.restore()?;
+        }
+        Ok(())
     }
 }

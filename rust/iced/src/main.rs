@@ -1,21 +1,47 @@
+mod title;
 use iced::{
     ContentFit, Element, Event, Fill, Point, Size, Subscription, Task, Theme, event, keyboard,
     mouse, time,
-    widget::{button, column, container, image, mouse_area, row, slider, text, tooltip},
+    widget::{
+        button, column, container, image, mouse_area, opaque, pin, row, slider, stack, text,
+        tooltip,
+    },
     window,
 };
-use player_core::{Action, Control, Player, ui};
+use player_accessibility::{Bridge, Command as Accessible};
+use player_core::{
+    Action, Control, Player,
+    ui::{self, SurfaceEvent},
+};
 use std::time::Duration;
 
 const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
 
+fn rgb(color: u32) -> iced::Color {
+    let [_, r, g, b] = color.to_be_bytes();
+    iced::Color::from_rgb8(r, g, b)
+}
+
+fn track(theme: &Theme, status: slider::Status, colors: ui::Colors, seek: bool) -> slider::Style {
+    let mut style = slider::default(theme, status).with_circular_handle(if seek { 7. } else { 5. });
+    style.rail.backgrounds = (rgb(colors.accent).into(), rgb(colors.slider_groove).into());
+    style.handle.background = iced::Color::WHITE.into();
+    style.handle.border_color = rgb(colors.accent);
+    style.handle.border_width = if seek { 2. } else { 0. };
+    style
+}
+
 struct Viewer {
     player: Player,
+    access: Bridge,
+    caption: title::Caption,
+    window: Option<window::Id>,
     icons: std::cell::RefCell<std::collections::HashMap<ui::Icon, image::Handle>>,
     frame: Option<image::Handle>,
     size: Size,
     cursor: Point,
     wayland: bool,
+    mods: keyboard::Modifiers,
 }
 
 #[derive(Debug, Clone)]
@@ -24,20 +50,57 @@ enum Message {
     Opened(window::Id, Size),
     Wayland(bool),
     Resize(Size),
-    Cursor(Point),
-    Click,
+    Maximized(bool),
+    Title(ui::title::Button),
+    Surface(SurfaceEvent, Option<Point>),
+    Modifiers(keyboard::Modifiers),
+    Focus(bool),
+    Blur,
     Key(String, Option<String>),
     Send(Action),
 }
 
-fn events(event: Event, _: event::Status, id: window::Id) -> Option<Message> {
+fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::Opened { size, .. }) => Some(Message::Opened(id, size)),
         Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
         Event::Window(window::Event::FileDropped(path)) => {
             Some(Message::Send(Action::Files(vec![path])))
         }
-        Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Cursor(position)),
+        Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
+        Event::Mouse(mouse::Event::CursorLeft) => Some(Message::Surface(
+            SurfaceEvent::Leave,
+            Some(Point::new(-1., -1.)),
+        )),
+        // 同一批次内的修饰键、移动和按下/松开必须按顺序消费。MouseArea 使用批次末尾的坐标。
+        Event::Mouse(mouse::Event::CursorMoved { position })
+        | Event::Touch(iced::touch::Event::FingerMoved { position, .. }) => {
+            Some(Message::Surface(SurfaceEvent::Move, Some(position)))
+        }
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            Some(Message::Surface(SurfaceEvent::Down, None))
+        }
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+            Some(Message::Surface(SurfaceEvent::Context, None))
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::Surface(SurfaceEvent::Up, None))
+        }
+        Event::Touch(iced::touch::Event::FingerPressed { position, .. }) => {
+            Some(Message::Surface(SurfaceEvent::Down, Some(position)))
+        }
+        Event::Touch(iced::touch::Event::FingerLifted { position, .. }) => {
+            Some(Message::Surface(SurfaceEvent::Up, Some(position)))
+        }
+        Event::Touch(iced::touch::Event::FingerLost { .. }) => Some(Message::Blur),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => Some(Message::Modifiers(mods)),
+        Event::Keyboard(keyboard::Event::KeyPressed { .. })
+        | Event::Mouse(mouse::Event::WheelScrolled { .. })
+            if status == event::Status::Captured =>
+        {
+            Some(Message::Send(Action::CommitSeek))
+        }
         Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
             let (mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. }) =
                 delta;
@@ -76,17 +139,34 @@ impl Viewer {
     fn new() -> Self {
         Self {
             player: Player::new("iced"),
+            access: Bridge::default(),
+            caption: Default::default(),
+            window: None,
             frame: None,
             icons: Default::default(),
             size: Size::new(1000., 650.),
             cursor: Point::ORIGIN,
             wayland: false,
+            mods: keyboard::Modifiers::default(),
+        }
+    }
+
+    fn window_action(&self, button: ui::title::Button) -> Task<Message> {
+        use ui::title::Button::*;
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        match button {
+            Minimize => window::minimize(id, true),
+            Maximize => window::toggle_maximize(id),
+            Close => window::close(id),
         }
     }
 
     fn video_height(&self) -> f32 {
         (self.size.height
-            - if self.player.state().controls {
+            - self.header_height()
+            - if self.player.state().controls && !self.player.state().fullscreen {
                 BAR
             } else {
                 0.
@@ -101,7 +181,14 @@ impl Viewer {
             Message::Tick => {
                 self.player
                     .resize(self.size.width as u32, self.video_height() as u32);
+                let title = (!was_full).then_some(self.caption.window.maximized);
+                match self.access.update(self.player.state(), title) {
+                    Some(Accessible::Player(action)) => self.player.dispatch(action),
+                    Some(Accessible::Window(button)) => return self.window_action(button),
+                    None => {}
+                }
                 self.player.tick();
+                self.refresh_header();
                 match self.player.take_window_request() {
                     Some(player_core::WindowRequest::Raise) => {
                         return window::oldest().and_then(|id| {
@@ -123,19 +210,65 @@ impl Viewer {
             }
             Message::Opened(id, size) => {
                 self.size = size;
-                return window::run(id, |w| Message::Wayland(player_core::is_wayland(w)));
+                self.window = Some(id);
+                return Task::batch([
+                    window::run(id, |w| Message::Wayland(player_core::is_wayland(w))),
+                    window::is_maximized(id).map(Message::Maximized),
+                ]);
             }
             Message::Wayland(wayland) => self.wayland = wayland,
-            Message::Resize(size) => self.size = size,
-            Message::Cursor(pos) => {
-                self.cursor = pos;
-                self.player.dispatch(Action::Motion);
+            Message::Resize(size) => {
+                self.size = size;
+                if let Some(id) = self.window {
+                    return window::is_maximized(id).map(Message::Maximized);
+                }
             }
-            Message::Click => {
-                self.player.dispatch(Action::Pointer(
-                    (self.cursor.x / self.size.width).into(),
-                    (self.cursor.y / self.video_height()).into(),
-                ));
+            Message::Maximized(value) => self.caption.window.maximized = value,
+            Message::Title(button) => {
+                if self.resize_edge().is_none() {
+                    return self.window_action(button);
+                }
+            }
+            Message::Modifiers(mods) => self.mods = mods,
+            Message::Surface(kind, position) => {
+                if let Some(position) = position {
+                    self.cursor = position;
+                }
+                if kind == SurfaceEvent::Down
+                    && let Some(id) = self.window
+                    && let Some(task) = self.press_header(id)
+                {
+                    return task;
+                }
+                if kind == SurfaceEvent::Move
+                    && let Some(id) = self.window
+                    && self.caption.start_drag(self.cursor)
+                {
+                    return window::drag(id);
+                }
+                if matches!(kind, SurfaceEvent::Up | SurfaceEvent::Leave) {
+                    self.caption.release();
+                }
+                let in_video = self.cursor.y >= self.header_height()
+                    && (!self.player.state().controls || self.cursor.y < self.size.height - BAR);
+                if in_video || matches!(kind, SurfaceEvent::Up | SurfaceEvent::Leave) {
+                    self.surface(kind);
+                }
+            }
+            Message::Focus(true) => {
+                self.caption.window.active = true;
+                self.access.focus(true);
+            }
+            Message::Focus(false) | Message::Blur => {
+                if matches!(message, Message::Focus(false)) {
+                    self.caption.window.active = false;
+                    self.access.focus(false);
+                }
+                self.mods = keyboard::Modifiers::default();
+                self.caption.release();
+                self.player.dispatch(Action::CancelSeek);
+                self.player.dispatch(Action::ControlsHover(false));
+                self.surface(SurfaceEvent::Leave);
             }
             Message::Key(_, Some(text)) if self.player.text_input() => {
                 self.player.dispatch(Action::Text(text));
@@ -165,6 +298,24 @@ impl Viewer {
         Task::none()
     }
 
+    fn surface(&mut self, kind: SurfaceEvent) {
+        let x = f64::from(self.cursor.x / self.size.width.max(1.));
+        let y = f64::from((self.cursor.y - self.header_height()) / self.video_height());
+        let modified = self.mods.command() || self.mods.shift();
+        if kind != SurfaceEvent::Double || !modified {
+            self.player.dispatch(Action::Surface(kind, x, y));
+        }
+        if kind == SurfaceEvent::Down {
+            self.player.dispatch(if self.mods.command() {
+                Action::Surface(SurfaceEvent::Toggle, x, y)
+            } else if self.mods.shift() {
+                Action::Surface(SurfaceEvent::Range, x, y)
+            } else {
+                Action::Pointer(x, y)
+            });
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let state = self.player.state();
         let picture: Element<_> = match &self.frame {
@@ -176,27 +327,57 @@ impl Viewer {
             None => container("").width(Fill).height(Fill).into(),
         };
         let video = mouse_area(picture)
-            .on_press(Message::Click)
-            .on_double_click(Message::Send(Action::Fullscreen));
+            .on_exit(Message::Surface(SurfaceEvent::Leave, None))
+            .on_double_click(Message::Surface(SurfaceEvent::Double, None));
         if !state.controls {
-            return video.into();
+            return stack![video.interaction(mouse::Interaction::Hidden)].into();
         }
 
-        let seek = mouse_area(
+        let (elapsed, duration) = state.times();
+        let track_width = (self.size.width - 2. * ui::layout::TIME_GUTTER as f32).max(2.);
+        let mut seek = stack![
             slider(0.0..=1.0, state.progress, |value| {
-                Message::Send(Action::Seek(value))
+                Message::Send(Action::Scrub(value))
             })
+            .style(move |theme, status| track(theme, status, state.colors(), true))
             .step(0.0001)
-            .height(22.),
-        )
-        .on_move(move |point| {
-            Message::Send(Action::Hover(
-                (point.x / (self.size.width - 2. * ui::layout::TIME_GUTTER as f32))
-                    .clamp(0., 1.)
-                    .into(),
-            ))
-        })
-        .on_exit(Message::Send(Action::Leave));
+            .on_release(Message::Send(Action::CommitSeek))
+            .height(22.)
+        ];
+        let position = |value: f64| (value as f32 * track_width).min(track_width - 2.);
+        let mark = |x, y, width, height, chapter| {
+            pin(container("")
+                .width(width)
+                .height(height)
+                .style(move |theme: &Theme| {
+                    container::background(if chapter {
+                        theme.palette().text
+                    } else {
+                        theme.palette().primary
+                    })
+                }))
+            .x(x)
+            .y(y)
+        };
+        if let Some((a, b)) = state.timeline.a.zip(state.timeline.b) {
+            seek = seek.push(mark(
+                position(a),
+                0.,
+                (position(b) - position(a)).max(2.),
+                2.,
+                false,
+            ));
+        }
+        for (value, label) in state.timeline.markers() {
+            let chapter = label.is_empty();
+            let height = if chapter { 3. } else { 22. };
+            seek = seek.push(mark(position(value), 22. - height, 2., height, chapter));
+        }
+        let seek = mouse_area(seek)
+            .on_move(move |point| {
+                Message::Send(Action::Hover((point.x / track_width).clamp(0., 1.).into()))
+            })
+            .on_exit(Message::Send(Action::Leave));
         let control = |c: Control| {
             let child: Element<_> = match c.icon(state) {
                 Some(icon) => {
@@ -216,8 +397,15 @@ impl Viewer {
                     let mut style = if c == Control::Toggle && c.enabled(state) {
                         button::primary(theme, status)
                     } else {
-                        button::subtle(theme, status)
+                        button::text(theme, status)
                     };
+                    style.border = style.border.rounded(7.);
+                    if (c == Control::Playlist && state.playlist_open)
+                        || (c != Control::Toggle
+                            && matches!(status, button::Status::Hovered | button::Status::Pressed))
+                    {
+                        style.background = Some(rgb(state.colors().selected).into());
+                    }
                     if state.focus == Some(c) {
                         style.border = style.border.color(theme.palette().primary).width(2.);
                     }
@@ -241,7 +429,9 @@ impl Viewer {
         if !state.compact {
             tools = tools.push(
                 tooltip(
-                    slider(0..=150, state.volume, |v| Message::Send(Action::Volume(v))).width(88),
+                    slider(0..=150, state.volume, |v| Message::Send(Action::Volume(v)))
+                        .style(move |theme, status| track(theme, status, state.colors(), false))
+                        .width(ui::layout::VOLUME_WIDTH as f32),
                     text(format!("音量 {}%", state.volume)),
                     tooltip::Position::Top,
                 )
@@ -253,16 +443,32 @@ impl Viewer {
             group(&ui::TRANSPORT),
             container(group(&ui::WINDOW)).align_right(Fill)
         ];
-        let (elapsed, duration) = state.times();
         let timeline = row![
             text(elapsed).size(12).width(72),
             seek,
             text(duration).size(12).width(72).align_x(iced::Right)
         ]
-        .height(38)
+        .height(28)
         .align_y(iced::Center);
-        let bar = column![timeline, controls].padding([0, 12]).height(BAR);
-        column![video, bar].into()
+        let timeline = container(timeline)
+            .padding([0, ui::layout::PADDING as u16])
+            .style(move |_| container::background(rgb(state.colors().seek_row)));
+        let controls = container(controls).padding([0, ui::layout::PADDING as u16]);
+        let bar = mouse_area(
+            container(column![timeline, controls].spacing(15).height(BAR))
+                .style(|theme: &Theme| container::background(theme.palette().background)),
+        )
+        .on_enter(Message::Send(Action::ControlsHover(true)))
+        .on_exit(Message::Send(Action::ControlsHover(false)));
+        if state.fullscreen {
+            stack![video, container(opaque(bar)).align_bottom(Fill)].into()
+        } else {
+            let mut content = mouse_area(column![self.header(), video, bar]);
+            if let Some((_, cursor)) = self.resize_edge() {
+                content = content.interaction(cursor);
+            }
+            content.into()
+        }
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -275,14 +481,10 @@ impl Viewer {
 
 fn main() -> iced::Result {
     iced::application(Viewer::new, Viewer::update, Viewer::view)
-        .title("VideoPlayer · iced")
+        .title(|view: &Viewer| view.player.state().window_title())
         .theme(|view: &Viewer| {
             let name = &view.player.state().theme;
             let (bg, fg, accent, _) = player_core::palette(name);
-            let rgb = |color: u32| {
-                let [_, r, g, b] = color.to_be_bytes();
-                iced::Color::from_rgb8(r, g, b)
-            };
             Theme::custom(
                 name.clone(),
                 iced::theme::Palette {
@@ -296,6 +498,7 @@ fn main() -> iced::Result {
         })
         .subscription(Viewer::subscription)
         .window(window::Settings {
+            decorations: false,
             size: Size::new(1000., 650.),
             min_size: Some(Size::new(ui::layout::MIN_WIDTH as f32, 320.)),
             ..window::Settings::default()

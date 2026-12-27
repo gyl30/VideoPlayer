@@ -230,3 +230,132 @@ fn fuzz_batch_selection() {
         p.dispatch(key("Escape"));
     }
 }
+
+#[test]
+fn fullscreen_stays_visible_while_interacting_and_restores_sidebar() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("fullscreen_focus", dir.path().into(), vec![]);
+    p.dispatch(Action::Playlist);
+    p.set_fullscreen(true);
+    let idle = |p: &mut Player| {
+        p.last_motion = Instant::now() - Duration::from_secs(4);
+        p.sync();
+        p.state.controls
+    };
+    assert!(!idle(&mut p));
+    for (engaged, released) in [
+        (Action::ControlsHover(true), Action::ControlsHover(false)),
+        (Action::ControlsFocus(true), Action::ControlsFocus(false)),
+        (Action::Key("Tab".into()), Action::Key("Escape".into())),
+        (Action::Playlist, Action::Playlist),
+    ] {
+        p.dispatch(engaged);
+        assert!(idle(&mut p));
+        p.dispatch(released);
+        assert!(!idle(&mut p));
+    }
+    p.dispatch(Action::ExitFullscreen);
+    assert!(p.state.playlist_open && idle(&mut p));
+}
+
+#[test]
+fn sidebar_selects_without_playing_and_persists_drag_width() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("split_select", dir.path().into(), vec![]);
+    p.lib.list_mut().files = (0..8)
+        .map(|i| dir.path().join(format!("样片{i}.webm")))
+        .collect();
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Surface(Down, 0.737, 0.4));
+    p.dispatch(Action::Pointer(0.737, 0.4));
+    p.dispatch(Action::Surface(Move, 0.63, 0.4));
+    p.dispatch(Action::Surface(Up, 0.63, 0.4));
+    assert_eq!(Library::load(dir.path()).playlist_width, 370);
+    let file_y = |index: usize| (156. + index as f64 * 32.) / 540.;
+    p.dispatch(Action::Pointer(0.8, file_y(1)));
+    assert!(!p.state.playing);
+    p.dispatch(Action::Surface(Range, 0.8, file_y(4)));
+    assert_eq!(p.menu.marked.len(), 4);
+    p.dispatch(Action::Surface(Toggle, 0.8, file_y(2)));
+    assert_eq!(p.menu.marked.len(), 3);
+    p.dispatch(Action::Surface(Context, 0.8, file_y(1)));
+    assert_eq!(p.menu.panel, Panel::Batch);
+    p.dispatch(Action::Key("Escape".into()));
+    p.dispatch(Action::Key("Ctrl+A".into()));
+    assert_eq!(p.menu.marked.len(), 8);
+    p.dispatch(Action::Key("Delete".into()));
+    assert!(p.lib.list().files.is_empty());
+}
+
+#[test]
+fn empty_targets_and_popup_rows_follow_window_geometry() {
+    use crate::view::OpenTarget;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("open_targets", dir.path().into(), vec![]);
+    for (w, h) in [(500, 224), (640, 312), (1024, 640)] {
+        p.resize(w, h);
+        let y = 0.5 + 71. / h as f64;
+        for (x, target) in [(-57., OpenTarget::File), (57., OpenTarget::Folder)] {
+            assert_eq!(OpenTarget::hit((w, h), 0.5 + x / w as f64, y), Some(target));
+        }
+        assert_eq!(OpenTarget::hit((w, h), 0.5, y), None);
+        p.dispatch(Action::OpenMenu);
+        let layout = view::Layout::new(&p);
+        assert_eq!(layout.hit(0.9, 0.01), None);
+        assert_eq!(layout.hit(0.9, 1. - 20. / h as f64), Some(1));
+        p.dispatch(Action::Key("Escape".into()));
+    }
+}
+
+#[test]
+fn fullscreen_popup_and_footer_stay_above_the_toolbar() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_insets", dir.path().into(), vec![]);
+    p.resize(1000, 650);
+    p.set_fullscreen(true);
+    p.dispatch(Action::OpenMenu);
+    let l = view::Layout::new(&p);
+    assert_eq!(l.hit(0.9, 534. / 650.), Some(1));
+    assert_eq!(l.hit(0.9, 604. / 650.), None);
+    p.dispatch(Action::Help);
+    let l = view::Layout::new(&p);
+    assert_eq!(l.hit(0.99, 534. / 650.), Some(l.capacity + 2));
+}
+
+#[test]
+fn splitter_release_outside_limits_cannot_activate_rows() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("split_end", dir.path().into(), vec![]);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    for (start, end) in [(0.737, 0.25), (0.517, 0.94)] {
+        for event in [
+            Action::Surface(Down, start, 0.11),
+            Action::Surface(Move, end, 0.11),
+            Action::Surface(Up, end, 0.11),
+            Action::Pointer(end, 0.11),
+        ] {
+            p.dispatch(event);
+        }
+        assert_eq!(p.menu.panel, Panel::List);
+    }
+}
+
+#[test]
+fn delete_after_arrow_removes_the_focused_file_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("select_delete", dir.path().into(), vec![]);
+    let files: Vec<_> = (0..3)
+        .map(|i| dir.path().join(format!("{i}.webm")))
+        .collect();
+    p.lib.list_mut().files.clone_from(&files);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Pointer(0.8, 156. / 540.));
+    for key in ["Down", "Delete"] {
+        p.dispatch(Action::Key(key.into()));
+    }
+    assert_eq!(p.lib.list().files, [files[0].clone(), files[2].clone()]);
+}

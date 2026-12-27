@@ -32,12 +32,35 @@ fn theme(name: &str) -> String {
 }
 
 #[tauri::command]
+fn marks(session: Session<'_>) -> String {
+    web::marks(session.lock().unwrap().state())
+}
+
+#[tauri::command]
 fn frame(session: Session<'_>) -> Response {
     Response::new(web::pixels(session.lock().unwrap().frame()))
 }
 
 #[tauri::command]
-fn state(session: Session<'_>, window: tauri::Window) -> State {
+fn chrome(name: &str, maximized: bool) -> web::Caption {
+    web::caption(name, maximized)
+}
+
+#[tauri::command]
+fn window_action(window: tauri::Window, action: web::WindowAction) -> Result<(), String> {
+    use web::WindowAction::*;
+    match action {
+        Drag => window.start_dragging(),
+        Minimize => window.minimize(),
+        Maximize if window.is_maximized().unwrap_or(false) => window.unmaximize(),
+        Maximize => window.maximize(),
+        Close => window.close(),
+    }
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn state(session: Session<'_>, window: tauri::Window) -> (State, bool) {
     let (state, request) = {
         let mut player = session.lock().unwrap();
         player.tick();
@@ -53,9 +76,13 @@ fn state(session: Session<'_>, window: tauri::Window) -> State {
         }
         Some(player_core::WindowRequest::Quit) => {
             let _ = window.close();
-            return state;
+            return (state, false);
         }
         None => {}
+    }
+    let title = state.window_title();
+    if window.title().as_ref().ok() != Some(&title) {
+        let _ = window.set_title(&title);
     }
     if window.is_fullscreen().ok() != Some(state.fullscreen) {
         let _ = window.set_fullscreen(state.fullscreen);
@@ -63,14 +90,22 @@ fn state(session: Session<'_>, window: tauri::Window) -> State {
     if window.is_always_on_top().ok() != Some(state.on_top) {
         let _ = window.set_always_on_top(state.on_top);
     }
-    state
+    (state, window.is_maximized().unwrap_or(false))
 }
 
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .manage(Mutex::new(Player::new("tauri")))
         .invoke_handler(tauri::generate_handler![
-            command, toolbar, input, frame, state, theme
+            command,
+            toolbar,
+            input,
+            frame,
+            state,
+            theme,
+            marks,
+            chrome,
+            window_action
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {

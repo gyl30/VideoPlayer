@@ -1,6 +1,6 @@
 //! 单位为逻辑像素。先折叠音量滑杆，保留独立静音按钮。
 pub const COMPACT_WIDTH: u32 = 680;
-pub const BAR_HEIGHT: u32 = 82;
+pub const BAR_HEIGHT: u32 = 96;
 pub const TIME_GUTTER: u32 = 84;
 pub const MIN_WIDTH: u32 = 500;
 /// 输入法候选框跟随右侧名称面板的首行，避开 44px 标题栏。
@@ -17,7 +17,7 @@ use crate::{Control, GROUPS};
 
 pub const PADDING: u32 = 12;
 pub const GAP: u32 = 2;
-pub const VOLUME_WIDTH: u32 = 88;
+pub const VOLUME_WIDTH: u32 = 72;
 pub fn group_width(group: &[Control]) -> u32 {
     group
         .iter()

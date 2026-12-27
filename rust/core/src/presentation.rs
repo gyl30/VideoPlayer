@@ -28,9 +28,10 @@ pub enum Presentation {
 impl Player {
     pub(crate) fn plain_video(&self) -> Option<&Arc<Picture>> {
         if self.opts.audio_only
+            || self.interaction.closing.is_some()
             || self.info
             || self.hint.is_some()
-            || self.preview.image.is_some()
+            || self.preview.fraction.is_some()
             || self.menu.panel != Panel::Closed
         {
             return None;

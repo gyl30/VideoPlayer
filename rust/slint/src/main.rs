@@ -4,10 +4,7 @@ use player_core::{Action, Control, Player, ui};
 use slint::winit_030::winit;
 use slint::{
     ComponentHandle, Image, SharedPixelBuffer, Timer, TimerMode,
-    winit_030::{
-        EventResult, WinitWindowAccessor,
-        winit::event::{MouseScrollDelta, WindowEvent},
-    },
+    winit_030::{EventResult, WinitWindowAccessor},
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -16,22 +13,24 @@ slint::slint! {
         in property <color> bg;
         in property <color> fg;
         in property <color> accent;
+        in property <color> on-accent;
         in property <color> hover;
+        in property <color> track;
+        in property <color> row;
     }
     export struct ButtonData {
         label: string, icon: image, text: string, primary: bool, active: bool,
-        focused: bool, left: int, size: int,
+        focused: bool, selected: bool, left: int, size: int,
     }
     component Tool inherits Rectangle {
         in property <ButtonData> item;
         callback clicked;
-        callback hint;
         width: item.size * 1px;
         height: 36px;
         border-radius: 6px;
         border-width: item.focused ? 2px : 0px;
-        border-color: Palette.accent;
-        background: item.primary && item.active ? Palette.accent : tap.has-hover && item.active ? Palette.hover : transparent;
+        border-color: item.primary ? Palette.on-accent : Palette.accent;
+        background: item.primary && item.active ? Palette.accent : item.selected || (tap.has-hover && item.active) ? Palette.hover : transparent;
         accessible-role: button;
         accessible-label: item.label;
         accessible-enabled: item.active;
@@ -48,7 +47,6 @@ slint::slint! {
             enabled:root.item.active;
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
-            changed has-hover => { if self.has-hover {root.hint();} }
         }
     }
 
@@ -56,6 +54,9 @@ slint::slint! {
         in property<bool> enabled: true;
         in property <float> value;
         in property <float> maximum;
+        in property <[float]> chapters;
+        in property <float> a: -1;
+        in property <float> b: -1;
         accessible-role: slider;
         accessible-enabled: root.enabled;
         accessible-value-minimum: 0;
@@ -68,12 +69,11 @@ slint::slint! {
         accessible-action-increment => { if root.enabled { root.seek(min(1, root.value + 1 / root.maximum)); } }
         accessible-action-decrement => { if root.enabled { root.seek(max(0, root.value - 1 / root.maximum)); } }
         callback seek(float);
-        callback preview(float);
-        callback leave;
+        in property <bool> continuous: false;
         height: 22px;
         Rectangle {
-            height: 5px;
-            background: #67707c;
+            height: 4px;
+            background: Palette.track;
             border-radius: 3px;
             Rectangle {
                 x: 0;
@@ -82,25 +82,72 @@ slint::slint! {
                 background: Palette.accent;
             }
         }
+        Rectangle {
+            width: 12px; height: 12px;
+            x: root.value * (root.width - self.width);
+            border-radius: 6px;
+            background: white;
+            border-color: root.enabled ? Palette.accent : Palette.track;
+            border-width: 2px;
+        }
+        for chapter in root.chapters: Rectangle {
+            visible: root.enabled && chapter > 0;
+            x: min(root.width - 2px, chapter * root.width); y: root.height - 3px;
+            width: 2px; height: 3px; background: Palette.fg;
+        }
+        if root.enabled && root.a >= 0 && root.b >= 0: Rectangle {
+            x: root.a * root.width; y: 0;
+            width: max(2px, (root.b - root.a) * root.width); height: 2px;
+            background: Palette.accent;
+        }
+        for marker in [root.a, root.b]: Rectangle {
+            visible: root.enabled && marker >= 0;
+            x: min(root.width - 2px, marker * root.width);
+            width: 2px; background: Palette.accent;
+        }
         hit := TouchArea {
             enabled:root.enabled;
             mouse-cursor: pointer;
             private property <float> ratio: max(0, min(1, self.mouse-x / self.width));
             pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                if root.continuous && ((event.kind == PointerEventKind.down && event.button == PointerEventButton.left)
+                    || (event.kind == PointerEventKind.move && self.pressed)) {
                     root.seek(self.ratio);
                 }
-                if event.kind == PointerEventKind.move {
-                    if self.pressed { root.seek(self.ratio); }
-                    root.preview(self.ratio);
-                }
             }
-            changed has-hover => { if !self.has-hover { root.leave(); } }
         }
     }
 
+    export struct TitleAction {
+        label: string, offset: int, size: int,
+    }
+
     export component Viewer inherits Window {
-        title: "VideoPlayer · slint";
+        title: root.caption;
+        no-frame: true;
+        in property <image> title-bar;
+        in property <string> title-tip;
+        in property <int> title-height;
+        in property <bool> title-left;
+        in property <[TitleAction]> window-actions;
+        callback window-action(int);
+        if !root.full: Rectangle {
+            x: 0; y: 0; width: parent.width; height: root.title-height * 1px;
+            Image { source:root.title-bar; width:parent.width; height:parent.height; image-fit:fill; }
+            for command[i] in root.window-actions: Rectangle {
+                x: (root.title-left ? 0px : parent.width) + command.offset * 1px;
+                y: 0; width: command.size * 1px; height: parent.height;
+                accessible-role: button;
+                accessible-label: command.label;
+                accessible-action-default => {root.window-action(i);}
+                TouchArea { clicked => {root.window-action(i);} }
+            }
+        }
+        in property <string> caption;
+        in property <string> description;
+        in property <[float]> chapters;
+        in property <float> a;
+        in property <float> b;
         preferred-width: 1000px;
         preferred-height: 650px;
         min-width: 500px;
@@ -123,33 +170,36 @@ slint::slint! {
 
         always-on-top: top;
         callback send(int);
-        callback fullscreen;
-        callback hint(int);
-        callback pointer(float, float);
         callback seek(float);
-        callback preview(float);
-        callback leave;
         callback set-volume(int);
 
         screen := Image {
             width: parent.width;
-            height: parent.height - bar.height;
-            y: 0;
+            height: root.full ? parent.height : parent.height - bar.height - self.y;
+            y: root.full ? 0px : root.title-height * 1px;
             source: root.picture;
             image-fit: fill;
-            TouchArea {
-                clicked => { root.pointer(self.mouse-x / self.width, self.mouse-y / self.height); }
-                double-clicked => { root.fullscreen(); }
+            accessible-role: image;
+            accessible-label: root.description;
+        }
+        if !root.full && root.title-tip != "": Rectangle {
+            x: root.title-left ? 8px : parent.width - self.width - 8px;
+            y: root.title-height * 1px + 4px;
+            width: 60px; height: 26px; background: #2a2a2a;
+            Text {
+                text: root.title-tip; font-size: 12px; color: white;
+                horizontal-alignment: center; vertical-alignment: center;
             }
         }
         bar := Rectangle {
-            y: screen.height;
+            y: parent.height - self.height;
             width: parent.width;
-            height: root.controls ? 82px : 0px;
+            height: root.controls ? 96px : 0px;
             visible: root.controls;
             background: Palette.bg;
+            Rectangle { y:0; height:28px; background: Palette.row; }
             HorizontalLayout {
-                height:22px; y:8px; padding-left:12px; padding-right:12px;
+                height:22px; y:3px; padding-left:12px; padding-right:12px;
                 Text {text:root.elapsed; width:72px; color:Palette.fg; font-size:12px; vertical-alignment:center;}
                 Track {
                     accessible-label: "播放进度（百分比）";
@@ -157,30 +207,38 @@ slint::slint! {
                     enabled:root.can-seek;
                     horizontal-stretch:1;
                     value:root.progress;
+                    chapters: root.chapters; a: root.a; b: root.b;
                     seek(pos) => {root.seek(pos);}
-                    preview(pos) => {root.preview(pos);}
-                    leave => {root.leave();}
                 }
                 Text {text:root.duration; width:72px; color:Palette.fg; font-size:12px; horizontal-alignment:right; vertical-alignment:center;}
             }
             for b[i] in root.buttons: Tool {
-                item:b; x:b.left * 1px; y:38px;
+                item:b; x:b.left * 1px; y:43px;
                 clicked => {root.send(i);}
-                hint => {root.hint(i);}
             }
             if root.width >= 680px: Track {
-                x:root.volume-left * 1px; y:45px; width:88px;
+                x:root.volume-left * 1px; y:50px; width:72px;
                 accessible-label: "音量";
                 maximum:150;
+                continuous:true;
                 value:root.volume / 150;
                 seek(pos) => {root.set-volume(round(pos * 150));}
-                preview(pos) => {root.hint(2);}
             }
         }
     }
 }
 
-fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_input::Keyboard>> {
+fn viewport(window: &slint::Window, state: &ui::State) -> winit_input::Viewport {
+    let scale = f64::from(window.scale_factor());
+    let size = window.size();
+    winit_input::Viewport::new(
+        f64::from(size.width) / scale,
+        f64::from(size.height) / scale,
+        state,
+    )
+}
+
+fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_input::Input>> {
     let send = |player: &Rc<RefCell<Player>>| {
         let player = player.clone();
         move |action| player.borrow_mut().dispatch(action)
@@ -191,54 +249,38 @@ fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_
             command(c.into())
         }
     });
-    let hint = send(&player);
-    viewer.on_hint(move |i| {
-        if let Some(c) = ui::controls().nth(i as usize) {
-            hint(Action::Hint(c))
-        }
-    });
-    let full = send(&player);
-    viewer.on_fullscreen(move || full(Action::Fullscreen));
-    let pointer = send(&player);
-    viewer.on_pointer(move |x, y| pointer(Action::Pointer(x.into(), y.into())));
     let volume = send(&player);
     viewer.on_set_volume(move |v| volume(Action::Volume(v as u32)));
     let seek = send(&player);
     viewer.on_seek(move |v| seek(Action::Seek(v.into())));
-    let preview = send(&player);
-    viewer.on_preview(move |v| preview(Action::Hover(v.into())));
-    let leave = send(&player);
-    viewer.on_leave(move || leave(Action::Leave));
-
-    let keyboard = Rc::new(RefCell::new(winit_input::Keyboard::default()));
-    let input = keyboard.clone();
-    viewer.window().on_winit_window_event(move |_, event| {
-        let action = match event {
-            WindowEvent::DroppedFile(path) => Action::Files(vec![path.clone()]),
-            WindowEvent::CursorMoved { .. } => Action::Motion,
-            WindowEvent::MouseWheel { delta, .. } => Action::Scroll(match delta {
-                MouseScrollDelta::LineDelta(_, y) => (*y).into(),
-                MouseScrollDelta::PixelDelta(p) => p.y,
-            }),
-            _ => match input.borrow_mut().handle(event) {
-                Some(action) => action,
-                None => return EventResult::Propagate,
-            },
-        };
-        player.borrow_mut().dispatch(action);
+    let input = Rc::new(RefCell::new(winit_input::Input::default()));
+    let events = input.clone();
+    viewer.window().on_winit_window_event(move |window, event| {
+        let scale = f64::from(window.scale_factor());
+        let mut player = player.borrow_mut();
+        let view = viewport(window, player.state());
+        let mut events = events.borrow_mut();
+        if !events.chrome.handle(event, view, scale) {
+            events.handle(event, view, scale, &mut player);
+        }
+        if let Some(drag) = events.chrome.take_drag() {
+            window.with_winit_window(|w| drag.start(w));
+        }
         EventResult::Propagate
     });
-    keyboard
+    input
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     let player = Rc::new(RefCell::new(Player::new("slint")));
     let viewer = Viewer::new()?;
-    let keyboard = bind_input(&viewer, player.clone());
+    let input = bind_input(&viewer, player.clone());
     let timer = Timer::default();
     let weak = viewer.as_weak();
     let mut previous = player_core::State::default();
     let mut width = 0;
+    let mut title_bar = player_core::TitleBar::default();
+    let mut caption = None;
     let mut images = std::collections::HashMap::new();
     viewer.set_volume_left(
         (ui::layout::PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as i32,
@@ -248,8 +290,17 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut player = player.borrow_mut();
         player.resize(ui.get_video_width() as u32, ui.get_video_height() as u32);
         player.tick();
+        if ui.get_full() != player.state().fullscreen {
+            input.borrow_mut().pointer.cancel(|a| player.dispatch(a));
+        }
         ui.window().with_winit_window(|w| {
-            keyboard.borrow_mut().sync(w, player.text_input());
+            let state = player.state();
+            if input
+                .borrow_mut()
+                .sync(w, player.text_input(), viewport(ui.window(), state))
+            {
+                let _ = slint::quit_event_loop();
+            }
             if player.state().on_top && player_core::is_wayland(w) {
                 player.on_top_failed();
             }
@@ -276,10 +327,64 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let state = player.state().clone();
         drop(player);
+        let visual = input.borrow().chrome.visual;
+        if !state.fullscreen
+            && let Some(frame) =
+                title_bar.update(&state, ui.get_video_width() as u32, visual.window)
+        {
+            ui.set_title_bar(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+                &frame.rgba,
+                frame.width,
+                frame.height,
+            )));
+        }
+        let tip = visual.tooltip();
+        if ui.get_title_tip() != tip {
+            ui.set_title_tip(tip.into());
+        }
+        let layout = ui::title::Layout::for_theme(&state.theme);
+        if caption != Some((layout, visual.window.maximized)) {
+            caption = Some((layout, visual.window.maximized));
+            ui.set_title_height(layout.height as i32);
+            ui.set_title_left(layout.left);
+            let mut x = layout.buttons_start(0.) as i32;
+            let actions = layout.buttons.map(|key| {
+                let size = layout.button_width(key) as i32;
+                let offset = x;
+                x += size;
+                TitleAction {
+                    label: key.label(visual.window.maximized).into(),
+                    offset,
+                    size,
+                }
+            });
+            ui.set_window_actions(Rc::new(slint::VecModel::from(actions.to_vec())).into());
+            let chrome = input.clone();
+            ui.on_window_action(move |i| {
+                chrome.borrow_mut().chrome.button = layout.buttons.get(i as usize).copied();
+            });
+        }
         let (start, end) = state.times();
         ui.set_elapsed(start.into());
         ui.set_duration(end.into());
         ui.set_can_seek(state.can_seek);
+        if state.title != previous.title || ui.get_caption().is_empty() {
+            ui.set_caption(state.window_title().into());
+        }
+        if state.accessible_text != previous.accessible_text {
+            ui.set_description(state.accessible_text.as_str().into());
+        }
+        if state.timeline.chapters != previous.timeline.chapters {
+            let chapters = state
+                .timeline
+                .chapters
+                .iter()
+                .map(|&v| v as f32)
+                .collect::<Vec<_>>();
+            ui.set_chapters(Rc::new(slint::VecModel::from(chapters)).into());
+        }
+        ui.set_a(state.timeline.a.unwrap_or(-1.) as f32);
+        ui.set_b(state.timeline.b.unwrap_or(-1.) as f32);
         if state.toolbar_changed(&previous) || width != ui.get_video_width() as u32 {
             width = ui.get_video_width() as u32;
             let buttons = ui::layout::positions(width)
@@ -287,6 +392,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     active: c.enabled(&state),
                     focused: state.focus == Some(c),
                     primary: c == Control::Toggle,
+                    selected: c == Control::Playlist && state.playlist_open,
                     left: x as i32,
                     size: c.width() as i32,
                     label: c.tooltip(&state).into(),
@@ -313,7 +419,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 })
                 .collect::<Vec<_>>();
             ui.set_buttons(Rc::new(slint::VecModel::from(buttons)).into());
-            previous.clone_from(&state);
         }
         ui.set_volume(state.volume as i32);
         ui.set_progress(state.progress as f32);
@@ -325,12 +430,16 @@ fn main() -> Result<(), slint::PlatformError> {
         palette.set_bg(rgb(bg));
         palette.set_fg(rgb(fg));
         palette.set_accent(rgb(accent));
+        palette.set_on_accent(rgb(state.colors().on_accent));
         palette.set_hover(rgb(hover));
+        palette.set_track(rgb(state.colors().slider_groove));
+        palette.set_row(rgb(state.colors().seek_row));
         ui.set_top(state.on_top);
         if ui.get_full() != state.fullscreen {
             ui.set_full(state.fullscreen);
             ui.window().set_fullscreen(state.fullscreen);
         }
+        previous = state;
     });
     viewer.run()
 }

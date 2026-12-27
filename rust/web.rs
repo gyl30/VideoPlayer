@@ -7,13 +7,16 @@ pub enum Input {
     Volume(u32),
     Resize(u32, u32),
     Pointer(f64, f64),
-    Motion,
+    Surface(ui::SurfaceEvent, f64, f64),
+    ControlsHover(bool),
+    ControlsFocus(bool),
+    Scrub(f64),
+    CommitSeek,
+    CancelSeek,
     Hover(f64),
     Leave,
     Scroll(f64),
     Key(String, String),
-    Menu,
-    Fullscreen,
 }
 
 impl Input {
@@ -23,14 +26,17 @@ impl Input {
             Self::Volume(x) => Action::Volume(x.min(150)),
             Self::Resize(w, h) => return player.resize(w.clamp(1, 8192), h.clamp(1, 8192)),
             Self::Pointer(x, y) => Action::Pointer(x.clamp(0., 1.), y.clamp(0., 1.)),
-            Self::Motion => Action::Motion,
+            Self::Surface(event, x, y) => Action::Surface(event, x.clamp(0., 1.), y.clamp(0., 1.)),
+            Self::ControlsHover(inside) => Action::ControlsHover(inside),
+            Self::ControlsFocus(focused) => Action::ControlsFocus(focused),
+            Self::Scrub(x) => Action::Scrub(x.clamp(0., 1.)),
+            Self::CommitSeek => Action::CommitSeek,
+            Self::CancelSeek => Action::CancelSeek,
             Self::Hover(x) => Action::Hover(x.clamp(0., 1.)),
             Self::Leave => Action::Leave,
             Self::Scroll(y) => Action::Scroll(y),
             Self::Key(_, text) if player.text_input() && !text.is_empty() => Action::Text(text),
             Self::Key(key, _) => Action::Key(key),
-            Self::Menu => Action::Menu,
-            Self::Fullscreen => Action::Fullscreen,
         };
         player.dispatch(action);
     }
@@ -50,6 +56,7 @@ pub fn pixels(frame: Option<Frame>) -> Vec<u8> {
 pub struct Button {
     pub control: Control,
     pub title: String,
+    pub pressed: Option<bool>,
     pub enabled: bool,
     pub svg: Option<String>,
 }
@@ -61,6 +68,7 @@ pub fn toolbar(s: &State) -> [Vec<Button>; 3] {
             .map(|&control| Button {
                 control,
                 title: control.tooltip(s),
+                pressed: (control == Control::Playlist).then_some(s.playlist_open),
                 enabled: control.enabled(s),
                 svg: control.icon(s).map(ui::Icon::svg),
             })
@@ -71,6 +79,8 @@ pub fn toolbar(s: &State) -> [Vec<Button>; 3] {
 pub fn theme(name: &str) -> String {
     let ui::Colors {
         background,
+        seek_row,
+        slider_groove,
         text,
         accent,
         selected,
@@ -78,6 +88,102 @@ pub fn theme(name: &str) -> String {
         ..
     } = ui::Colors::for_theme(name);
     format!(
-        "--base:#{background:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x}"
+        "--base:#{background:06x};--seek-row:#{seek_row:06x};--groove:#{slider_groove:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x}"
     )
+}
+
+/// 透明标记层与原生 range 共用同一宽度，不占用滑杆的指针区域。
+pub fn marks(state: &State) -> String {
+    if !state.can_seek {
+        return String::new();
+    }
+    let mut layers = Vec::new();
+    for (fraction, label) in state.timeline.markers() {
+        let (color, edge, height) = if label.is_empty() {
+            ("currentColor", "bottom", "3px")
+        } else {
+            ("var(--accent)", "top", "100%")
+        };
+        layers.push(format!(
+            "linear-gradient({color},{color}) {}% {edge}/2px {height} no-repeat",
+            fraction * 100.
+        ));
+    }
+    if let Some((a, b)) = state.timeline.a.zip(state.timeline.b) {
+        layers.push(format!(
+            "linear-gradient(to right,transparent {0}%,var(--accent) {0}% {1}%,transparent {1}%) top/100% 2px no-repeat",
+            a * 100., b * 100.
+        ));
+    }
+    layers.join(",")
+}
+
+#[derive(serde::Deserialize)]
+pub enum WindowAction {
+    Drag,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(serde::Serialize, PartialEq)]
+pub struct Caption {
+    pub style: String,
+    pub app: &'static str,
+    pub buttons: [CaptionButton; 3],
+}
+
+#[derive(serde::Serialize, PartialEq)]
+pub struct CaptionButton {
+    pub action: &'static str,
+    pub label: &'static str,
+    pub icon: String,
+}
+
+fn title_background(theme: &str, active: bool, fallback: u32) -> String {
+    let Some(rows) = ui::title::gradient(theme, active) else {
+        return format!("#{fallback:06x}");
+    };
+    let stops = rows
+        .enumerate()
+        .map(|(y, rgb)| format!("#{rgb:06x} {y}.5px"))
+        .collect::<Vec<_>>();
+    format!("linear-gradient({})", stops.join(","))
+}
+
+pub fn caption(theme: &str, maximized: bool) -> Caption {
+    use ui::title::{self, Button, Style};
+    let Style {
+        background,
+        text,
+        border,
+        hover,
+        pressed,
+        close_hover,
+        close_pressed,
+    } = Style::for_theme(theme);
+    let active = title_background(theme, true, background);
+    let inactive = title_background(theme, false, background);
+    let layout = title::Layout::for_theme(theme);
+    let (start, end) = layout.media_insets();
+    let edge = layout.inset;
+    let height = layout.height;
+    let button = layout.button_width(Button::Minimize);
+    let close = layout.button_width(Button::Close);
+    let buttons = layout.buttons.map(|button| CaptionButton {
+        action: match button {
+            Button::Minimize => "Minimize",
+            Button::Maximize => "Maximize",
+            Button::Close => "Close",
+        },
+        label: button.label(maximized),
+        icon: button.icon(theme, maximized).svg(),
+    });
+    Caption {
+        style: format!(
+            "--height:{height}px;--edge:{edge}px;--button:{button}px;--close-width:{close}px;--start:{start}px;--end:{end}px;--caption:{active};--inactive:{inactive};color:#{text:06x};--line:#{border:06x};--hover:#{hover:06x};--pressed:#{pressed:06x};--close:#{close_hover:06x};--close-pressed:#{close_pressed:06x}"
+        ),
+        app: title::APP_ICON,
+        buttons,
+    }
 }

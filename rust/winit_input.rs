@@ -1,49 +1,180 @@
 //! Slint 和 Xilem 的窗口都使用 winit 0.30。
-use super::winit::{
+use super::winit;
+use player_core::{Action, ui::SurfaceEvent};
+use winit::{
     dpi::{LogicalPosition, LogicalSize},
-    event::{Ime, WindowEvent},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     keyboard::{Key, ModifiersState},
     window::Window,
 };
-use player_core::Action;
+#[path = "desktop/caption.rs"]
+mod caption;
+#[path = "desktop/chrome.rs"]
+pub mod chrome;
+#[path = "desktop/pointer.rs"]
+mod pointer;
+use pointer::Pointer;
+pub use pointer::Viewport;
+
+impl Viewport {
+    pub fn inset(self) -> f64 {
+        if self.fullscreen {
+            0.
+        } else {
+            f64::from(self.title.height)
+        }
+    }
+
+    pub fn content(mut self) -> Self {
+        self.height = (self.height - self.inset()).max(1.);
+        self
+    }
+}
 
 #[derive(Default)]
-pub struct Keyboard {
+pub struct Input {
+    keyboard: Keyboard,
+    pub chrome: chrome::Chrome,
+    cursor_hidden: bool,
+    pub pointer: Pointer,
+    cursor: (f64, f64),
+}
+
+impl Input {
+    pub fn sync(&mut self, window: &Window, editing: bool, view: Viewport) -> bool {
+        self.keyboard.sync(window, editing, view);
+        let hide_cursor = view.fullscreen && !view.controls;
+        if self.cursor_hidden != hide_cursor {
+            window.set_cursor_visible(!hide_cursor);
+            self.cursor_hidden = hide_cursor;
+        }
+        self.chrome.sync(window)
+    }
+
+    pub fn handle(
+        &mut self,
+        event: &WindowEvent,
+        view: Viewport,
+        scale: f64,
+        player: &mut player_core::Player,
+    ) {
+        let inset = view.inset();
+        let content = view.content();
+        let editing = player.text_input();
+        let mut send = |action| player.dispatch(action);
+        match event {
+            WindowEvent::DroppedFile(path) => send(Action::Files(vec![path.clone()])),
+            WindowEvent::MouseWheel { delta, .. } if self.cursor.1 >= inset => {
+                send(Action::Scroll(match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y,
+                }))
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = position.to_logical::<f64>(scale);
+                self.cursor = (point.x, point.y);
+                if point.y >= inset || self.pointer.dragging() {
+                    self.pointer.motion(content, point.x, point.y - inset, send);
+                } else {
+                    self.pointer.leave(send);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer.leave(send);
+            }
+            WindowEvent::Touch(touch) => {
+                let point = touch.location.to_logical::<f64>(scale);
+                let y = point.y - inset;
+                match touch.phase {
+                    TouchPhase::Started => {
+                        self.pointer
+                            .press(content, point.x, y, SurfaceEvent::Down, send);
+                    }
+                    TouchPhase::Moved => {
+                        if y >= 0. || self.pointer.dragging() {
+                            self.pointer.motion(content, point.x, y, send);
+                        }
+                    }
+                    TouchPhase::Ended => {
+                        self.pointer.release(content, point.x, y, &mut send);
+                        self.pointer.leave(send);
+                    }
+                    TouchPhase::Cancelled => {
+                        self.pointer.cancel(send);
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let (x, y) = self.cursor;
+                if *state == ElementState::Released {
+                    if *button == MouseButton::Left {
+                        self.pointer.release(content, x, y - inset, send);
+                    }
+                    return;
+                }
+                if y < inset {
+                    return;
+                }
+                let mods = self.keyboard.modifiers;
+                let press = match button {
+                    MouseButton::Right => SurfaceEvent::Context,
+                    MouseButton::Left if mods.control_key() || mods.super_key() => {
+                        SurfaceEvent::Toggle
+                    }
+                    MouseButton::Left if mods.shift_key() => SurfaceEvent::Range,
+                    MouseButton::Left => SurfaceEvent::Down,
+                    _ => return,
+                };
+                self.pointer.press(content, x, y - inset, press, send);
+            }
+            _ => {
+                if matches!(event, WindowEvent::Focused(false)) {
+                    self.pointer.cancel(&mut send);
+                }
+                if let Some(action) = self.keyboard.handle(event, editing) {
+                    send(action);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Keyboard {
     modifiers: ModifiersState,
-    editing: bool,
+    ime_position: Option<LogicalPosition<f64>>,
     composing: bool,
 }
 
 impl Keyboard {
-    pub fn sync(&mut self, window: &Window, editing: bool) {
-        if self.editing == editing {
+    pub fn sync(&mut self, window: &Window, editing: bool, view: Viewport) {
+        let position = editing.then(|| {
+            let (x, y) = player_core::ui::layout::name_input_origin(view.width);
+            LogicalPosition::new(x, y + view.inset())
+        });
+        if self.ime_position == position {
             return;
         }
-        self.editing = editing;
-        self.composing = false;
-        window.set_ime_allowed(editing);
-        if editing {
-            let width = window
-                .inner_size()
-                .to_logical::<f64>(window.scale_factor())
-                .width;
-            let (x, y) = player_core::ui::layout::name_input_origin(width);
-            window.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(1., 32.));
+        if editing != self.ime_position.is_some() {
+            self.composing = false;
+            window.set_ime_allowed(editing);
         }
+        if let Some(position) = position {
+            window.set_ime_cursor_area(position, LogicalSize::new(1., 32.));
+        }
+        self.ime_position = position;
     }
 
-    pub fn handle(&mut self, event: &WindowEvent) -> Option<Action> {
+    fn handle(&mut self, event: &WindowEvent, editing: bool) -> Option<Action> {
         match event {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::Focused(false) => {
                 self.modifiers = ModifiersState::empty();
                 self.composing = false;
             }
-            WindowEvent::Ime(Ime::Preedit(text, _)) => {
-                self.composing = self.editing && !text.is_empty()
-            }
+            WindowEvent::Ime(Ime::Preedit(text, _)) => self.composing = editing && !text.is_empty(),
             WindowEvent::Ime(Ime::Disabled) => self.composing = false,
-            WindowEvent::Ime(Ime::Commit(text)) if self.editing => {
+            WindowEvent::Ime(Ime::Commit(text)) if editing => {
                 self.composing = false;
                 return Some(Action::Text(text.clone()));
             }
@@ -51,7 +182,7 @@ impl Keyboard {
                 if event.state.is_pressed() && !self.composing =>
             {
                 let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
-                if self.editing
+                if editing
                     && !ctrl
                     && let Some(text) = &event.text
                     && !text.chars().any(char::is_control)
@@ -63,7 +194,9 @@ impl Keyboard {
                     Key::Named(key) => format!("{key:?}").trim_start_matches("Arrow").to_owned(),
                     _ => return None,
                 };
-                if self.modifiers.shift_key() && (ctrl || name == "Tab") {
+                if self.modifiers.shift_key()
+                    && (ctrl || matches!(name.as_str(), "Tab" | "Up" | "Down" | "F10"))
+                {
                     name.insert_str(0, "Shift+");
                 }
                 if ctrl {
@@ -86,14 +219,15 @@ mod tests {
         let mut keyboard = Keyboard::default();
         let preedit = WindowEvent::Ime(Ime::Preedit("pin".into(), Some((0, 3))));
         let commit = WindowEvent::Ime(Ime::Commit("拼 音".into()));
-        assert!(keyboard.handle(&commit).is_none());
-        keyboard.editing = true;
-        assert!(keyboard.handle(&preedit).is_none());
+        assert!(keyboard.handle(&commit, false).is_none());
+        assert!(keyboard.handle(&preedit, true).is_none());
         assert!(keyboard.composing);
-        assert!(matches!(keyboard.handle(&commit), Some(Action::Text(value)) if value == "拼 音"));
+        assert!(
+            matches!(keyboard.handle(&commit, true), Some(Action::Text(value)) if value == "拼 音")
+        );
         assert!(!keyboard.composing);
-        keyboard.handle(&preedit);
-        keyboard.handle(&WindowEvent::Focused(false));
+        keyboard.handle(&preedit, true);
+        keyboard.handle(&WindowEvent::Focused(false), true);
         assert!(!keyboard.composing);
     }
 }

@@ -1,12 +1,43 @@
+mod title;
 use gpui::{
-    App, Bounds, ClickEvent, Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton,
-    MouseMoveEvent, ObjectFit, RenderImage, Window, WindowBounds, WindowOptions, div, img,
-    prelude::*, px, relative, rgb, size,
+    App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
+    ObjectFit, RenderImage, Window, WindowBounds, WindowOptions, div, img, prelude::*, px,
+    relative, rgb, size,
 };
-use player_core::{Action, Control, Player, ui};
-use std::{sync::Arc, time::Duration};
+use player_core::{
+    Action, Control, Player,
+    ui::{self, SurfaceEvent},
+};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
+fn track(value: f32, colors: ui::Colors, seek: bool) -> impl IntoElement {
+    let radius = if seek { 7. } else { 5. };
+    div()
+        .w_full()
+        .h(px(4.))
+        .rounded_md()
+        .bg(rgb(colors.slider_groove))
+        .child(
+            div()
+                .w(relative(value))
+                .h_full()
+                .rounded_md()
+                .bg(rgb(colors.accent)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(relative(value))
+                .ml(px(-radius))
+                .top(px(2. - radius))
+                .size(px(2. * radius))
+                .rounded_full()
+                .bg(rgb(0xffffff))
+                .when(seek, |d| d.border_2().border_color(rgb(colors.accent))),
+        )
+}
+
 struct Tip(String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -21,20 +52,74 @@ impl Render for Tip {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Seek,
+    Volume,
+}
+
+fn fraction(x: gpui::Pixels, window: &Window) -> f64 {
+    ui::layout::seek_fraction(
+        f32::from(x).into(),
+        f32::from(window.viewport_size().width).into(),
+    )
+}
+
 struct Viewer {
     player: Player,
+    caption: player_core::TitleBar,
+    caption_image: Option<Arc<RenderImage>>,
+    frameless_x11: bool,
+    pressed: Option<ui::title::Button>,
+    platform: Rc<dyn gpui::Platform>,
     icons: std::collections::HashMap<ui::Icon, Arc<RenderImage>>,
     focus: FocusHandle,
     image: Option<Arc<RenderImage>>,
     fullscreen: bool,
+    drag: Option<Drag>,
+    title: gpui::SharedString,
     #[cfg(target_os = "linux")]
     on_top: bool,
 }
 
+fn replace_image(
+    slot: &mut Option<Arc<RenderImage>>,
+    mut frame: player_core::Frame,
+    window: &mut Window,
+) {
+    // GPUI 的图集按 BGRA 顺序读取通道。
+    for pixel in frame.rgba.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    if let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba) {
+        let next = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+        if let Some(previous) = slot.replace(next) {
+            let _ = window.drop_image(previous);
+        }
+    }
+}
+
 impl Viewer {
-    fn new(player: Player, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        player: Player,
+        platform: Rc<dyn gpui::Platform>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            cx.notify();
+            if !window.is_window_active() {
+                this.pressed = None;
+                this.drag = None;
+                this.player.dispatch(Action::CancelSeek);
+                this.player.dispatch(Action::ControlsHover(false));
+                this.player
+                    .dispatch(Action::Surface(SurfaceEvent::Leave, 0., 0.));
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |view, cx| {
             loop {
                 cx.background_executor()
@@ -51,25 +136,52 @@ impl Viewer {
         .detach();
         Self {
             player,
+            caption: Default::default(),
+            caption_image: None,
+            frameless_x11: title::hide_x11_frame(window),
+            pressed: None,
+            platform,
             icons: Default::default(),
             focus,
             image: None,
             fullscreen: false,
+            drag: None,
+            title: Default::default(),
             #[cfg(target_os = "linux")]
             on_top: false,
         }
     }
 
+    fn video_height(&self, window: &Window) -> f32 {
+        let state = self.player.state();
+        let inset = if state.controls && !state.fullscreen {
+            BAR
+        } else {
+            0.
+        };
+        (f32::from(window.viewport_size().height) - inset - self.header_height(window)).max(1.)
+    }
+
+    fn surface(
+        &mut self,
+        window: &Window,
+        p: gpui::Point<gpui::Pixels>,
+        kind: Option<SurfaceEvent>,
+    ) {
+        let x = f64::from(p.x / window.viewport_size().width.max(px(1.)));
+        let y =
+            f64::from((f32::from(p.y) - self.header_height(window)) / self.video_height(window));
+        self.player.dispatch(match kind {
+            Some(event) => Action::Surface(event, x, y),
+            None => Action::Pointer(x, y),
+        });
+    }
+
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let size = window.viewport_size();
-        let height = f32::from(size.height)
-            - if self.player.state().controls {
-                BAR
-            } else {
-                0.0
-            };
-        self.player
-            .resize(f32::from(size.width) as u32, height.max(1.0) as u32);
+        self.player.resize(
+            f32::from(window.viewport_size().width) as u32,
+            self.video_height(window) as u32,
+        );
         self.player.tick();
         match self.player.take_window_request() {
             Some(player_core::WindowRequest::Raise) => {
@@ -82,6 +194,18 @@ impl Viewer {
             None => {}
         }
         let state = self.player.state();
+        if state.fullscreen
+            && !state.controls
+            && window.is_window_active()
+            && cx.is_cursor_visible()
+        {
+            self.platform.hide_cursor_until_mouse_moves();
+        }
+        let title = state.window_title();
+        if self.title.as_str() != title {
+            window.set_window_title(&title);
+            self.title = title.into();
+        }
         if state.fullscreen != self.fullscreen {
             window.toggle_fullscreen();
             self.fullscreen = state.fullscreen;
@@ -95,17 +219,8 @@ impl Viewer {
                 eprintln!("置顶失败 {error}");
             }
         }
-        if let Some(mut frame) = self.player.frame() {
-            // GPUI 的图集按 BGRA 顺序读取通道。
-            for pixel in frame.rgba.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            if let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba) {
-                let next = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
-                if let Some(previous) = self.image.replace(next) {
-                    let _ = window.drop_image(previous);
-                }
-            }
+        if let Some(frame) = self.player.frame() {
+            replace_image(&mut self.image, frame, window);
         }
         cx.notify();
     }
@@ -136,48 +251,63 @@ impl Viewer {
     fn controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.player.state().clone();
         let (bg, fg, accent, hover) = player_core::palette(&state.theme);
-        let position = |x: gpui::Pixels, window: &Window| {
-            ui::layout::seek_fraction(
-                f32::from(x) as f64,
-                f32::from(window.viewport_size().width) as f64,
-            )
-        };
+        let timeline = state.timeline.clone();
+        let marks = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let x = |v: f64| (bounds.size.width * v as f32).min(bounds.size.width - px(2.));
+                let mut mark = |left, width, top: gpui::Pixels, color| {
+                    let rect = Bounds::new(
+                        gpui::point(bounds.left() + left, bounds.top() + top),
+                        size(width, bounds.size.height - top),
+                    );
+                    window.paint_quad(gpui::fill(rect, rgb(color)));
+                };
+                for (value, label) in timeline.markers() {
+                    if label.is_empty() {
+                        mark(x(value), px(2.), bounds.size.height - px(3.), fg);
+                    } else {
+                        mark(x(value), px(2.), px(0.), accent);
+                    }
+                }
+                if let Some((a, b)) = timeline.a.zip(timeline.b) {
+                    let rect = Bounds::new(
+                        gpui::point(bounds.left() + x(a), bounds.top()),
+                        size((x(b) - x(a)).max(px(2.)), px(2.)),
+                    );
+                    window.paint_quad(gpui::fill(rect, rgb(accent)));
+                }
+            },
+        )
+        .absolute()
+        .size_full();
         let seek = div()
             .id("seek")
+            .role(gpui::Role::Slider)
+            .aria_label("播放进度")
+            .aria_value(state.elapsed.clone())
+            .aria_numeric_value(state.progress * 100.)
             .h(px(24.))
             .flex_1()
             .flex()
             .items_center()
             .when(state.can_seek, |el| el.cursor_pointer())
-            .child(
-                div()
-                    .w_full()
-                    .h(px(5.))
-                    .rounded_md()
-                    .bg(rgb(0x6c747e))
-                    .child(
-                        div()
-                            .w(relative(state.progress as f32))
-                            .h_full()
-                            .rounded_md()
-                            .bg(rgb(accent)),
-                    ),
-            )
+            .child(track(state.progress as f32, state.colors(), true))
+            .child(marks)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, _| {
-                    this.player
-                        .dispatch(Action::Seek(position(event.position.x, window)));
+                    if this.player.state().can_seek {
+                        this.drag = Some(Drag::Seek);
+                        this.drag_to(event.position.x, window);
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, _| {
-                let value = position(event.position.x, window);
-                this.player
-                    .dispatch(if event.pressed_button == Some(MouseButton::Left) {
-                        Action::Seek(value)
-                    } else {
-                        Action::Hover(value)
-                    });
+                if this.drag.is_none() {
+                    this.player
+                        .dispatch(Action::Hover(fraction(event.position.x, window)));
+                }
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                 if !hovered {
@@ -189,6 +319,11 @@ impl Viewer {
             let tip = c.tooltip(&state);
             let mut el = div()
                 .id(("control", c as usize))
+                .role(gpui::Role::Button)
+                .aria_label(c.label(&state))
+                .when(c == Control::Playlist, |d| {
+                    d.aria_expanded(state.playlist_open)
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -197,6 +332,9 @@ impl Viewer {
                 .rounded_md()
                 .when(c == Control::Toggle, |d| {
                     d.bg(rgb(if enabled { accent } else { hover }))
+                })
+                .when(c == Control::Playlist && state.playlist_open, |d| {
+                    d.bg(rgb(hover))
                 })
                 .when(state.focus == Some(c), |d| {
                     d.border_2().border_color(rgb(fg))
@@ -226,42 +364,41 @@ impl Viewer {
         let vol = state.volume;
         let volume = div()
             .id("volume")
+            .role(gpui::Role::Slider)
+            .aria_label("音量")
+            .aria_numeric_value(vol.into())
+            .aria_max_numeric_value(150.)
             .flex()
             .items_center()
             .w(px(ui::layout::VOLUME_WIDTH as f32))
             .h(px(24.))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| Tip(format!("{vol}%"))).into())
-            .child(
-                div()
-                    .w_full()
-                    .h(px(4.))
-                    .bg(rgb(0x737981))
-                    .rounded_md()
-                    .child(
-                        div()
-                            .w(relative(vol as f32 / 150.))
-                            .h_full()
-                            .bg(rgb(accent))
-                            .rounded_md(),
-                    ),
-            )
+            .child(track(vol as f32 / 150., state.colors(), false))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, _, _| this.set_volume(e.position.x)),
-            )
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
-                if e.pressed_button == Some(MouseButton::Left) {
-                    this.set_volume(e.position.x)
-                }
-            }));
+                cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
+                    this.drag = Some(Drag::Volume);
+                    this.drag_to(e.position.x, window)
+                }),
+            );
         let (elapsed, total) = state.times();
         div()
             .flex()
             .flex_col()
+            .id("controls")
+            .w_full()
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, _| {
+                this.drag_to(e.position.x, window);
+            }))
+            .when(state.fullscreen, |d| {
+                d.absolute().bottom_0().block_mouse_except_scroll()
+            })
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                this.player.dispatch(Action::ControlsHover(*hovered))
+            }))
             .justify_between()
-            .px(px(12.))
-            .py(px(8.))
+            .pb(px(17.))
             .h(px(BAR))
             .text_size(px(13.))
             .bg(rgb(bg))
@@ -270,12 +407,16 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
+                    .px(px(ui::layout::PADDING as f32))
+                    .h(px(28.))
+                    .bg(rgb(state.colors().seek_row))
                     .child(div().w(px(72.)).child(elapsed.to_owned()))
                     .child(seek)
                     .child(div().w(px(72.)).text_right().child(total.to_owned())),
             )
             .child(
                 row()
+                    .px(px(ui::layout::PADDING as f32))
                     .child(
                         row()
                             .flex_1()
@@ -291,6 +432,26 @@ impl Viewer {
                     ),
             )
     }
+    fn drag_to(&mut self, x: gpui::Pixels, window: &Window) {
+        match self.drag {
+            Some(Drag::Seek) => self.player.dispatch(Action::Scrub(fraction(x, window))),
+            Some(Drag::Volume) => self.set_volume(x),
+            None => {}
+        }
+    }
+
+    fn release(&mut self, e: &gpui::MouseUpEvent, window: &mut Window, _: &mut Context<Self>) {
+        if self.pressed.take().is_some() {
+            return;
+        }
+        self.drag_to(e.position.x, window);
+        match self.drag.take() {
+            Some(Drag::Seek) => self.player.dispatch(Action::CommitSeek),
+            Some(Drag::Volume) => {}
+            None => self.surface(window, e.position, Some(SurfaceEvent::Up)),
+        }
+    }
+
     fn set_volume(&mut self, x: gpui::Pixels) {
         let start =
             (ui::layout::PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as f32;
@@ -301,10 +462,13 @@ impl Viewer {
 }
 
 impl Render for Viewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.header_height(window) > 0.;
         let controls = self.player.state().controls;
         let video = div()
             .id("video")
+            .role(gpui::Role::Image)
+            .aria_label(self.player.state().accessible_text.clone())
             .flex_1()
             .min_h_0()
             .w_full()
@@ -314,17 +478,41 @@ impl Render for Viewer {
                     .clone()
                     .map(|frame| img(frame).size_full().object_fit(ObjectFit::Fill)),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
-                let point = event.position();
-                let size = window.viewport_size();
-                let height = size.height - px(if controls { BAR } else { 0. });
-                this.player.dispatch(
-                    if event.click_count() == 2 && !this.player.state().menu_open {
-                        Action::Fullscreen
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
+                    // GPUI 的 on_click 在拖动中会取消悬停，导致分隔条提前释放。
+                    this.surface(window, e.position, Some(SurfaceEvent::Down));
+                    let kind = if e.modifiers.control || e.modifiers.platform {
+                        Some(SurfaceEvent::Toggle)
+                    } else if e.modifiers.shift {
+                        Some(SurfaceEvent::Range)
+                    } else if e.click_count == 2 {
+                        Some(SurfaceEvent::Double)
                     } else {
-                        Action::Pointer((point.x / size.width).into(), (point.y / height).into())
-                    },
-                );
+                        None
+                    };
+                    this.surface(window, e.position, kind);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
+                    this.surface(window, e.position, Some(SurfaceEvent::Context))
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, _| {
+                if this.drag.is_some() {
+                    this.drag_to(e.position.x, window);
+                } else {
+                    this.surface(window, e.position, Some(SurfaceEvent::Move));
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                if !hovered {
+                    this.player
+                        .dispatch(Action::Surface(SurfaceEvent::Leave, 0., 0.));
+                }
             }));
         div()
             .id("viewer")
@@ -334,7 +522,8 @@ impl Render for Viewer {
             .bg(rgb(0x000000))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, _, _, _| this.player.dispatch(Action::Motion)))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, _| {
                 let delta = event.delta.pixel_delta(px(30.)).y;
                 this.player
@@ -343,6 +532,21 @@ impl Render for Viewer {
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, _| {
                 this.player.dispatch(Action::Files(files.paths().to_vec()));
             }))
+            .when(header, |root| {
+                root.capture_any_mouse_down(|event, window, cx| {
+                    if event.button == MouseButton::Left
+                        && let Some((edge, _)) = title::resize(window, event.position)
+                    {
+                        cx.stop_propagation();
+                        window.start_window_resize(edge);
+                    }
+                })
+                .when_some(
+                    title::resize(window, window.mouse_position()),
+                    |root, (_, cursor)| root.cursor(cursor),
+                )
+                .child(self.header(window, cx))
+            })
             .child(video)
             .when(controls, |root| root.child(self.controls(cx)))
     }
@@ -350,18 +554,20 @@ impl Render for Viewer {
 
 fn main() {
     let player = Player::new("gpui");
-    gpui_platform::application().run(move |cx: &mut App| {
+    let platform = gpui_platform::current_platform(false);
+    gpui::Application::with_platform(platform.clone()).run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1000.), px(650.)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.open_window(
             WindowOptions {
+                window_decorations: Some(gpui::WindowDecorations::Client),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(ui::layout::MIN_WIDTH as f32), px(320.))),
                 ..Default::default()
             },
             move |window, cx| {
                 window.set_window_title("VideoPlayer · gpui");
-                cx.new(|cx| Viewer::new(player, window, cx))
+                cx.new(|cx| Viewer::new(player, platform, window, cx))
             },
         )
         .detach_and_log_err(cx);

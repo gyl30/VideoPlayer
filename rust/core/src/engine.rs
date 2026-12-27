@@ -1,4 +1,5 @@
 mod decoder;
+mod details;
 mod timeline;
 use crate::{hdr::ToneMap, library::Library};
 use anyhow::{Context, Result, ensure};
@@ -31,7 +32,9 @@ pub struct Picture {
     pub bgra: Pixels,
 }
 impl Picture {
-    fn from_sample(sample: &gst::Sample) -> Option<(Self, gst::Fraction)> {
+    fn from_sample(
+        sample: &gst::Sample,
+    ) -> Option<(Self, gst::Fraction, gst_video::VideoTransferFunction)> {
         let caps = sample.caps()?;
         let info = gst_video::VideoInfo::from_caps(caps).ok()?;
         let frame =
@@ -91,6 +94,7 @@ impl Picture {
                 bgra,
             },
             info.fps(),
+            info.colorimetry().transfer(),
         ))
     }
     // GStreamer 1.20 的 videoflip 会把 10 位 YUV 降为 8 位。色调映射后再处理方向。
@@ -156,7 +160,7 @@ pub struct Session {
     pub position: f64,
     pub picture: Option<std::sync::Arc<Picture>>,
     pub chapters: Vec<(f64, String)>,
-    pub details: Vec<String>,
+    pub details: details::Details,
     fps: f64,
     shown_start: Option<f64>,
     timeline: timeline::Timeline,
@@ -276,7 +280,7 @@ impl Session {
             position: 0.,
             picture: None,
             chapters: vec![],
-            details: vec![],
+            details: details::Details::default(),
             fps: 25.,
             shown_start: None,
             timeline: timeline::Timeline::default(),
@@ -439,6 +443,9 @@ impl Session {
                     && index < self.pipeline.property::<i32>(&format!("n-{kind}"))
                 {
                     self.select(kind, index);
+                    if kind == "audio" {
+                        self.audio_details(index);
+                    }
                 }
             }
         }
@@ -479,24 +486,7 @@ impl Session {
                     append_chapters(t.toc().0.entries(), &mut self.chapters);
                     self.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
                 }
-                MessageView::Tag(t) => {
-                    let tags = t.tags();
-                    for entry in [
-                        tags.get::<gst::tags::VideoCodec>()
-                            .map(|v| v.get().to_owned()),
-                        tags.get::<gst::tags::AudioCodec>()
-                            .map(|v| v.get().to_owned()),
-                        tags.get::<gst::tags::ContainerFormat>()
-                            .map(|v| v.get().to_owned()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        if self.details.len() < 10 && !self.details.contains(&entry) {
-                            self.details.push(entry)
-                        }
-                    }
-                }
+                MessageView::Tag(t) => self.details.tags(&t.tags()),
                 MessageView::AsyncDone(..) if !self.ready => {
                     if let Some(factory) = decoder::active(&self.pipeline).and_then(|e| e.factory())
                     {
@@ -505,9 +495,9 @@ impl Session {
                         } else {
                             "软件"
                         };
-                        self.details
-                            .insert(0, format!("视频解码  {kind} · {}", factory.name()));
+                        self.details.decoder = format!("{kind}解码 · {}", factory.name());
                     }
+                    self.audio_details(self.selected("audio"));
                     self.ready = true;
                     self.update_position();
                     return Some(Event::Ready);
@@ -532,9 +522,15 @@ impl Session {
         }
     }
     fn picture_from(&mut self, sample: &gst::Sample) -> Option<Picture> {
-        let (mut picture, fps) = Picture::from_sample(sample)?;
+        let (mut picture, fps, transfer) = Picture::from_sample(sample)?;
+        self.details.hdr = match transfer {
+            gst_video::VideoTransferFunction::Smpte2084 => Some("HDR10"),
+            gst_video::VideoTransferFunction::AribStdB67 => Some("HLG"),
+            _ => None,
+        };
         if fps.numer() > 0 {
             self.fps = fps.numer() as f64 / fps.denom() as f64;
+            self.details.fps = Some(self.fps);
         }
         if let Some(pad) = self.sink.static_pad("sink") {
             let mut index = 0;
@@ -613,7 +609,7 @@ mod tests {
                     .to_vec(),
             );
             let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
-            let (pic, _) = Picture::from_sample(&sample).unwrap();
+            let (pic, ..) = Picture::from_sample(&sample).unwrap();
             assert!(
                 pic.bgra[..3].iter().all(|&v| v.abs_diff(expected) <= 1),
                 "{color} Y={y} {:?}",
@@ -637,7 +633,7 @@ mod tests {
                 let bytes: Vec<_> = (0..width * height).flat_map(i32::to_le_bytes).collect();
                 let buffer = gst::Buffer::from_mut_slice(bytes.clone());
                 let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
-                let (mut pic, _) = Picture::from_sample(&sample).unwrap();
+                let (mut pic, ..) = Picture::from_sample(&sample).unwrap();
                 assert!(matches!(pic.bgra, Pixels::Mapped(_)));
                 drop((sample, buffer));
                 assert_eq!(&*pic.bgra, bytes);

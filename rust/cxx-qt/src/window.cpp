@@ -5,32 +5,166 @@
 #include <QColor>
 #include <QDropEvent>
 #include <QInputMethodEvent>
+#include <QStyle>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMimeData>
+#include <QPainter>
 #include <QPushButton>
 #include <QSlider>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWindow>
+#include <algorithm>
+#include <array>
 #include <vector>
 
 namespace
 {
 QString string(const rust::String& value) { return QString::fromUtf8(value.data(), value.size()); }
 
+class SeekBar final : public QSlider
+{
+    rust::Vec<double> chapters;
+    double a = -1, b = -1;
+    QColor accent;
+
+    void paintEvent(QPaintEvent* event) override
+    {
+        QSlider::paintEvent(event);
+        if (!isEnabled())
+            return;
+        const auto x = [this](double value) { return qBound(0, int(value * width()), qMax(0, width() - 2)); };
+        QPainter painter(this);
+        for (const auto value : chapters)
+            if (value > 0)
+                painter.fillRect(x(value), height() - 3, 2, 3, palette().windowText());
+        if (a >= 0 && b >= 0)
+            painter.fillRect(x(a), 0, qMax(2, x(b) - x(a)), 2, accent);
+        for (const auto mark : {a, b})
+            if (mark >= 0)
+                painter.fillRect(x(mark), 0, 2, height(), accent);
+    }
+
+   public:
+    SeekBar() : QSlider(Qt::Horizontal) {}
+
+    void setMarks(Snapshot& state)
+    {
+        if (a == state.loop_a && b == state.loop_b && accent == QColor::fromRgb(state.accent) &&
+            std::equal(chapters.begin(), chapters.end(), state.chapters.begin(), state.chapters.end()))
+            return;
+        chapters = std::move(state.chapters);
+        a = state.loop_a;
+        b = state.loop_b;
+        accent = QColor::fromRgb(state.accent);
+        update();
+    }
+};
+
+class CaptionBar final : public QWidget
+{
+    QImage strip;
+    std::array<QPushButton*, 3> buttons{new QPushButton(this), new QPushButton(this), new QPushButton(this)};
+    QPoint press;
+
+    void toggleMaximized()
+    {
+        if (window()->isMaximized())
+            window()->showNormal();
+        else
+            window()->showMaximized();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            press = event->position().toPoint();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (event->buttons().testFlag(Qt::LeftButton) &&
+            (event->position().toPoint() - press).manhattanLength() >= QApplication::startDragDistance())
+            window()->windowHandle()->startSystemMove();
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+            toggleMaximized();
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.drawImage(rect(), strip);
+    }
+
+   public:
+    explicit CaptionBar(QWidget* parent) : QWidget(parent)
+    {
+        setStyleSheet("QPushButton { background: transparent; border: 2px solid transparent; }"
+                      "QPushButton:focus { border-color: palette(highlight); }");
+        for (auto* button : buttons)
+            button->setFocusPolicy(Qt::TabFocus);
+        connect(buttons[0], &QPushButton::clicked, parent, &QWidget::showMinimized);
+        connect(buttons[1], &QPushButton::clicked, this, &CaptionBar::toggleMaximized);
+        connect(buttons[2], &QPushButton::clicked, parent, &QWidget::close);
+    }
+
+    void setMedia(const QString& value)
+    {
+        setAccessibleName(value);
+        setToolTip(value.toHtmlEscaped());
+    }
+
+    void refresh(Controller& controller)
+    {
+        size_t hover = buttons.size(), pressed = buttons.size();
+        for (size_t i = 0; i < buttons.size(); ++i)
+        {
+            if (buttons[i]->underMouse())
+                hover = i;
+            if (buttons[i]->isDown())
+                pressed = i;
+        }
+        const auto spec = controller.caption(width(), window()->isActiveWindow(), window()->isMaximized(), hover, pressed);
+        if (spec.pixels.empty())
+            return;
+        strip = QImage(spec.pixels.data(), spec.width, spec.height, QImage::Format_RGBA8888).copy();
+        setFixedHeight(spec.height);
+        for (size_t i = 0; i < buttons.size(); ++i)
+        {
+            auto* button = buttons[i];
+            const auto& item = spec.buttons.at(i);
+            button->setGeometry(item.x, 0, item.width, spec.height);
+            const auto label = string(item.label);
+            if (button->accessibleName() != label)
+            {
+                button->setToolTip(label);
+                button->setAccessibleName(label);
+            }
+        }
+        update();
+    }
+};
+
 class Window final : public QWidget
 {
     Controller controller;
+    CaptionBar* caption = new CaptionBar(this);
+    bool restoreMaximized = false;
     QLabel* video = new QLabel;
-    QWidget* controls = new QWidget;
+    QWidget* controls = new QWidget(this);
     QLabel* elapsed = new QLabel;
     QLabel* duration = new QLabel;
-    QSlider* seek = new QSlider(Qt::Horizontal);
+    SeekBar* seek = new SeekBar;
     QSlider* volume = new QSlider(Qt::Horizontal);
     QHBoxLayout* groups[3] = {new QHBoxLayout, new QHBoxLayout, new QHBoxLayout};
     std::vector<QPushButton*> buttons;
     bool menuOpen = false;
+    bool scrubbing = false;
     QRgb accent = 0;
 
     void send(Command command, double x = 0, double y = 0) { controller.dispatch(command, x, y); }
@@ -43,10 +177,11 @@ class Window final : public QWidget
             if (i == buttons.size())
             {
                 auto* button = new QPushButton;
-                button->setFixedSize(item.width, 36);
+                button->setFixedSize(item.width, item.primary ? 40 : 36);
                 button->setIconSize(QSize(22, 22));
                 if (item.primary)
                     button->setObjectName("toggle");
+                button->setCheckable(item.playlist);
                 button->setFocusPolicy(Qt::TabFocus);
                 button->installEventFilter(this);
                 connect(button, &QPushButton::clicked, this, [this, i] { controller.activate(i); });
@@ -59,6 +194,7 @@ class Window final : public QWidget
             button->setToolTip(string(item.label));
             button->setAccessibleName(string(item.label));
             button->setEnabled(item.enabled);
+            button->setChecked(item.pressed);
             button->setText(string(item.text));
             if (!item.icon.empty())
             {
@@ -71,7 +207,7 @@ class Window final : public QWidget
     void refresh()
     {
         static const bool wayland = QApplication::platformName().startsWith("wayland");
-        const auto state = controller.update_ui(video->width(), video->height(), wayland);
+        auto state = controller.update_ui(video->width(), video->height(), wayland);
         if (state.quit)
         {
             close();
@@ -89,16 +225,34 @@ class Window final : public QWidget
             video->setPixmap(QPixmap::fromImage(image.copy()));
         }
         if (state.fullscreen != isFullScreen())
-            state.fullscreen ? showFullScreen() : showNormal();
+        {
+            caption->setVisible(!state.fullscreen);
+            if (state.fullscreen)
+            {
+                restoreMaximized = isMaximized();
+                showFullScreen();
+            }
+            else if (restoreMaximized)
+                showMaximized();
+            else
+                showNormal();
+        }
+        if (!state.fullscreen)
+            caption->refresh(controller);
         if (auto* handle = windowHandle(); handle && handle->flags().testFlag(Qt::WindowStaysOnTopHint) != state.on_top)
             handle->setFlag(Qt::WindowStaysOnTopHint, state.on_top);
         setAttribute(Qt::WA_InputMethodEnabled, state.editing);
+        layout()->setContentsMargins(0, 0, 0, state.controls && !state.fullscreen ? controls->height() : 0);
         controls->setVisible(state.controls);
+        const auto cursor = state.controls ? Qt::ArrowCursor : Qt::BlankCursor;
+        if (video->cursor().shape() != cursor)
+            video->setCursor(cursor);
         menuOpen = state.menu_open;
         updateButtons(state.buttons);
         elapsed->setText(string(state.elapsed));
         duration->setText(string(state.duration));
         seek->setEnabled(state.can_seek);
+        seek->setMarks(state);
         volume->setVisible(!state.compact);
         volume->setToolTip(QString("音量 %1%").arg(state.volume));
         if (!seek->isSliderDown())
@@ -110,27 +264,45 @@ class Window final : public QWidget
             accent = state.accent;
             const auto buttonText = qGray(accent) > 120 ? "#101915" : "#ffffff";
             controls->setStyleSheet(QString(R"(
-                QWidget { color: %1; background: %2; font-size: 14px; }
+                QWidget { color: %1; background: transparent; font-size: 14px; }
+                QWidget#panel { background: %2; }
+                QWidget#timeline { background: %6; }
                 QLabel { font-size: 12px; }
                 QPushButton { padding: 0; border: none; border-radius: 5px; }
-                QPushButton:hover { background: %4; }
+                QPushButton:checked, QPushButton:hover { background: %4; }
                 QPushButton:focus, QSlider:focus { border: 2px solid %3; }
-                QPushButton#toggle:enabled { color: %5; background: %3; }
-                QSlider::groove:horizontal { height: 4px; background: #76787a; }
-                QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: white; }
+                QPushButton#toggle:enabled { border-radius: 8px; color: %5; background: %3; }
+                QSlider::groove:horizontal { height: 4px; background: %7; }
+                QSlider::handle:horizontal { width: 10px; margin: -3px 0; border-radius: 5px; background: white; }
+                QSlider#seek::handle:horizontal { margin: -5px 0; border: 2px solid %3; border-radius: 7px; }
                 QSlider::sub-page:horizontal { background: %3; }
             )")
                                         .arg(QColor::fromRgb(state.foreground).name(),
                                              QColor::fromRgb(state.background).name(),
                                              QColor::fromRgb(accent).name(),
                                              QColor::fromRgb(state.hover).name(),
-                                             buttonText));
+                                             buttonText,
+                                             QColor::fromRgb(state.seek_row).name(),
+                                             QColor::fromRgb(state.slider_groove).name()));
         }
-        video->setToolTip(string(state.title));
+        if (windowTitle() != string(state.title))
+        {
+            setWindowTitle(string(state.title));
+            caption->setMedia(string(state.filename));
+        }
+        video->setAccessibleName(string(state.accessible_text));
     }
 
     bool eventFilter(QObject* object, QEvent* event) override
     {
+        if (event->type() == QEvent::MouseButtonPress && !isFullScreen() && !isMaximized())
+        {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            const auto pos = mapFromGlobal(mouse->globalPosition());
+            const auto edges = Qt::Edges::fromInt(controller.resize_edges(pos.x(), pos.y(), width(), height()));
+            if (edges && mouse->button() == Qt::LeftButton && windowHandle()->startSystemResize(edges))
+                return true;
+        }
         if (event->type() == QEvent::KeyPress)
         {
             auto* key = static_cast<QKeyEvent*>(event);
@@ -145,40 +317,103 @@ class Window final : public QWidget
                 return true;
             }
         }
-        if (event->type() == QEvent::MouseMove)
-            send(Command::Motion);
-        if (object == video)
+        const auto type = event->type();
+        if (object == this && type == QEvent::WindowDeactivate)
         {
-            if (event->type() == QEvent::MouseButtonDblClick)
-                send(Command::Fullscreen);
-            if (event->type() == QEvent::MouseButtonPress)
-            {
-                setFocus();
-                auto* mouse = static_cast<QMouseEvent*>(event);
-                const auto point = mouse->position();
-                if (mouse->button() == Qt::RightButton)
-                    send(Command::Menu);
-                else
-                    send(Command::Pointer, point.x() / video->width(), point.y() / video->height());
-            }
+            scrubbing = false;
+            send(Command::CancelSeek);
+            send(Command::Leave);
+            send(Command::SurfaceLeave);
+            send(Command::ControlsHover);
+            send(Command::ControlsFocus);
         }
+        if (object == controls && (type == QEvent::Enter || type == QEvent::Leave))
+            send(Command::ControlsHover, type == QEvent::Enter);
+        if (object != this && (type == QEvent::FocusIn || type == QEvent::FocusOut))
+        {
+            const auto reason = static_cast<QFocusEvent*>(event)->reason();
+            send(Command::ControlsFocus, type == QEvent::FocusIn && (reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason));
+        }
+        if (object == video && type == QEvent::Leave)
+            send(Command::SurfaceLeave);
         if (object == seek)
         {
-            if (event->type() == QEvent::Leave)
+            if (type == QEvent::Leave)
                 send(Command::Leave);
-            if (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress)
+            if (scrubbing && (type == QEvent::UngrabMouse || type == QEvent::Hide || !seek->isEnabled()))
             {
-                auto* mouse = static_cast<QMouseEvent*>(event);
-                const double fraction = qBound(0., mouse->position().x() / seek->width(), 1.);
-                send(Command::Hover, fraction);
-                if (mouse->buttons() & Qt::LeftButton)
-                {
-                    send(Command::Seek, fraction);
-                    return true;
-                }
+                scrubbing = false;
+                send(Command::CancelSeek);
             }
         }
+        if (type == QEvent::MouseMove || type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease ||
+            type == QEvent::MouseButtonDblClick)
+        {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (object == video)
+                surfaceEvent(mouse);
+            if (object == seek && seek->isEnabled())
+                return seekEvent(mouse);
+        }
         return false;
+    }
+
+    void surfaceEvent(const QMouseEvent* mouse)
+    {
+        const auto point = mouse->position();
+        const auto x = qBound(0., point.x() / video->width(), 1.);
+        const auto y = qBound(0., point.y() / video->height(), 1.);
+        if (mouse->type() == QEvent::MouseMove)
+            return send(Command::Move, x, y);
+        if (mouse->type() == QEvent::MouseButtonRelease)
+        {
+            if (mouse->button() == Qt::LeftButton)
+                send(Command::Up, x, y);
+            return;
+        }
+        setFocus();
+        if (mouse->button() == Qt::RightButton)
+            return send(Command::Context, x, y);
+        if (mouse->button() != Qt::LeftButton)
+            return;
+        if (mouse->modifiers() & Qt::ControlModifier)
+            send(Command::Toggle, x, y);
+        else if (mouse->modifiers() & Qt::ShiftModifier)
+            send(Command::Range, x, y);
+        else if (mouse->type() == QEvent::MouseButtonDblClick)
+            send(Command::Double, x, y);
+        else
+        {
+            send(Command::Down, x, y);
+            send(Command::Pointer, x, y);
+        }
+    }
+
+    bool seekEvent(const QMouseEvent* mouse)
+    {
+        const auto type = mouse->type();
+        const double fraction = qBound(0., mouse->position().x() / seek->width(), 1.);
+        if ((type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) && mouse->button() == Qt::LeftButton)
+            scrubbing = true;
+        if (!scrubbing)
+        {
+            if (type == QEvent::MouseMove)
+                send(Command::Hover, fraction);
+            return false;
+        }
+        send(Command::Scrub, fraction);
+        if (type == QEvent::MouseButtonRelease && mouse->button() == Qt::LeftButton)
+        {
+            scrubbing = false;
+            send(Command::CommitSeek);
+        }
+        return true;
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        controls->setGeometry(0, height() - controls->height(), width(), controls->height());
     }
 
     void inputMethodEvent(QInputMethodEvent* event) override
@@ -225,8 +460,11 @@ class Window final : public QWidget
    public:
     Window()
     {
+        setWindowFlag(Qt::FramelessWindowHint);
         resize(1000, 650);
         setWindowTitle("VideoPlayer · cxx-qt");
+        const auto icon = controller.app_icon();
+        setWindowIcon(QPixmap::fromImage(QImage(icon.data(), 22, 22, QImage::Format_RGBA8888).copy()));
         setAcceptDrops(true);
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -234,35 +472,43 @@ class Window final : public QWidget
         video->setScaledContents(true);
         video->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         video->setStyleSheet("background:black");
+        layout->addWidget(caption);
         layout->addWidget(video, 1);
-        layout->addWidget(controls);
+        controls->setObjectName("panel");
+        controls->raise();
         auto* panel = new QVBoxLayout(controls);
         seek->setRange(0, 10000);
+        seek->setFocusPolicy(Qt::TabFocus);
+        volume->setFocusPolicy(Qt::TabFocus);
         setMinimumSize(500, 320);
         setFocusPolicy(Qt::StrongFocus);
         setFocus();
         installEventFilter(this);
-        controls->setFixedHeight(82);
-        panel->setContentsMargins(12, 0, 12, 8);
+        controls->setFixedHeight(96);
+        panel->setContentsMargins(0, 0, 0, 15);
         panel->setSpacing(0);
-        auto* timeline = new QHBoxLayout;
+        auto* track = new QWidget;
+        track->setObjectName("timeline");
+        auto* timeline = new QHBoxLayout(track);
+        timeline->setContentsMargins(12, 0, 12, 0);
         timeline->setSpacing(0);
-        elapsed->setFixedWidth(72);
+        elapsed->setFixedSize(72, 28);
+        seek->setFixedHeight(24);
         duration->setFixedWidth(72);
         duration->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        seek->setObjectName("seek");
         seek->setAccessibleName("播放进度");
         timeline->addWidget(elapsed);
         timeline->addWidget(seek, 1);
         timeline->addWidget(duration);
-        panel->addLayout(timeline, 1);
+        panel->addWidget(track);
+        panel->addSpacing(13);
         connect(seek, &QSlider::actionTriggered, this, [this] { send(Command::Seek, double(seek->sliderPosition()) / seek->maximum()); });
-        for (auto* target : {static_cast<QWidget*>(video), static_cast<QWidget*>(seek)})
-        {
-            target->setMouseTracking(true);
-            target->installEventFilter(this);
-        }
+        video->setMouseTracking(true);
+        seek->setMouseTracking(true);
         auto* row = new QHBoxLayout;
         panel->addLayout(row);
+        row->setContentsMargins(12, 0, 12, 0);
         row->setSpacing(0);
         for (auto* group : groups)
         {
@@ -272,10 +518,11 @@ class Window final : public QWidget
         groups[0]->setAlignment(Qt::AlignLeft);
         groups[2]->setAlignment(Qt::AlignRight);
         volume->setAccessibleName("音量");
-        volume->setFixedWidth(88);
+        volume->setFixedWidth(72);
         volume->setRange(0, 150);
-        volume->installEventFilter(this);
         connect(volume, &QSlider::actionTriggered, this, [this] { send(Command::Volume, volume->sliderPosition()); });
+        for (auto* child : findChildren<QWidget*>())
+            child->installEventFilter(this);
         auto* timer = new QTimer(this);
         connect(timer, &QTimer::timeout, this, &Window::refresh);
         timer->start(33);

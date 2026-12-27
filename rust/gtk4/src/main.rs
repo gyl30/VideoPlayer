@@ -1,7 +1,11 @@
+mod title;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
-use player_core::{Action, Control, Player, Presentation, Texture, ui};
+use player_core::{
+    Action, Control, Player, Presentation, Texture,
+    ui::{self, SurfaceEvent as E},
+};
 
 type Session = Rc<RefCell<Player>>;
 
@@ -16,7 +20,12 @@ fn main() -> glib::ExitCode {
 
 fn button(row: &gtk::Box, player: &Session, control: Control) -> gtk::Button {
     let button = gtk::Button::new();
-    button.set_size_request(control.width() as i32, 36);
+    button.set_size_request(
+        control.width() as i32,
+        if control == Control::Toggle { 40 } else { 36 },
+    );
+    button.set_valign(gtk::Align::Center);
+    button.set_focus_on_click(false);
     if control == Control::Toggle {
         button.add_css_class("primary");
     }
@@ -28,12 +37,52 @@ fn button(row: &gtk::Box, player: &Session, control: Control) -> gtk::Button {
 
 fn slider(player: &Session, max: f64, action: impl Fn(f64) -> Action + 'static) -> gtk::Scale {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., max, max / 1000.);
+    scale.set_focus_on_click(false);
     let player = player.clone();
     scale.connect_change_value(move |_, _, value| {
         player.borrow_mut().dispatch(action(value.clamp(0., max)));
         glib::Propagation::Proceed
     });
     scale
+}
+
+fn timeline_marks(player: &Session) -> gtk::DrawingArea {
+    let marks = gtk::DrawingArea::builder().can_target(false).build();
+    let session = player.clone();
+    marks.set_draw_func(move |_, context, width, height| {
+        let session = session.borrow();
+        let state = session.state();
+        if !state.can_seek {
+            return;
+        }
+        let position = |x: f64| {
+            (x * width as f64)
+                .floor()
+                .clamp(0., (width - 2).max(0) as f64)
+        };
+        let height = height as f64;
+        let color = |rgb: u32| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            context.set_source_rgb(r as f64 / 255., g as f64 / 255., b as f64 / 255.);
+        };
+        let colors = state.colors();
+        for (fraction, label) in state.timeline.markers() {
+            if label.is_empty() {
+                color(colors.text);
+                context.rectangle(position(fraction), height - 3., 2., 3.);
+            } else {
+                color(colors.accent);
+                context.rectangle(position(fraction), 0., 2., height);
+            }
+            let _ = context.fill();
+        }
+        if let Some((a, b)) = state.timeline.a.zip(state.timeline.b) {
+            color(colors.accent);
+            context.rectangle(position(a), 0., (position(b) - position(a)).max(2.), 2.);
+            let _ = context.fill();
+        }
+    });
+    marks
 }
 
 fn texture(frame: Texture) -> gdk::MemoryTexture {
@@ -47,14 +96,25 @@ fn texture(frame: Texture) -> gdk::MemoryTexture {
     )
 }
 
+fn frame_texture(frame: player_core::Frame) -> gdk::MemoryTexture {
+    gdk::MemoryTexture::new(
+        frame.width as i32,
+        frame.height as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(frame.rgba),
+        frame.width as usize * 4,
+    )
+}
+
 fn open(app: &gtk::Application) {
     let player = Rc::new(RefCell::new(Player::new("gtk4")));
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("VideoPlayer · gtk4")
+        .title(player.borrow().state().window_title())
         .default_width(1000)
         .default_height(650)
         .build();
+    let mut title = title::Title::new(&window);
     let style = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(
         &gtk::prelude::WidgetExt::display(&window),
@@ -75,19 +135,32 @@ fn open(app: &gtk::Application) {
         .build();
     surface.add_overlay(&video);
     layout.append(&surface);
+    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    spacer.set_height_request(ui::layout::BAR_HEIGHT as i32);
+    layout.append(&spacer);
+    let stage = gtk::Overlay::builder().child(&layout).build();
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    controls.set_valign(gtk::Align::End);
     controls.set_css_classes(&["controls"]);
     let seek = slider(&player, 1., Action::Seek);
     let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    timeline.set_height_request(38);
+    timeline.set_height_request(28);
     let elapsed = gtk::Label::new(None);
     let duration = gtk::Label::new(None);
     elapsed.set_width_request(72);
     duration.set_width_request(72);
+    elapsed.set_xalign(0.);
+    duration.set_xalign(1.);
     seek.set_hexpand(true);
+    seek.add_css_class("seek");
     seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
     timeline.append(&elapsed);
-    timeline.append(&seek);
+    let track = gtk::Overlay::builder().child(&seek).hexpand(true).build();
+    track.set_height_request(24);
+    track.set_valign(gtk::Align::Center);
+    let marks = timeline_marks(&player);
+    track.add_overlay(&marks);
+    timeline.append(&track);
     timeline.append(&duration);
     controls.append(&timeline);
     let [left, center, right] =
@@ -99,9 +172,11 @@ fn open(app: &gtk::Application) {
     // 浮层不参与最小宽度计算，窗口从宽屏直接缩小时也能越过折叠阈值。
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&row));
+    overlay.set_margin_top(13);
+    overlay.set_margin_bottom(15);
     controls.append(&overlay);
-    layout.append(&controls);
-    window.set_child(Some(&layout));
+    stage.add_overlay(&controls);
+    window.set_child(Some(&stage));
     window.set_size_request(ui::layout::MIN_WIDTH as i32, 320);
     let mut buttons = Vec::new();
     for (row, group) in [&left, &center, &right].into_iter().zip(ui::GROUPS) {
@@ -117,7 +192,8 @@ fn open(app: &gtk::Application) {
     overlay.add_overlay(&volume);
     video.set_focusable(true);
     video.grab_focus();
-    let keyboard = bind_input(&window, &video, &seek, &player);
+    bind_controls(&window, &controls, &track, &player);
+    let keyboard = bind_input(&window, &video, &player);
     let ime = gtk::IMMulticontext::new();
     ime.set_client_widget(Some(&window));
     let session = player.clone();
@@ -168,16 +244,7 @@ fn open(app: &gtk::Application) {
                     picture,
                     background,
                 } => (texture(picture), background.map(texture)),
-                Presentation::Canvas(f) => (
-                    gdk::MemoryTexture::new(
-                        f.width as i32,
-                        f.height as i32,
-                        gdk::MemoryFormat::R8g8b8a8,
-                        &glib::Bytes::from_owned(f.rgba),
-                        f.width as usize * 4,
-                    ),
-                    None,
-                ),
+                Presentation::Canvas(f) => (frame_texture(f), None),
             };
             video.set_keep_aspect_ratio(background.is_some());
             backdrop.set_paintable(background.as_ref());
@@ -194,12 +261,38 @@ fn open(app: &gtk::Application) {
         if previous.fullscreen != state.fullscreen {
             window.set_fullscreened(state.fullscreen);
         }
+        title.update(&state, &previous, &window);
+        if previous.title != state.title {
+            window.set_title(Some(&state.window_title()));
+        }
+        if previous.accessible_text != state.accessible_text {
+            video.update_property(&[gtk::accessible::Property::Label(&state.accessible_text)]);
+        }
+        if previous.timeline != state.timeline
+            || previous.can_seek != state.can_seek
+            || previous.theme != state.theme
+        {
+            marks.queue_draw();
+        }
+        spacer.set_visible(state.controls && !state.fullscreen);
         controls.set_visible(state.controls);
+        if previous.controls != state.controls {
+            video.set_cursor_from_name((!state.controls).then_some("none"));
+        }
         if previous.theme != state.theme {
-            let (base, fg, accent, hover) = player_core::palette(&state.theme);
+            let ui::Colors {
+                background: base,
+                text: fg,
+                accent,
+                selected: hover,
+                seek_row,
+                slider_groove,
+                ..
+            } = state.colors();
             style.load_from_data(&format!(
                 "@define-color base #{base:06x}; @define-color fg #{fg:06x};
                  @define-color accent #{accent:06x}; @define-color hover #{hover:06x};
+                 @define-color seek_row #{seek_row:06x}; @define-color groove #{slider_groove:06x};
                  {}",
                 include_str!("player.css")
             ));
@@ -213,8 +306,22 @@ fn open(app: &gtk::Application) {
         volume.set_visible(!state.compact);
         if state.toolbar_changed(&previous) {
             volume.set_tooltip_text(Some(&format!("音量 {}%", state.volume)));
-            seek.set_sensitive(state.can_seek);
+            track.set_sensitive(state.can_seek);
             for (c, button) in &buttons {
+                if *c == Control::Playlist {
+                    if state.playlist_open {
+                        button.add_css_class("selected");
+                    } else {
+                        button.remove_css_class("selected");
+                    }
+                    button.update_state(&[gtk::accessible::State::Pressed(
+                        if state.playlist_open {
+                            gtk::AccessibleTristate::True
+                        } else {
+                            gtk::AccessibleTristate::False
+                        },
+                    )]);
+                }
                 button.set_sensitive(c.enabled(&state));
                 button.set_tooltip_text(Some(&c.tooltip(&state)));
                 button.update_property(&[gtk::accessible::Property::Label(c.label(&state))]);
@@ -251,32 +358,38 @@ fn open(app: &gtk::Application) {
     });
 }
 
-fn bind_input(
+fn bind_controls(
     window: &gtk::ApplicationWindow,
-    video: &gtk::Picture,
-    seek: &gtk::Scale,
+    controls: &gtk::Box,
+    track: &gtk::Overlay,
     player: &Session,
-) -> gtk::EventControllerKey {
-    let click = gtk::GestureClick::new();
-    let session = player.clone();
-    click.connect_pressed(move |event, count, x, y| {
-        let Some(view) = event.widget() else { return };
-        view.grab_focus();
-        session
-            .borrow_mut()
-            .dispatch(match (event.current_button(), count) {
-                (3, _) => Action::Menu,
-                (_, 2) => Action::Fullscreen,
-                _ => Action::Pointer(x / view.width() as f64, y / view.height() as f64),
-            });
-    });
-    click.set_button(0);
-    video.add_controller(click);
-
+) {
     let motion = gtk::EventControllerMotion::new();
     let session = player.clone();
-    motion.connect_motion(move |_, _, _| session.borrow_mut().dispatch(Action::Motion));
-    window.add_controller(motion);
+    motion.connect_enter(move |_, _, _| session.borrow_mut().dispatch(Action::ControlsHover(true)));
+    let session = player.clone();
+    motion.connect_leave(move |_| session.borrow_mut().dispatch(Action::ControlsHover(false)));
+    controls.add_controller(motion);
+
+    let focus = gtk::EventControllerFocus::new();
+    let session = player.clone();
+    let weak = window.downgrade();
+    focus.connect_enter(move |_| {
+        let keyboard = weak.upgrade().is_some_and(|w| w.gets_focus_visible());
+        session
+            .borrow_mut()
+            .dispatch(Action::ControlsFocus(keyboard));
+    });
+    let session = player.clone();
+    focus.connect_leave(move |_| session.borrow_mut().dispatch(Action::ControlsFocus(false)));
+    controls.add_controller(focus.clone());
+    let session = player.clone();
+    window.connect_focus_visible_notify(move |window| {
+        session.borrow_mut().dispatch(Action::ControlsFocus(
+            window.gets_focus_visible() && focus.contains_focus(),
+        ));
+    });
+
     let preview = gtk::EventControllerMotion::new();
     let session = player.clone();
     preview.connect_motion(move |event, x, _| {
@@ -288,7 +401,108 @@ fn bind_input(
     });
     let session = player.clone();
     preview.connect_leave(move |_| session.borrow_mut().dispatch(Action::Leave));
-    seek.add_controller(preview);
+    track.add_controller(preview);
+
+    // 用标记层所在轨道的宽度换算位置，避开 Scale 主题内边距。键盘仍走 change-value。
+    let drag = gtk::GestureDrag::new();
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let session = player.clone();
+    drag.connect_drag_begin(move |drag, x, _| {
+        if let Some(view) = drag.widget() {
+            drag.set_state(gtk::EventSequenceState::Claimed);
+            session
+                .borrow_mut()
+                .dispatch(Action::Scrub((x / view.width() as f64).clamp(0., 1.)));
+        }
+    });
+    let session = player.clone();
+    drag.connect_drag_update(move |drag, dx, _| {
+        if let (Some(view), Some((x, _))) = (drag.widget(), drag.start_point()) {
+            session.borrow_mut().dispatch(Action::Scrub(
+                ((x + dx) / view.width() as f64).clamp(0., 1.),
+            ));
+        }
+    });
+    let session = player.clone();
+    drag.connect_drag_end(move |_, _, _| session.borrow_mut().dispatch(Action::CommitSeek));
+    let session = player.clone();
+    drag.connect_cancel(move |_, _| session.borrow_mut().dispatch(Action::CancelSeek));
+    track.add_controller(drag.clone());
+
+    let session = player.clone();
+    window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            let mut player = session.borrow_mut();
+            player.dispatch(Action::CancelSeek);
+            player.dispatch(Action::Leave);
+            player.dispatch(Action::Surface(E::Leave, 0., 0.));
+            player.dispatch(Action::ControlsHover(false));
+            player.dispatch(Action::ControlsFocus(false));
+            drop(player);
+            drag.reset();
+        }
+    });
+}
+
+fn bind_input(
+    window: &gtk::ApplicationWindow,
+    video: &gtk::Picture,
+    player: &Session,
+) -> gtk::EventControllerKey {
+    let click = gtk::GestureClick::new();
+    let session = player.clone();
+    click.connect_pressed(move |event, count, x, y| {
+        let Some(view) = event.widget() else { return };
+        view.grab_focus();
+        let (x, y) = (x / view.width() as f64, y / view.height() as f64);
+        let modifiers = event.current_event_state();
+        let mut player = session.borrow_mut();
+        let event = match event.current_button() {
+            3 => E::Context,
+            1 if modifiers.contains(gdk::ModifierType::CONTROL_MASK) => E::Toggle,
+            1 if modifiers.contains(gdk::ModifierType::SHIFT_MASK) => E::Range,
+            1 if count == 2 => E::Double,
+            1 => E::Down,
+            _ => return,
+        };
+        player.dispatch(Action::Surface(event, x, y));
+        if event == E::Down {
+            player.dispatch(Action::Pointer(x, y));
+        }
+    });
+    let session = player.clone();
+    click.connect_released(move |event, _, x, y| {
+        if event.current_button() == 1
+            && let Some(view) = event.widget()
+        {
+            session.borrow_mut().dispatch(Action::Surface(
+                E::Up,
+                x / view.width() as f64,
+                y / view.height() as f64,
+            ));
+        }
+    });
+    click.set_button(0);
+    video.add_controller(click);
+
+    let motion = gtk::EventControllerMotion::new();
+    let session = player.clone();
+    motion.connect_motion(move |event, x, y| {
+        if let Some(view) = event.widget() {
+            session.borrow_mut().dispatch(Action::Surface(
+                E::Move,
+                x / view.width() as f64,
+                y / view.height() as f64,
+            ));
+        }
+    });
+    let session = player.clone();
+    motion.connect_leave(move |_| {
+        session
+            .borrow_mut()
+            .dispatch(Action::Surface(E::Leave, 0., 0.))
+    });
+    video.add_controller(motion);
 
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     let session = player.clone();
@@ -364,6 +578,10 @@ fn bind_input(
                 ""
             };
             format!("Ctrl+{shift}{}", name.to_ascii_uppercase())
+        } else if state.contains(gdk::ModifierType::SHIFT_MASK)
+            && matches!(key, gdk::Key::Up | gdk::Key::Down | gdk::Key::F10)
+        {
+            format!("Shift+{name}")
         } else {
             name
         };

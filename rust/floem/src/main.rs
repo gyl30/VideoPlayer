@@ -1,3 +1,4 @@
+mod title;
 use std::{sync::Arc, time::Duration};
 
 use floem::{
@@ -7,14 +8,18 @@ use floem::{
     context::PaintCx,
     event::{Event, EventListener},
     keyboard::{Key, KeyEvent},
-    kurbo::{Point, Size},
+    kurbo::{Point, Rect, Size},
     new_window,
     peniko::{Blob, Format, Image},
     prelude::*,
     window::{Fullscreen, WindowConfig, WindowId, WindowLevel},
 };
 use floem_renderer::{Img, Renderer};
-use player_core::{Action, Control, Player, State, ui};
+use player_accessibility::{Bridge, Command as Accessible};
+use player_core::{
+    Action, Control, Player, State,
+    ui::{self, SurfaceEvent},
+};
 
 fn rgb(value: u32) -> Color {
     let [_, r, g, b] = value.to_be_bytes();
@@ -24,6 +29,29 @@ type Actions = RwSignal<Vec<Action>>;
 
 fn dispatch(actions: Actions, action: Action) {
     actions.update(|list| list.push(action));
+}
+
+fn image(frame: player_core::Frame) -> Image {
+    Image::new(
+        Blob::new(Arc::new(frame.rgba)),
+        Format::Rgba8,
+        frame.width,
+        frame.height,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn using_wayland() -> bool {
+    std::env::var("WAYLAND_DISPLAY").is_ok_and(|name| !name.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn xid(window: WindowId) -> Option<u32> {
+    if using_wayland() {
+        None
+    } else {
+        u32::try_from(u64::from(window)).ok()
+    }
 }
 
 struct Picture {
@@ -44,8 +72,44 @@ impl View for Picture {
     }
 }
 
+struct Marks {
+    id: ViewId,
+    state: RwSignal<State>,
+}
+
+impl View for Marks {
+    fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx) {
+        let rect = self.id.get_content_rect();
+        let x = |v: f64| (rect.width() * v).min((rect.width() - 2.).max(0.));
+        self.state.with_untracked(|state| {
+            let colors = state.colors();
+            let accent = rgb(colors.accent);
+            if let Some((a, b)) = state.timeline.a.zip(state.timeline.b) {
+                cx.fill(&Rect::new(x(a), 0., x(b).max(x(a) + 2.), 2.), accent, 0.);
+            }
+            for (value, label) in state.timeline.markers() {
+                let (top, color) = if label.is_empty() {
+                    (rect.height() - 3., rgb(colors.text))
+                } else {
+                    (0., accent)
+                };
+                cx.fill(
+                    &Rect::new(x(value), top, x(value) + 2., rect.height()),
+                    color,
+                    0.,
+                );
+            }
+        });
+    }
+}
+
 struct Session {
     player: Player,
+    access: Bridge,
     frame: Option<Image>,
     size: Size,
 }
@@ -57,13 +121,18 @@ struct Panel {
     frame: RwSignal<Option<Image>>,
     picture: ViewId,
     composing: RwSignal<bool>,
+    focused: RwSignal<bool>,
+    maximized: RwSignal<bool>,
+    scrolling: RwSignal<bool>,
+    title_tick: RwSignal<()>,
 }
 
 impl Session {
     fn config(&self) -> WindowConfig {
         let state = self.player.state();
         let mut config = WindowConfig::default()
-            .title("VideoPlayer · floem")
+            .title(state.window_title())
+            .show_titlebar(cfg!(target_os = "macos"))
             .size(self.size);
         if state.fullscreen {
             config = config.fullscreen(Fullscreen::Borderless(None));
@@ -78,19 +147,30 @@ impl Session {
         exec_after(Duration::from_millis(33), move |_| {
             let old = self.player.state();
             let flags = (old.fullscreen, old.on_top);
-            for action in panel.actions.try_update(std::mem::take).unwrap_or_default() {
+            #[cfg(target_os = "linux")]
+            let cursor_visible = old.controls;
+            let Some(actions) = panel.actions.try_update(std::mem::take) else {
+                return;
+            };
+            for action in actions {
                 self.player.dispatch(action);
             }
             let size = panel.picture.layout_rect().size();
             if size.width > 0. && size.height > 0. {
                 self.player.resize(size.width as u32, size.height as u32);
             }
+            self.access.focus(panel.focused.get_untracked());
+            let title =
+                (!flags.0 && !cfg!(target_os = "macos")).then(|| panel.maximized.get_untracked());
+            match self.access.update(self.player.state(), title) {
+                Some(Accessible::Player(action)) => self.player.dispatch(action),
+                Some(Accessible::Window(button)) => title::activate(window, button),
+                None => {}
+            }
             self.player.tick();
             // Floem 0.2 不暴露窗口句柄，按它使用的 floem-winit 0.29 的后端选择规则判断。
             #[cfg(target_os = "linux")]
-            if self.player.state().on_top
-                && std::env::var("WAYLAND_DISPLAY").is_ok_and(|name| !name.is_empty())
-            {
+            if self.player.state().on_top && using_wayland() {
                 self.player.on_top_failed();
             }
             match self.player.take_window_request() {
@@ -104,12 +184,7 @@ impl Session {
                 None => {}
             }
             if let Some(frame) = self.player.frame() {
-                self.frame = Some(Image::new(
-                    Blob::new(Arc::new(frame.rgba)),
-                    Format::Rgba8,
-                    frame.width,
-                    frame.height,
-                ));
+                self.frame = Some(image(frame));
                 panel.frame.set(self.frame.clone());
                 panel.picture.request_paint();
             }
@@ -126,6 +201,13 @@ impl Session {
                 close_window(window);
                 return;
             }
+            #[cfg(target_os = "linux")]
+            if cursor_visible != state.controls
+                && let Some(xid) = xid(window)
+                && let Err(e) = player_x11::set_cursor_visible_xid(xid, state.controls)
+            {
+                eprintln!("更新窗口光标失败 {e}");
+            }
             if panel
                 .state
                 .with_untracked(|old| old.editing != state.editing)
@@ -133,14 +215,19 @@ impl Session {
                 panel.composing.set(false);
                 floem::action::set_ime_allowed(state.editing);
                 if state.editing {
-                    floem::action::set_ime_cursor_area(
-                        Point::from(ui::layout::name_input_origin(size.width)),
-                        Size::new(1., 32.),
-                    );
+                    let (x, y) = ui::layout::name_input_origin(size.width);
+                    let top = if state.fullscreen || cfg!(target_os = "macos") {
+                        0.
+                    } else {
+                        f64::from(ui::title::Layout::for_theme(&state.theme).height)
+                    };
+                    floem::action::set_ime_cursor_area(Point::new(x, y + top), Size::new(1., 32.));
                 }
             }
             if panel.state.with_untracked(|old| old != state) {
                 panel.state.set(state.clone());
+            } else if panel.scrolling.get_untracked() {
+                panel.title_tick.set(());
             }
             self.schedule(window, panel);
         });
@@ -153,6 +240,10 @@ impl Session {
             frame: create_rw_signal(self.frame.clone()),
             picture: ViewId::new(),
             composing: create_rw_signal(false),
+            focused: create_rw_signal(false),
+            maximized: create_rw_signal(window.is_maximized()),
+            scrolling: create_rw_signal(false),
+            title_tick: create_rw_signal(()),
         };
         self.schedule(window, panel);
         let actions = panel.actions;
@@ -166,21 +257,67 @@ impl Session {
                 .height(0.)
                 .background(Color::BLACK)
         })
-        .on_click_stop(move |event| {
-            if let Some(point) = event.point() {
+        .on_event_stop(EventListener::PointerDown, move |event| {
+            if let Event::PointerDown(e) = event {
+                let rect = panel.picture.layout_rect();
+                let (x, y) = (e.pos.x / rect.width(), e.pos.y / rect.height());
+                if e.button.is_secondary() {
+                    dispatch(actions, Action::Surface(SurfaceEvent::Context, x, y));
+                } else if e.button.is_primary() {
+                    panel.picture.request_active();
+                    dispatch(actions, Action::Surface(SurfaceEvent::Down, x, y));
+                    dispatch(
+                        actions,
+                        if e.modifiers.control() || e.modifiers.meta() {
+                            Action::Surface(SurfaceEvent::Toggle, x, y)
+                        } else if e.modifiers.shift() {
+                            Action::Surface(SurfaceEvent::Range, x, y)
+                        } else if e.count == 2 {
+                            Action::Surface(SurfaceEvent::Double, x, y)
+                        } else {
+                            Action::Pointer(x, y)
+                        },
+                    );
+                }
+            }
+        })
+        .on_event_stop(EventListener::PointerUp, move |event| {
+            if let Event::PointerUp(e) = event
+                && e.button.is_primary()
+            {
                 let rect = panel.picture.layout_rect();
                 dispatch(
                     actions,
-                    Action::Pointer(point.x / rect.width(), point.y / rect.height()),
+                    Action::Surface(
+                        SurfaceEvent::Up,
+                        e.pos.x / rect.width(),
+                        e.pos.y / rect.height(),
+                    ),
                 );
             }
         })
-        .on_double_click_stop(move |_| dispatch(actions, Action::Fullscreen))
-        .on_event_cont(EventListener::PointerMove, move |_| {
-            dispatch(actions, Action::Motion)
+        .on_event_stop(EventListener::PointerMove, move |event| {
+            if let Some(p) = event.point() {
+                let rect = panel.picture.layout_rect();
+                dispatch(
+                    actions,
+                    Action::Surface(SurfaceEvent::Move, p.x / rect.width(), p.y / rect.height()),
+                );
+            }
+        })
+        .on_event_cont(EventListener::PointerLeave, move |_| {
+            dispatch(actions, Action::Surface(SurfaceEvent::Leave, 0., 0.))
         });
-        v_stack((picture, controls(panel)))
-            .style(|s| s.size_full().color(Color::WHITE).font_size(14.))
+        let content = v_stack((picture, controls(panel))).style(|s| {
+            s.width_full()
+                .height(0.)
+                .flex_grow(1_f32)
+                .color(Color::WHITE)
+                .font_size(14.)
+        });
+        title::decorate(window, panel, content)
+            .style(|s| s.size_full())
+            .window_title(move || panel.state.with(State::window_title))
             .on_event_stop(EventListener::ImePreedit, move |event| {
                 if let Event::ImePreedit { text, .. } = event {
                     panel
@@ -197,8 +334,16 @@ impl Session {
             .on_event_cont(EventListener::ImeDisabled, move |_| {
                 panel.composing.set(false)
             })
+            .on_event_cont(EventListener::WindowGotFocus, move |_| {
+                panel.focused.set(true)
+            })
             .on_event_cont(EventListener::WindowLostFocus, move |_| {
-                panel.composing.set(false)
+                panel.focused.set(false);
+                panel.composing.set(false);
+                dispatch(actions, Action::CancelSeek);
+                dispatch(actions, Action::ControlsHover(false));
+                dispatch(actions, Action::ControlsFocus(false));
+                dispatch(actions, Action::Surface(SurfaceEvent::Leave, 0., 0.));
             })
             .on_event_stop(EventListener::KeyDown, move |event| {
                 if let Event::KeyDown(key) = event
@@ -250,8 +395,8 @@ fn handle_key(actions: Actions, event: &KeyEvent, editing: bool) {
                 ""
             }
         )
-    } else if event.modifiers.shift() && name == "Tab" {
-        "Shift+Tab".into()
+    } else if event.modifiers.shift() && name != "?" {
+        format!("Shift+{name}")
     } else {
         name
     };
@@ -292,6 +437,9 @@ fn controls(panel: Panel) -> impl IntoView {
                                 s.background(rgb(colors.accent))
                                     .hover(|s| s.background(rgb(colors.accent)))
                             })
+                            .apply_if(c == Control::Playlist && s.playlist_open, |s| {
+                                s.background(rgb(colors.selected))
+                            })
                             .apply_if(s.focus == Some(c), |s| {
                                 s.border(2.).border_color(rgb(colors.accent))
                             })
@@ -308,17 +456,30 @@ fn controls(panel: Panel) -> impl IntoView {
     let seek = slider::slider(move || (state.with(|s| s.progress) * 100.).pct())
         .on_change_pct(move |v| {
             if state.with_untracked(|s| s.can_seek) {
-                dispatch(actions, Action::Seek(v.0 / 100.))
+                dispatch(actions, Action::Scrub(v.0 / 100.))
             }
         })
         .slider_style(move |s| {
             s.accent_bar_color(rgb(palette().2))
-                .handle_radius(6.)
+                .handle_radius(7.)
+                .handle_color(floem::peniko::Brush::Solid(rgb(palette().2)))
                 .bar_height(4.)
                 .accent_bar_height(4.)
-                .bar_color(Color::rgb8(86, 89, 92))
+                .bar_color(rgb(state.with(|s| s.colors().slider_groove)))
         })
-        .style(|s| s.width(0.).flex_grow(1_f32).height(20.));
+        .style(|s| s.size_full())
+        .on_event_stop(EventListener::PointerUp, move |_| {
+            dispatch(actions, Action::CommitSeek)
+        })
+        .on_event_cont(EventListener::KeyDown, move |_| {
+            dispatch(actions, Action::CommitSeek)
+        })
+        .on_event_cont(EventListener::FocusGained, move |_| {
+            dispatch(actions, Action::ControlsFocus(true))
+        })
+        .on_event_cont(EventListener::FocusLost, move |_| {
+            dispatch(actions, Action::ControlsFocus(false))
+        });
     let seek_id = seek.id();
     let seek = seek
         .on_event_cont(EventListener::PointerMove, move |event| {
@@ -332,16 +493,40 @@ fn controls(panel: Panel) -> impl IntoView {
         .on_event_cont(EventListener::PointerLeave, move |_| {
             dispatch(actions, Action::Leave)
         });
+    let marks = Marks {
+        id: ViewId::new(),
+        state,
+    };
+    let id = marks.id;
+    floem::reactive::create_effect(move |_| {
+        state.track();
+        id.request_paint();
+    });
+    let seek = floem::views::stack((
+        seek,
+        marks
+            .style(|s| s.absolute().size_full())
+            .pointer_events(|| false),
+    ))
+    .style(|s| s.width(0.).flex_grow(1_f32).height(22.));
     let volume = slider::slider(move || (state.with(|s| s.volume) as f64 / 1.5).pct())
         .on_change_pct(move |v| dispatch(actions, Action::Volume((v.0 * 1.5).round() as u32)))
+        .on_event_cont(EventListener::FocusGained, move |_| {
+            dispatch(actions, Action::ControlsFocus(true))
+        })
+        .on_event_cont(EventListener::FocusLost, move |_| {
+            dispatch(actions, Action::ControlsFocus(false))
+        })
         .slider_style(move |s| {
             s.accent_bar_color(rgb(palette().2))
-                .handle_radius(6.)
+                .handle_radius(5.)
+                .handle_color(floem::peniko::Brush::Solid(Color::WHITE))
                 .bar_height(4.)
                 .accent_bar_height(4.)
+                .bar_color(rgb(state.with(|s| s.colors().slider_groove)))
         })
         .style(move |s| {
-            s.width(88.)
+            s.width(ui::layout::VOLUME_WIDTH as f64)
                 .height(20.)
                 .apply_if(state.with(|s| s.compact), |s| s.hide())
         });
@@ -363,18 +548,39 @@ fn controls(panel: Panel) -> impl IntoView {
         .style(|s| s.width(72.).padding_left(10.).font_size(12.))
     };
     v_stack((
-        h_stack((clock(false), seek, clock(true)))
-            .style(|s| s.width_full().height(38.).items_center()),
-        h_stack((left, center, right)).style(|s| s.width_full().items_center()),
+        h_stack((clock(false), seek, clock(true))).style(move |s| {
+            s.width_full()
+                .padding_horiz(ui::layout::PADDING as f64)
+                .height(28.)
+                .items_center()
+                .background(rgb(state.with(|s| s.colors().seek_row)))
+        }),
+        h_stack((left, center, right)).style(|s| {
+            s.width_full()
+                .padding_horiz(ui::layout::PADDING as f64)
+                .items_center()
+                .margin_top(15.)
+        }),
     ))
     .style(move |s| {
         s.width_full()
             .height(ui::layout::BAR_HEIGHT as f64)
-            .padding_horiz(12.)
             .background(rgb(palette().0))
             .color(rgb(palette().1))
+            .apply_if(state.with(|s| s.fullscreen), |s| {
+                s.absolute().inset_bottom(0.)
+            })
             .apply_if(!state.with(|s| s.controls), |s| s.hide())
     })
+    .on_event_cont(EventListener::PointerEnter, move |_| {
+        dispatch(actions, Action::ControlsHover(true))
+    })
+    .on_event_cont(EventListener::PointerLeave, move |_| {
+        dispatch(actions, Action::ControlsHover(false))
+    })
+    .on_event_stop(EventListener::PointerMove, |_| {})
+    .on_event_stop(EventListener::PointerDown, |_| {})
+    .on_event_stop(EventListener::PointerUp, |_| {})
 }
 
 fn main() {
@@ -385,6 +591,7 @@ fn main() {
 
     let session = Session {
         player: Player::new("floem"),
+        access: Bridge::default(),
         frame: None,
         size: Size::new(1000., 650.),
     };

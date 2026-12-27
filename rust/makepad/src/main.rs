@@ -1,5 +1,19 @@
+#[path = "../../desktop/caption.rs"]
+mod caption;
+#[path = "../../desktop/pointer.rs"]
+mod pointer;
+#[path = "../../desktop/track.rs"]
+mod track;
+use caption::Appearance;
 use makepad_widgets::*;
-use player_core::{Action as Command, Control, Frame, Player, State};
+use player_accessibility::{Bridge, Command as Accessible};
+use player_core::TitleBar;
+use player_core::{
+    Action as Command, Control, Frame, Player, State,
+    ui::{SurfaceEvent, layout, title},
+};
+use pointer::Pointer;
+use track::SeekTrack;
 
 live_design! {
     use link::theme::*;
@@ -9,6 +23,7 @@ live_design! {
     Control = <Button> {
         width: Fill, height: Fill, text:""
         margin: 0, padding: 0
+        draw_bg: {border_size: 0., border_radius: 6.}
         draw_text: {text_style: {font_size: 11}, color: #edf1f4}
     }
 
@@ -17,22 +32,26 @@ live_design! {
         hit = <Control> {}
         glyph = <Image> {width:22, height:22, fit:Stretch}
     }
-    Clock = <Label> {width:72, text:"", draw_text:{text_style:{font_size:10}, color:#eee}}
+    Clock = <Label> {width:72, padding:0, text:"", draw_text:{text_style:{font_size:10}, color:#eee}}
     Track = <View> {
         show_bg: true, width: Fill, height: 20
         draw_bg: {
             instance value: 0.0
             instance tint: #07c160
+            instance track: #777f85
             fn pixel(self) -> vec4 {
                 let p = self.pos * self.rect_size
                 let h = self.rect_size.y * 0.5
                 let sdf = Sdf2d::viewport(p)
                 sdf.box(0., h - 2., self.rect_size.x, 4., 2.)
-                sdf.fill(#50565d)
+                sdf.fill(self.track)
                 sdf.box(0., h - 2., self.rect_size.x * self.value, 4., 2.)
                 sdf.fill(self.tint)
-                sdf.circle(self.rect_size.x * self.value, h, 5.)
+                let x = 6. + (self.rect_size.x - 12.) * self.value
+                sdf.circle(x, h, 6.)
                 sdf.fill(self.tint)
+                sdf.circle(x, h, 4.)
+                sdf.fill(#fff)
                 return sdf.result
             }
         }
@@ -41,43 +60,60 @@ live_design! {
     App = {{App}} {
         ui: <Root> {
             main = <Window> {
-                window: {title: "VideoPlayer · makepad", inner_size: vec2(1000,650)}
+                window: {title: "VideoPlayer · 视频播放器", inner_size: vec2(1000,650)}
                 body = <View> {
                     width: Fill, height: Fill, flow: Down
-                    picture = <Image> {width: Fill, height: Fill, fit: Stretch}
-                    panel = <SolidView> {
-                        width: Fill, height: 82, flow: Down
-                        padding: {left: 12, right: 12}
-                        draw_bg: {color: #1a1c1f}
-                        <View> {
-                            width:Fill, height:38, flow:Right, align:{y:0.5}
-                            elapsed = <Clock> {}
-                            seek = <Track> {}
-                            duration = <Clock> {align:{x:0.5}}
+                    title_area = <View> {
+                        width: Fill, height: 0, visible: false
+                        title_image = <Image> {width:Fill,height:Fill,fit:Stretch}
+                    }
+                    surface = <View> {
+                        width: Fill, height: Fill, flow: Overlay, align:{y:1.0}
+                        picture = <Image> {width: Fill, height: Fill, fit: Stretch, margin:{bottom:96}}
+                        panel = <SolidView> {
+                            width: Fill, height: 96, flow: Down, spacing: 15, padding: 0
+                            draw_bg: {color: #1f1f1f}
+                            seek_row = <SolidView> {
+                                width:Fill, height:28, flow:Right, align:{y:0.5}
+                                padding: {left: 12, right: 12}
+                                elapsed = <Clock> {align:{x:0.25}}
+                                seek = <Image> {width: Fill, height: 22, fit: Stretch}
+                                duration = <Clock> {align:{x:0.75}}
+                            }
+                            <View> {
+                                width: Fill, height: 36, flow: Right
+                                padding: {left: 12, right: 12}
+                                <View> {
+                                    width: Fill, height: 36, flow: Right, spacing: 2, align:{y:0.5}
+                                    stop = <Tool> {}
+                                    speed = <Tool> {width:54, glyph={visible:false}}
+                                    mute = <Tool> {}
+                                    volume = <Track> {width: 72}
+                                }
+                                <View> {
+                                    width: Fit, height: 36, flow: Right, spacing: 2
+                                    previous = <Tool> {}
+                                    back = <Tool> {}
+                                    play = <Tool> {width:50}
+                                    forward = <Tool> {}
+                                    next = <Tool> {}
+                                }
+                                <View> {
+                                    width: Fill, height: 36, flow: Right, spacing: 2, align:{x:1.0}
+                                    open = <Tool> {}
+                                    playlist = <Tool> {}
+                                    menu = <Tool> {}
+                                    toggle_fullscreen = <Tool> {}
+                                }
+                            }
                         }
-                        <View> {
-                            width: Fill, height: 36, flow: Right
-                            <View> {
-                                width: Fill, height: 36, flow: Right, spacing: 2, align:{y:0.5}
-                                stop = <Tool> {}
-                                speed = <Tool> {width:54, glyph={visible:false}}
-                                mute = <Tool> {}
-                                volume = <Track> {width: 88}
-                            }
-                            <View> {
-                                width: Fit, height: 36, flow: Right, spacing: 2
-                                previous = <Tool> {}
-                                back = <Tool> {}
-                                play = <Tool> {width:50}
-                                forward = <Tool> {}
-                                next = <Tool> {}
-                            }
-                            <View> {
-                                width: Fill, height: 36, flow: Right, spacing: 2, align:{x:1.0}
-                                open = <Tool> {}
-                                playlist = <Tool> {}
-                                menu = <Tool> {}
-                                toggle_fullscreen = <Tool> {}
+                        title_tip = <View> {
+                            visible: false, width: Fill, height: Fill
+                            align:{x:1.0,y:0.0}, padding:{top:4,right:8}
+                            <SolidView> {
+                                width: 60, height: 26, align:{x:0.5,y:0.5}
+                                draw_bg: {color: #2a2a2a}
+                                tip_text = <Label> {draw_text:{text_style:{font_size:10}, color:#fff}}
                             }
                         }
                     }
@@ -89,35 +125,6 @@ live_design! {
 
 app_main!(App);
 
-#[derive(Clone, Copy)]
-enum Track {
-    Seek,
-    Volume,
-}
-
-impl Track {
-    fn area(self, ui: &WidgetRef, cx: &Cx) -> Rect {
-        let bar = match self {
-            Self::Seek => ui.view(id!(seek)),
-            Self::Volume => ui.view(id!(volume)),
-        };
-        bar.area().rect(cx)
-    }
-
-    fn position(self, ui: &WidgetRef, cx: &Cx, x: f64) -> f64 {
-        let rect = self.area(ui, cx);
-        ((x - rect.pos.x) / rect.size.x.max(1.)).clamp(0., 1.)
-    }
-
-    fn action(self, ui: &WidgetRef, cx: &Cx, x: f64) -> Command {
-        let value = self.position(ui, cx, x);
-        match self {
-            Self::Seek => Command::Seek(value),
-            Self::Volume => Command::Volume((value * 150.).round() as u32),
-        }
-    }
-}
-
 #[derive(Live, LiveHook)]
 struct App {
     #[live]
@@ -125,13 +132,34 @@ struct App {
     #[rust(Player::new("makepad"))]
     player: Player,
     #[rust]
+    access: Bridge,
+    #[cfg(target_os = "linux")]
+    #[rust]
+    focus: Option<player_x11::WindowFocus>,
+    #[rust]
     timer: Timer,
     #[rust]
     texture: Option<Texture>,
     #[rust]
-    drag: Option<Track>,
+    seek_texture: Option<Texture>,
     #[rust]
-    preview: bool,
+    adjusting_volume: bool,
+    #[rust]
+    pointer: Pointer,
+    #[rust]
+    track: SeekTrack,
+    #[rust]
+    title: String,
+    #[rust]
+    custom_title: bool,
+    #[rust]
+    title_bar: TitleBar,
+    #[rust]
+    title_texture: Option<Texture>,
+    #[rust]
+    caption: Appearance,
+    #[rust(1.0)]
+    scale: f64,
     #[rust]
     fullscreen: bool,
     #[rust]
@@ -140,10 +168,6 @@ struct App {
     theme: String,
     #[rust]
     previous: State,
-    #[rust]
-    hint: Option<Control>,
-    #[rust]
-    last_click: Option<(f64, DVec2)>,
 }
 
 impl LiveRegister for App {
@@ -154,20 +178,78 @@ impl LiveRegister for App {
 
 impl AppMain for App {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        #[cfg(target_os = "linux")]
+        if matches!(
+            event,
+            Event::Timer(_) | Event::MouseDown(_) | Event::MouseUp(_)
+        ) {
+            self.sync_focus();
+        }
         self.ui.handle_event(cx, event, &mut Scope::empty());
         match event {
             Event::Startup => self.timer = cx.start_interval(0.033),
             Event::Actions(actions) => self.buttons(actions),
             Event::KeyDown(key) => self.player.dispatch(Command::Key(key_name(key))),
             Event::TextInput(text) => self.player.dispatch(Command::Text(text.input.clone())),
-            Event::MouseDown(down) if down.button.is_primary() => self.mouse_down(cx, down),
-            Event::MouseUp(up) => {
-                if let Some(track) = self.drag.take() {
-                    self.player.dispatch(track.action(&self.ui, cx, up.abs.x));
+            #[cfg(target_os = "linux")]
+            Event::WindowDragQuery(event) if self.custom_title && !self.fullscreen => {
+                // Makepad 1.0 的 X11 后端在更新指针位置之前询问上个位置是否可拖动。
+                if let Some(id) = main_xid()
+                    && let Ok((x, y)) = player_x11::query_pointer_xid(id)
+                {
+                    let width = self.ui.view(id!(title_area)).area().rect(cx).size.x;
+                    let layout = title::Layout::for_theme(&self.theme);
+                    if f64::from(y) / self.scale < f64::from(layout.height)
+                        && layout.button_at(f64::from(x) / self.scale, width).is_none()
+                    {
+                        event.response.set(WindowDragQueryResponse::Caption);
+                    }
                 }
             }
-            Event::MouseMove(motion) => self.motion(cx, motion.abs),
-            Event::Scroll(s) => self.player.dispatch(Command::Scroll(-s.scroll.y)),
+            Event::WindowGeomChange(event) => {
+                self.scale = event.new_geom.dpi_factor;
+                self.caption.window.maximized = event.new_geom.is_fullscreen;
+            }
+            Event::MouseDown(down) => self.mouse_down(cx, down),
+            Event::MouseUp(up) if up.button.is_primary() => {
+                if let Some(key) = self.caption.window.pressed.take() {
+                    if self.title_button(cx, up.abs) == Some(key) {
+                        self.title_action(cx, key);
+                    }
+                    return;
+                }
+                let (view, p) = self.local(cx, up.abs);
+                self.pointer
+                    .release(view, p.x, p.y, |a| self.player.dispatch(a));
+                self.volume(cx, up.abs.x);
+                self.adjusting_volume = false;
+            }
+            Event::MouseMove(motion) => {
+                let (view, p) = self.local(cx, motion.abs);
+                if self.custom_title && !self.fullscreen {
+                    self.caption.motion(view, motion.abs.x, motion.abs.y);
+                    if p.y < 0. && !self.pointer.dragging() {
+                        self.pointer.leave(|a| self.player.dispatch(a));
+                        return;
+                    }
+                }
+                self.pointer
+                    .motion(view, p.x, p.y, |a| self.player.dispatch(a));
+                self.volume(cx, motion.abs.x);
+            }
+            Event::MouseLeave(_) => {
+                self.caption.window.hover = None;
+                self.pointer.leave(|a| self.player.dispatch(a));
+            }
+            Event::AppGotFocus => self.platform_focus(true),
+            Event::AppLostFocus => self.platform_focus(false),
+            Event::Scroll(s)
+                if !self.custom_title
+                    || self.fullscreen
+                    || s.abs.y >= f64::from(title::Layout::for_theme(&self.theme).height) =>
+            {
+                self.player.dispatch(Command::Scroll(-s.scroll.y));
+            }
             Event::Drag(drag) => {
                 if let Ok(mut response) = drag.response.lock() {
                     *response = DragResponse::Copy;
@@ -221,6 +303,15 @@ impl App {
     }
 
     fn apply_theme(&self, cx: &mut Cx) {
+        let layout = title::Layout::for_theme(&self.theme);
+        let height = f64::from(layout.height);
+        let align = if layout.left { 0.0 } else { 1.0 };
+        self.ui
+            .view(id!(title_area))
+            .apply_over(cx, live! {height:(height)});
+        self.ui
+            .view(id!(title_tip))
+            .apply_over(cx, live! {align:{x:(align)}, padding:{left:8}});
         let (bg, fg, accent, _) = player_core::palette(&self.theme);
         let [bg, fg, accent] = [bg, fg, accent].map(|v| Vec4::from_u32((v << 8) | 255));
         self.ui
@@ -231,11 +322,15 @@ impl App {
                 .label(id)
                 .apply_over(cx, live! {draw_text:{color:(fg)}});
         }
-        for bar in [id!(seek), id!(volume)] {
-            self.ui
-                .view(bar)
-                .apply_over(cx, live! {draw_bg:{tint:(accent)}});
-        }
+        let colors = self.player.state().colors();
+        let track = Vec4::from_u32((colors.slider_groove << 8) | 255);
+        let row = Vec4::from_u32((colors.seek_row << 8) | 255);
+        self.ui
+            .view(id!(seek_row))
+            .apply_over(cx, live! {draw_bg:{color:(row)}});
+        self.ui
+            .view(id!(volume))
+            .apply_over(cx, live! {draw_bg:{tint:(accent),track:(track)}});
     }
 
     fn update_buttons(&self, cx: &mut Cx, state: &State) {
@@ -252,17 +347,26 @@ impl App {
             let button = tool.button(id!(hit));
             let fill = if c == Control::Toggle && c.enabled(state) {
                 accent
-            } else if state.focus == Some(c) {
+            } else if state.focus == Some(c) || (c == Control::Playlist && state.playlist_open) {
                 hover
             } else {
                 bg
             };
             let over = if c == Control::Toggle { fill } else { hover };
+            let border = if state.focus == Some(c) { 1. } else { 0. };
+            let ring = if c == Control::Toggle {
+                Vec4::from_u32((colors.on_accent << 8) | 255)
+            } else {
+                accent
+            };
             button.set_enabled(cx, c.enabled(state));
             button.apply_over(
                 cx,
                 live! {
-                    draw_bg:{color:(fill),color_focus:(fill),color_hover:(over)}
+                    draw_bg:{
+                        color:(fill),color_focus:(fill),color_hover:(over),color_disabled:(bg)
+                        border_size:(border),border_color_1:(ring),border_color_2:(ring)
+                    }
                     draw_text:{color:(fg),color_focus:(fg),color_hover:(fg)}
                 },
             );
@@ -292,52 +396,137 @@ impl App {
         }
     }
 
-    fn mouse_down(&mut self, cx: &Cx, down: &MouseDownEvent) {
-        let picture = self.ui.image(id!(picture)).area().rect(cx);
-        if picture.contains(down.abs) {
-            if self.last_click.take().is_some_and(|(time, point)| {
-                down.time - time < 0.35 && (point - down.abs).length() < 6.
-            }) {
-                self.player.dispatch(Command::Fullscreen);
-            } else {
-                self.last_click = Some((down.time, down.abs));
-                let local = down.abs - picture.pos;
-                self.player.dispatch(Command::Pointer(
-                    local.x / picture.size.x,
-                    local.y / picture.size.y,
-                ));
-            }
-        } else if self.player.state().controls {
-            self.drag = [Track::Seek, Track::Volume]
-                .into_iter()
-                .find(|track| track.area(&self.ui, cx).contains(down.abs));
+    fn local(&self, cx: &Cx, point: DVec2) -> (pointer::Viewport, DVec2) {
+        let body = self.ui.view(id!(surface)).area().rect(cx);
+        let state = self.player.state();
+        let view = pointer::Viewport::new(body.size.x, body.size.y, state);
+        (view, point - body.pos)
+    }
+
+    fn volume(&mut self, cx: &Cx, x: f64) {
+        if self.adjusting_volume {
+            let rect = self.ui.view(id!(volume)).area().rect(cx);
+            let ratio = ((x - rect.pos.x) / rect.size.x.max(1.)).clamp(0., 1.);
+            self.player
+                .dispatch(Command::Volume((ratio * 150.).round() as u32));
         }
     }
 
-    fn motion(&mut self, cx: &Cx, point: DVec2) {
-        self.player.dispatch(Command::Motion);
-        if let Some(track) = self.drag {
-            self.player.dispatch(track.action(&self.ui, cx, point.x));
+    fn title_button(&self, cx: &Cx, pos: DVec2) -> Option<title::Button> {
+        let area = self.ui.view(id!(title_area)).area().rect(cx);
+        if self.custom_title && !self.fullscreen && area.contains(pos) {
+            title::Layout::for_theme(&self.theme).button_at(pos.x - area.pos.x, area.size.x)
+        } else {
+            None
         }
-        let preview =
-            self.player.state().controls && Track::Seek.area(&self.ui, cx).contains(point);
-        if preview {
-            self.player
-                .dispatch(Command::Hover(Track::Seek.position(&self.ui, cx, point.x)));
-        } else if self.preview {
-            self.player.dispatch(Command::Leave);
+    }
+
+    fn title_action(&self, cx: &mut Cx, button: title::Button) {
+        let id = CxWindowPool::id_zero();
+        match button {
+            title::Button::Minimize => cx.push_unique_platform_op(CxOsOp::MinimizeWindow(id)),
+            title::Button::Maximize if self.caption.window.maximized => {
+                cx.push_unique_platform_op(CxOsOp::RestoreWindow(id))
+            }
+            title::Button::Maximize => cx.push_unique_platform_op(CxOsOp::MaximizeWindow(id)),
+            title::Button::Close => cx.quit(),
         }
-        self.preview = preview;
-        let hint = Self::controls()
-            .into_iter()
-            .find(|(id, _)| self.ui.view(id).area().rect(cx).contains(point))
-            .map(|(_, c)| c);
-        if self.hint != hint && self.player.state().controls {
-            self.hint = hint;
-            if let Some(c) = hint {
-                self.player.dispatch(Command::Hint(c));
+    }
+
+    fn mouse_down(&mut self, cx: &Cx, down: &MouseDownEvent) {
+        if self.custom_title
+            && !self.fullscreen
+            && down.abs.y < f64::from(title::Layout::for_theme(&self.theme).height)
+        {
+            if down.button.is_primary() {
+                self.caption.window.pressed = self.title_button(cx, down.abs);
+            }
+            return;
+        }
+        let press = if down.button.is_secondary() {
+            SurfaceEvent::Context
+        } else if !down.button.is_primary() {
+            return;
+        } else if down.modifiers.control || down.modifiers.logo {
+            SurfaceEvent::Toggle
+        } else if down.modifiers.shift {
+            SurfaceEvent::Range
+        } else {
+            SurfaceEvent::Down
+        };
+        let (view, p) = self.local(cx, down.abs);
+        self.pointer
+            .press(view, p.x, p.y, press, |a| self.player.dispatch(a));
+        self.adjusting_volume = down.button.is_primary()
+            && view.controls
+            && !self.player.state().compact
+            && self.ui.view(id!(volume)).area().rect(cx).contains(down.abs);
+        self.volume(cx, down.abs.x);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_focus(&mut self) {
+        while let Some(focus) = &mut self.focus {
+            match focus.poll() {
+                Ok(Some(active)) => self.set_focus(active),
+                Ok(None) => break,
+                Err(error) => {
+                    self.focus = None;
+                    eprintln!("读取窗口焦点失败 {error}");
+                }
             }
         }
+    }
+
+    fn platform_focus(&mut self, active: bool) {
+        #[cfg(target_os = "linux")]
+        if self.focus.is_some() {
+            return;
+        }
+        self.set_focus(active);
+    }
+
+    fn set_focus(&mut self, active: bool) {
+        if self.caption.window.active == active {
+            return;
+        }
+        self.caption.window.active = active;
+        self.access.focus(active);
+        if !active {
+            self.caption.cancel();
+            self.adjusting_volume = false;
+            self.pointer.cancel(|a| self.player.dispatch(a));
+        }
+    }
+
+    fn update_title(&mut self, cx: &mut Cx) {
+        let title = self.player.state().window_title();
+        if self.title == title {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let Some(id) = main_xid() else {
+                return;
+            };
+            if self.title.is_empty() {
+                match player_x11::WindowFocus::watch(id) {
+                    Ok(focus) => self.focus = Some(focus),
+                    Err(error) => eprintln!("监听窗口焦点失败 {error}"),
+                }
+                match player_x11::set_decorated_xid(id, false) {
+                    Ok(()) => self.custom_title = true,
+                    Err(e) => eprintln!("切换自绘标题栏失败 {e}"),
+                }
+            }
+            if let Err(error) = player_x11::set_title_xid(id, &title) {
+                eprintln!("窗口标题更新失败 {error}");
+            }
+        }
+        self.ui
+            .label(id!(caption_bar.caption_label.label))
+            .set_text(cx, &title);
+        self.title = title;
     }
 
     fn refresh(&mut self, cx: &mut Cx) {
@@ -345,15 +534,20 @@ impl App {
         if size.x > 0. && size.y > 0. {
             self.player.resize(size.x as u32, size.y as u32);
         }
+        let title =
+            (self.custom_title && !self.fullscreen).then_some(self.caption.window.maximized);
+        match self.access.update(self.player.state(), title) {
+            Some(Accessible::Player(action)) => self.player.dispatch(action),
+            Some(Accessible::Window(button)) => self.title_action(cx, button),
+            None => {}
+        }
         self.player.tick();
         match self.player.take_window_request() {
-            Some(player_core::WindowRequest::Raise) => {
+            Some(player_core::WindowRequest::Raise) =>
+            {
                 #[cfg(target_os = "linux")]
-                {
-                    use makepad_widgets::makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
-                    if let Some(&id) = get_xlib_app_global().window_map.keys().next() {
-                        let _ = player_x11::activate(id as u32);
-                    }
+                if let Some(id) = main_xid() {
+                    let _ = player_x11::activate(id);
                 }
             }
             Some(player_core::WindowRequest::Quit) => {
@@ -363,7 +557,52 @@ impl App {
             None => {}
         }
         if let Some(frame) = self.player.frame() {
-            self.upload(cx, frame);
+            upload(cx, self.ui.image(id!(picture)), &mut self.texture, frame);
+        }
+        self.update_title(cx);
+        let bar = self.ui.view(id!(title_area));
+        let state = self.player.state();
+        let visible = self.custom_title && !state.fullscreen;
+        if bar.visible() != visible {
+            self.caption.cancel();
+            bar.set_visible(cx, visible);
+            self.ui.redraw(cx);
+        }
+        let hint = self.ui.view(id!(title_tip));
+        let text = self.caption.tooltip();
+        let show_hint = !text.is_empty();
+        if hint.visible() != show_hint {
+            hint.set_visible(cx, show_hint);
+            self.ui.redraw(cx);
+        }
+        if show_hint {
+            hint.label(id!(tip_text)).set_text(cx, text);
+        }
+        if visible
+            && let Some(frame) = self
+                .title_bar
+                .update(state, size.x as u32, self.caption.window)
+        {
+            upload(
+                cx,
+                self.ui.image(id!(title_image)),
+                &mut self.title_texture,
+                frame,
+            );
+        }
+        if self.fullscreen != self.player.state().fullscreen {
+            // Makepad 的 X11 后端在鼠标移出旧窗口时不一定发送 MouseLeave。
+            self.pointer.cancel(|a| self.player.dispatch(a));
+            self.adjusting_volume = false;
+            let bottom = if self.player.state().fullscreen {
+                0.
+            } else {
+                layout::BAR_HEIGHT as f64
+            };
+            self.ui
+                .image(id!(picture))
+                .apply_over(cx, live! {margin:{bottom:(bottom)}});
+            self.ui.redraw(cx);
         }
         let state = self.player.state();
         if self.top != state.on_top || self.fullscreen != state.fullscreen {
@@ -378,6 +617,13 @@ impl App {
         }
         let panel = self.ui.view(id!(panel));
         if panel.visible() != state.controls {
+            // Makepad 1.0 的 X11 后端直接忽略 MouseCursor::Hidden。
+            #[cfg(target_os = "linux")]
+            if let Some(id) = main_xid()
+                && let Err(error) = player_x11::set_cursor_visible_xid(id, state.controls)
+            {
+                eprintln!("鼠标指针显隐失败 {error}");
+            }
             panel.set_visible(cx, state.controls);
             self.ui.redraw(cx);
         }
@@ -395,58 +641,28 @@ impl App {
             self.update_buttons(cx, state);
         }
         self.previous.clone_from(state);
-        let progress = state.progress;
+        let seek = self.ui.image(id!(seek));
+        let width = seek.area().rect(cx).size.x as u32;
+        if width > 0
+            && let Some(frame) = self.track.update(width, state)
+        {
+            upload(cx, seek, &mut self.seek_texture, frame);
+        }
         let volume = state.volume as f64 / 150.;
-        self.ui
-            .view(id!(seek))
-            .apply_over(cx, live! {draw_bg:{value:(progress)}});
         self.ui
             .view(id!(volume))
             .apply_over(cx, live! {draw_bg:{value:(volume)}});
         panel.redraw(cx);
     }
 
-    fn upload(&mut self, cx: &mut Cx, frame: Frame) {
-        let width = frame.width as usize;
-        let height = frame.height as usize;
-        let picture = self.ui.image(id!(picture));
-        if picture.size_in_pixels(cx) != Some((width, height)) || self.texture.is_none() {
-            self.texture = Some(Texture::new_with_format(
-                cx,
-                TextureFormat::VecBGRAu8_32 {
-                    width,
-                    height,
-                    data: Some(Vec::with_capacity(width * height)),
-                    updated: TextureUpdated::Full,
-                },
-            ));
-            picture.set_texture(cx, self.texture.clone());
-        }
-        if let Some(texture) = &self.texture {
-            let mut pixels = texture.take_vec_u32(cx);
-            pixels.clear();
-            pixels.extend(
-                frame
-                    .rgba
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| u32::from_le_bytes([p[2], p[1], p[0], p[3]])),
-            );
-            texture.put_back_vec_u32(cx, pixels, None);
-            picture.redraw(cx);
-        }
-    }
-
     // Makepad 1.0 的 Linux 后端未处理 FullscreenWindow 和 SetTopmost。
     #[cfg(target_os = "linux")]
     fn window_mode(&self, _cx: &mut Cx) {
-        use makepad_widgets::makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
-        let Some(xid) = get_xlib_app_global().window_map.keys().next().copied() else {
+        let Some(xid) = main_xid() else {
             return;
         };
-        if let Err(error) = player_x11::set_fullscreen_xid(xid as u32, self.fullscreen)
-            .and_then(|()| player_x11::set_above_xid(xid as u32, self.top))
+        if let Err(error) = player_x11::set_fullscreen_xid(xid, self.fullscreen)
+            .and_then(|()| player_x11::set_above_xid(xid, self.top))
         {
             eprintln!("窗口状态更新失败 {error}");
         }
@@ -464,11 +680,49 @@ impl App {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn main_xid() -> Option<u32> {
+    use makepad_widgets::makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
+    let mut ids = get_xlib_app_global().window_map.keys();
+    let id = u32::try_from(*ids.next()?).ok()?;
+    ids.next().is_none().then_some(id)
+}
+
+fn upload(cx: &mut Cx, picture: ImageRef, texture: &mut Option<Texture>, frame: Frame) {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    if picture.size_in_pixels(cx) != Some((width, height)) || texture.is_none() {
+        *texture = Some(Texture::new_with_format(
+            cx,
+            TextureFormat::VecBGRAu8_32 {
+                width,
+                height,
+                data: Some(Vec::with_capacity(width * height)),
+                updated: TextureUpdated::Full,
+            },
+        ));
+        picture.set_texture(cx, texture.clone());
+    }
+    if let Some(texture) = texture {
+        let mut pixels = texture.take_vec_u32(cx);
+        pixels.clear();
+        pixels.extend(
+            frame
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from_le_bytes([p[2], p[1], p[0], p[3]])),
+        );
+        texture.put_back_vec_u32(cx, pixels, None);
+        picture.redraw(cx);
+    }
+}
+
 fn key_name(key: &KeyEvent) -> String {
     let mut name = match key.key_code {
         KeyCode::LBracket => "[".into(),
         KeyCode::RBracket => "]".into(),
-        KeyCode::Tab if key.modifiers.shift => "Shift+Tab".into(),
         KeyCode::ReturnKey => "Enter".into(),
         KeyCode::Comma => ",".into(),
         KeyCode::Period => ".".into(),
@@ -478,10 +732,11 @@ fn key_name(key: &KeyEvent) -> String {
             .trim_start_matches("Key")
             .to_string(),
     };
-    if key.modifiers.control || key.modifiers.logo {
-        if key.modifiers.shift {
-            name.insert_str(0, "Shift+");
-        }
+    let ctrl = key.modifiers.control || key.modifiers.logo;
+    if key.modifiers.shift && (ctrl || matches!(name.as_str(), "Tab" | "Up" | "Down" | "F10")) {
+        name.insert_str(0, "Shift+");
+    }
+    if ctrl {
         name.insert_str(0, "Ctrl+");
     }
     name

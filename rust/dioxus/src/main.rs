@@ -9,6 +9,7 @@ use std::time::Duration;
 fn main() {
     let window = desktop::WindowBuilder::new()
         .with_title("VideoPlayer · dioxus")
+        .with_decorations(false)
         .with_min_inner_size(desktop::LogicalSize::new(500., 320.))
         .with_inner_size(desktop::LogicalSize::new(1000., 650.));
     LaunchBuilder::desktop()
@@ -20,6 +21,8 @@ fn app() -> Element {
     let mut player = use_signal(|| Player::new("dioxus"));
     let mut state = use_signal(|| player.peek().state().clone());
     let window = desktop::use_window();
+    let title_window = window.clone();
+    let mut maximized = use_signal(|| false);
     desktop::use_asset_handler("frame", move |_, responder| {
         let data = web::pixels(player.write().frame());
         let response = desktop::wry::http::Response::builder()
@@ -33,6 +36,7 @@ fn app() -> Element {
     use_future(move || {
         let window = window.clone();
         async move {
+            window.set_title(&state.peek().window_title());
             let mut timer = tokio::time::interval(Duration::from_millis(33));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -56,6 +60,12 @@ fn app() -> Element {
                     }
                     session.state().clone()
                 };
+                if window.is_maximized() != *maximized.peek() {
+                    maximized.set(window.is_maximized());
+                }
+                if snapshot.title != state.peek().title {
+                    window.set_title(&snapshot.window_title());
+                }
                 if snapshot.fullscreen != state.peek().fullscreen {
                     window.set_fullscreen(snapshot.fullscreen);
                 }
@@ -69,6 +79,9 @@ fn app() -> Element {
         }
     });
 
+    let theme = use_memo(move || state.read().theme.clone());
+    let chrome = use_memo(move || web::caption(&theme.read(), maximized()));
+    let caption = chrome.read();
     let status = state.read();
     let (elapsed, duration) = status.times();
     rsx! {
@@ -81,6 +94,7 @@ fn app() -> Element {
                 player.write().dispatch(Action::Files(files));
             },
             canvas {
+                role: "img", aria_live: "polite", aria_label: "{status.accessible_text}",
                 onmounted: move |_| async move {
                     let mut eval = document::eval(concat!(
                         include_str!("../../web/canvas.js"),
@@ -105,13 +119,16 @@ fn app() -> Element {
                 class: if status.controls { "" } else { "is-hidden" },
                 style: web::theme(&status.theme),
                 "data-menu": "{status.menu_open}",
+                "data-fullscreen": "{status.fullscreen}",
                 div { class: "timeline",
                     time { "{elapsed}" }
-                    input {
-                        id: "seek", r#type: "range", max: "1", step: "0.001",
-                        style: format!("--fill:{}%",status.progress*100.),
-                        disabled: !status.can_seek, aria_label: "播放进度", value: "{status.progress}",
-                        oninput: move |e| if let Ok(x) = e.value().parse() { web::Input::Seek(x).apply(&mut player.write()) }
+                    div { class: "track",
+                        input {
+                            id: "seek", r#type: "range", max: "1", step: "0.001",
+                            style: format!("--fill:{}%",status.progress*100.),
+                            disabled: !status.can_seek, aria_label: "播放进度", value: "{status.progress}",
+                        }
+                        span { background: web::marks(&status) }
                     }
                     time { "{duration}" }
                 }
@@ -121,6 +138,7 @@ fn app() -> Element {
                             for item in group {
                                 button {
                                     key: "{item.control:?}", "data-action": "{item.control:?}",
+                                    aria_pressed: item.pressed.map(|pressed| pressed.to_string()),
                                     disabled: !item.enabled, title: "{item.title}", aria_label: "{item.title}",
                                     onclick: move |_| player.write().dispatch(item.control.into()),
                                     if let Some(svg) = item.svg {
@@ -135,6 +153,70 @@ fn app() -> Element {
                                     title: "音量 {status.volume}%", value: "{status.volume}",
                                     oninput: move |e| if let Ok(x) = e.value().parse() { web::Input::Volume(x).apply(&mut player.write()) }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            header {
+                hidden: status.fullscreen,
+                style: "{caption.style}",
+                "data-theme": "{status.theme}",
+                onmounted: move |_| {
+                    let window = title_window.clone();
+                    async move {
+                        let mut eval = document::eval(concat!(
+                            include_str!("../../web/title.js"),
+                            "attachTitle(action => dioxus.send(action)); await dioxus.recv();"
+                        ));
+                        while let Ok(action) = eval.recv::<web::WindowAction>().await {
+                            match action {
+                                web::WindowAction::Drag => window.drag(),
+                                web::WindowAction::Minimize => window.set_minimized(true),
+                                web::WindowAction::Maximize => window.toggle_maximized(),
+                                web::WindowAction::Close => window.close(),
+                            }
+                        }
+                    }
+                },
+                div { class: "caption",
+                    span { class: "app",
+                        span { dangerous_inner_html: "{caption.app}" }
+                        "视频播放器"
+                    }
+                    for button in &caption.buttons {
+                        button {
+                            key: "{button.action}", "data-window": "{button.action}",
+                            aria_label: "{button.label}", title: "{button.label}",
+                            dangerous_inner_html: "{button.icon}",
+                        }
+                    }
+                }
+                span { class: "filename", title: "{status.title}" }
+            }
+            if !status.fullscreen && !maximized() {
+                ResizeHandles {}
+            }
+        }
+    }
+}
+
+// WebKit 会先消费边缘按下事件，显式交给窗口管理器完成拖动缩放。
+#[component]
+fn ResizeHandles() -> Element {
+    use desktop::tao::window::ResizeDirection::*;
+    let window = desktop::use_window();
+    rsx! {
+        div { class: "edges", aria_hidden: "true",
+            for (side, direction) in [("n",North),("s",South),("e",East),("w",West),
+                ("nw",NorthWest),("ne",NorthEast),("sw",SouthWest),("se",SouthEast)] {
+                div {
+                    class: "{side}",
+                    onmousedown: {
+                        let window = window.clone();
+                        move |event: MouseEvent| {
+                            if event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                                let _ = window.drag_resize_window(direction);
                             }
                         }
                     }
