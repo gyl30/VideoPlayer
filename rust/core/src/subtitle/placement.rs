@@ -78,17 +78,35 @@ fn word(data: &[u8], offset: usize) -> Option<u16> {
     ))
 }
 
-fn shift(top: u16, bottom: u16, canvas: u16, fraction: f32) -> Option<u16> {
-    if bottom <= top || bottom > canvas {
-        return None;
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Bounds {
+    pub width: u16,
+    pub height: u16,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl Bounds {
+    fn shift(self, top: u16, bottom: u16, canvas: u16, center: i32) -> Option<i32> {
+        if bottom <= top || bottom > canvas {
+            return None;
+        }
+        let height = if self.height == 0 {
+            canvas
+        } else {
+            self.height
+        };
+        let min = (f32::from(height) * self.top).ceil() as i32;
+        let max = (f32::from(height) * (1. - self.bottom)).floor() as i32;
+        let delta = center
+            .min(max - i32::from(bottom))
+            .max(min - i32::from(top));
+        (delta != 0).then_some(delta)
     }
-    let limit = (f32::from(canvas) * (1. - fraction)).floor() as u16;
-    let offset = bottom.saturating_sub(limit).min(top);
-    (offset > 0).then_some(offset)
 }
 
 // 一组 PGS 显示段中的对象和窗口必须整体移动，否则会被窗口裁剪。
-pub(crate) fn pgs(data: &[u8], fraction: f32) -> Option<Vec<u8>> {
+pub(crate) fn pgs(data: &[u8], bounds: Bounds) -> Option<Vec<u8>> {
     let mut canvas = None;
     let mut objects = Vec::new();
     let mut windows = Vec::new();
@@ -101,13 +119,18 @@ pub(crate) fn pgs(data: &[u8], fraction: f32) -> Option<Vec<u8>> {
         let segment = data.get(pos..pos + size)?;
         match kind {
             0x16 if canvas.is_none() => {
-                canvas = Some(word(segment, 2)?);
+                canvas = Some((word(segment, 0)?, word(segment, 2)?));
                 let mut i = 11;
                 for _ in 0..*segment.get(10)? {
                     let id = word(segment, i)?;
                     let cropped = *segment.get(i + 3)? & 0x80 != 0;
                     let y = word(segment, i + 6)?;
-                    objects.push((id, y, pos + i + 6));
+                    let height = if cropped {
+                        Some(word(segment, i + 14)?)
+                    } else {
+                        None
+                    };
+                    objects.push((id, y, pos + i + 6, height));
                     i += if cropped { 16 } else { 8 };
                     segment.get(..i)?;
                 }
@@ -117,7 +140,7 @@ pub(crate) fn pgs(data: &[u8], fraction: f32) -> Option<Vec<u8>> {
                     let y = 4 + i * 9;
                     let start = word(segment, y)?;
                     let end = start.checked_add(word(segment, y + 4)?)?;
-                    windows.push((pos + y, end));
+                    windows.push((pos + y, end, end - start));
                 }
             }
             0x15 if *segment.get(3)? & 0x80 != 0 => {
@@ -132,27 +155,41 @@ pub(crate) fn pgs(data: &[u8], fraction: f32) -> Option<Vec<u8>> {
     // 当前包没有 ODS，退回到显示窗口的下边缘。
     let mut top = u16::MAX;
     let mut bottom = 0;
-    let window_end = windows.iter().map(|&(_, end)| end).max();
-    for (id, y, _) in &objects {
+    let window_end = windows.iter().map(|&(_, end, _)| end).max();
+    for (id, y, _, cropped) in &objects {
         top = top.min(*y);
-        bottom = bottom.max(match heights.get(id) {
+        bottom = bottom.max(match cropped.as_ref().or_else(|| heights.get(id)) {
             Some(h) => y.checked_add(*h)?,
             None => window_end?,
         });
     }
-    let delta = shift(top, bottom, canvas?, fraction)?;
+    let (width, height) = canvas?;
+    let height = if height == 0 { bounds.height } else { height };
+    let video = if bounds.height == 0 {
+        height
+    } else {
+        bounds.height
+    };
+    let center = if height > 576 && width == bounds.width {
+        (i32::from(video) - i32::from(height)) / 2
+    } else {
+        0
+    };
+    let delta = bounds.shift(top, bottom, height, center)?;
     let mut output = data.to_vec();
-    for at in objects
-        .iter()
-        .map(|&(_, _, at)| at)
-        .chain(windows.iter().map(|&(at, _)| at))
-    {
-        output[at..at + 2].copy_from_slice(&word(data, at)?.saturating_sub(delta).to_be_bytes());
+    for (_, y, at, _) in objects {
+        let moved = u16::try_from(i32::from(y) + delta).ok()?;
+        output[at..at + 2].copy_from_slice(&moved.to_be_bytes());
+    }
+    for (at, _, h) in windows {
+        let y = i32::from(word(data, at)?) + delta;
+        let moved = y.clamp(0, i32::from(video.saturating_sub(h))) as u16;
+        output[at..at + 2].copy_from_slice(&moved.to_be_bytes());
     }
     Some(output)
 }
 
-pub(crate) fn dvd(data: &[u8], canvas: u16, fraction: f32) -> Option<Vec<u8>> {
+pub(crate) fn dvd(data: &[u8], canvas: u16, bounds: Bounds) -> Option<Vec<u8>> {
     // SP_DCSQ 中 SET_DAREA 的两个纵坐标各占 12 位，末行包含在显示区域内。
     let mut seq = usize::from(word(data, 2)?);
     while seq >= 4 {
@@ -165,8 +202,13 @@ pub(crate) fn dvd(data: &[u8], canvas: u16, fraction: f32) -> Option<Vec<u8>> {
                 5 => {
                     let top = word(data, i + 4)? >> 4;
                     let last = word(data, i + 5)? & 0xfff;
-                    let delta = shift(top, last + 1, canvas, fraction)?;
-                    let packed = (u32::from(top - delta) << 12) | u32::from(last - delta);
+                    let delta = bounds.shift(top, last + 1, canvas, 0)?;
+                    let moved = |y: u16| {
+                        u32::try_from(i32::from(y) + delta)
+                            .ok()
+                            .filter(|v| *v <= 0xfff)
+                    };
+                    let packed = (moved(top)? << 12) | moved(last)?;
                     let mut output = data.to_vec();
                     output[i + 4..i + 7].copy_from_slice(&packed.to_be_bytes()[1..]);
                     return Some(output);
@@ -184,6 +226,14 @@ pub(crate) fn dvd(data: &[u8], canvas: u16, fraction: f32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn covered(bottom: f32) -> Bounds {
+        Bounds {
+            width: 720,
+            height: 480,
+            top: 0.,
+            bottom,
+        }
+    }
 
     #[test]
     fn only_unpositioned_bottom_dialogue_moves() {
@@ -209,12 +259,12 @@ mod tests {
             64, 0x80, 0, 0,
         ];
         for n in 0..packet.len() {
-            assert!(pgs(&packet[..n], 0.2).is_none());
+            assert!(pgs(&packet[..n], covered(0.2)).is_none());
         }
-        assert!(pgs(&packet, 0.01).is_none());
+        assert!(pgs(&packet, covered(0.01)).is_none());
         let mut expected = packet;
         expected[20..22].copy_from_slice(&320u16.to_be_bytes());
-        assert_eq!(pgs(&packet, 0.2).unwrap(), expected);
+        assert_eq!(pgs(&packet, covered(0.2)).unwrap(), expected);
     }
 
     #[test]
@@ -223,7 +273,7 @@ mod tests {
             0, 22, 0, 4, 0, 0, 0, 16, 5, 0, 0, 0, 0x19, 0x21, 0xd1, 0xff, 1, 7, 0, 16, 2, 0xff,
         ];
         for n in 0..15 {
-            assert!(dvd(&packet[..n], 480, 0.2).is_none());
+            assert!(dvd(&packet[..n], 480, covered(0.2)).is_none());
         }
         for n in 0..20 {
             let mut truncated = packet[..n].to_vec();
@@ -234,7 +284,7 @@ mod tests {
             assert!(shorten_dates(&mut truncated, 100).is_none());
             assert_eq!(truncated, original);
         }
-        let mut out = dvd(&packet, 480, 0.2).unwrap();
+        let mut out = dvd(&packet, 480, covered(0.2)).unwrap();
         assert_eq!(word(&out, 12).unwrap() >> 4, 320);
         assert_eq!(word(&out, 13).unwrap() & 0xfff, 383);
         shorten_dates(&mut out, 100).unwrap();

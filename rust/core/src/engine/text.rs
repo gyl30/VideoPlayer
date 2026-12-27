@@ -1,4 +1,5 @@
 use super::Session;
+use crate::subtitle::placement::Bounds;
 use gst::prelude::*;
 
 #[derive(PartialEq)]
@@ -6,7 +7,7 @@ pub(super) struct TextLayout {
     font: i32,
     xpad: i32,
     ypad: i32,
-    inset: f32,
+    bounds: Bounds,
     track: Option<i32>,
     delay: i32,
 }
@@ -35,10 +36,11 @@ impl Session {
             ypad: (((th - h) * 0.5 + covered + h * 0.04) * scale)
                 .round()
                 .clamp(0., pic.height as f64 * 0.9) as i32,
-            inset: if covered > 0. {
-                (((th - h) * 0.5 + covered) / th).clamp(0., 1.) as f32
-            } else {
-                0.
+            bounds: Bounds {
+                width: pic.width as u16,
+                height: pic.height as u16,
+                top: ((th - h) * 0.5 / th).clamp(0., 1.) as f32,
+                bottom: (((th - h) * 0.5 + covered) / th).clamp(0., 1.) as f32,
             },
             track: (!lib.hide_subs).then(|| self.selected("text")),
             delay,
@@ -66,7 +68,19 @@ impl Session {
             text.set_property("xpad", layout.xpad);
             text.set_property("ypad", layout.ypad);
         }
-        let shifted = self.placement.set_inset(layout.inset);
+        let bitmap = renderer
+            .as_ref()
+            .and_then(|e| e.factory())
+            .is_some_and(|f| f.name() == "dvdspu");
+        let bounds = if bitmap {
+            layout.bounds
+        } else {
+            Bounds {
+                bottom: layout.bounds.bottom,
+                ..Bounds::default()
+            }
+        };
+        let shifted = self.placement.set_bounds(bounds);
         let retimed = self
             .text_layout
             .as_ref()
