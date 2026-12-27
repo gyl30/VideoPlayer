@@ -143,6 +143,11 @@ fn resized_page_matches_fresh_navigation() {
     );
 }
 
+fn playlist_row_center(height: u32, row: usize) -> f64 {
+    let spacing = if height >= 540 { 32. } else { 27. };
+    (44. + spacing * (row as f64 + 0.5)) / f64::from(height)
+}
+
 #[test]
 fn fuzz_batch_selection() {
     let dir = tempfile::tempdir().unwrap();
@@ -191,9 +196,8 @@ fn fuzz_batch_selection() {
                     for _ in 0..(i + 3) / cap {
                         p.dispatch(Action::Scroll(-1.));
                     }
-                    let row = if height >= 540 { 32. } else { 27. };
-                    let y = 44. + row * (((i + 3) % cap) as f64 + 0.5);
-                    p.dispatch(Action::Pointer(0.8, y / f64::from(height)));
+                    let y = playlist_row_center(height, (i + 3) % cap);
+                    p.dispatch(Action::Pointer(0.8, y));
                     marked[i] = !marked[i];
                 }
             }
@@ -358,4 +362,67 @@ fn delete_after_arrow_removes_the_focused_file_only() {
         p.dispatch(Action::Key(key.into()));
     }
     assert_eq!(p.lib.list().files, [files[0].clone(), files[2].clone()]);
+}
+
+#[test]
+fn fuzz_playlist_delete_selection() {
+    use player_ui::SurfaceEvent::{Range, Toggle};
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("playlist_selection", dir.path().into(), vec![]);
+    let files: Vec<_> = (0..10)
+        .map(|i| dir.path().join(format!("片段{i}.webm")))
+        .collect();
+    for seed in crate::test_seeds() {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let n = rng.random_range(2..=files.len());
+        p.lib = Library::default();
+        p.lib.list_mut().files = files[..n].to_vec();
+        let id = p.lib.list().id;
+        p.lib.save(dir.path()).unwrap();
+        let height = if seed % 2 == 0 { 540 } else { 480 };
+        p.resize(1000, height);
+        p.dispatch(Action::Playlist);
+        let y = |i: usize| playlist_row_center(height, i + 3);
+        let mut marked = vec![false; n];
+        let mut anchor = rng.random_range(0..n);
+        p.dispatch(Action::Pointer(0.85, y(anchor)));
+        marked[anchor] = true;
+        for _ in 0..rng.random_range(1..=12) {
+            let i = rng.random_range(0..n);
+            match rng.random_range(0..4) {
+                0 => {
+                    p.dispatch(Action::Pointer(0.85, y(i)));
+                    marked.fill(false);
+                    marked[i] = true;
+                    anchor = i;
+                }
+                1 => {
+                    p.dispatch(Action::Surface(Toggle, 0.85, y(i)));
+                    marked[i] = !marked[i];
+                    anchor = i;
+                }
+                2 => {
+                    p.dispatch(Action::Surface(Range, 0.85, y(i)));
+                    marked.fill(false);
+                    marked[anchor.min(i)..=anchor.max(i)].fill(true);
+                }
+                _ => {
+                    p.dispatch(Action::Key("Ctrl+A".into()));
+                    marked.fill(true);
+                }
+            }
+        }
+        let kept: Vec<_> = files
+            .iter()
+            .zip(marked)
+            .filter(|(_, selected)| !selected)
+            .map(|(path, _)| path.clone())
+            .collect();
+        p.dispatch(Action::Key("Delete".into()));
+        assert_eq!(p.lib.list().files, kept, "VP_UI_SEED={seed}");
+        let saved = Library::load(dir.path());
+        assert_eq!(saved.list().id, id, "VP_UI_SEED={seed}");
+        assert_eq!(saved.list().files, kept, "VP_UI_SEED={seed}");
+        p.dispatch(Action::Key("Escape".into()));
+    }
 }

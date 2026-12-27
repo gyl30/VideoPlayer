@@ -275,9 +275,7 @@ impl Player {
                 }
             }
             "delete" => {
-                if let Some(i) = self.menu.focused_file()
-                    && self.menu.marked.contains(&self.lib.list().files[i])
-                {
+                if self.menu.focused_file().is_some() && !self.menu.marked.is_empty() {
                     self.pick(Choice::RemoveMarked)
                 }
             }

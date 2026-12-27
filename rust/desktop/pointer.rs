@@ -100,6 +100,12 @@ impl Pointer {
         self.drag != Drag::Idle
     }
 
+    fn retain_nearby_click(&mut self, x: f64, y: f64) {
+        self.last_click = self
+            .last_click
+            .filter(|&(_, px, py)| (x - px).hypot(y - py) < 6.);
+    }
+
     fn enter(&mut self, region: Region, mut send: impl FnMut(Action)) {
         if self.hover == region {
             return;
@@ -119,6 +125,9 @@ impl Pointer {
     }
 
     pub fn motion(&mut self, view: Viewport, x: f64, y: f64, mut send: impl FnMut(Action)) {
+        if self.drag == Drag::Picture {
+            self.retain_nearby_click(x, y);
+        }
         let region = Viewport {
             controls: view.controls || view.fullscreen,
             ..view
@@ -145,6 +154,7 @@ impl Pointer {
     ) {
         let region = view.hit(x, y);
         self.enter(region, &mut send);
+        self.retain_nearby_click(x, y);
         let previous = self.last_click.take();
         if region == Region::Seek && button == Surface::Down {
             self.drag = Drag::Seek;
@@ -153,9 +163,9 @@ impl Pointer {
             let (u, v) = view.local(x, y);
             if button != Surface::Down {
                 send(Action::Surface(button, u, v));
-            } else if previous.is_some_and(|(time, px, py)| {
-                time.elapsed() < Duration::from_millis(350) && (x - px).hypot(y - py) < 6.
-            }) {
+            } else if previous
+                .is_some_and(|(time, _, _)| time.elapsed() < Duration::from_millis(350))
+            {
                 send(Action::Surface(Surface::Double, u, v));
             } else {
                 self.drag = Drag::Picture;
@@ -173,6 +183,7 @@ impl Pointer {
                 send(Action::CommitSeek);
             }
             Drag::Picture => {
+                self.retain_nearby_click(x, y);
                 let (u, v) = view.local(x, y);
                 send(Action::Surface(Surface::Up, u, v));
             }
@@ -205,6 +216,45 @@ mod tests {
             fullscreen: false,
             can_seek: true,
             ..Viewport::default()
+        }
+    }
+
+    #[test]
+    fn dragging_or_losing_focus_breaks_a_picture_double_click() {
+        let view = window();
+        let (x, y) = (528., 359.);
+        #[derive(Debug)]
+        enum Finish {
+            Release,
+            Return,
+            Cancel,
+        }
+        for (dx, dy) in [(52., -57.), (-20., 0.), (0., 16.), (6., 0.)] {
+            for finish in [Finish::Release, Finish::Return, Finish::Cancel] {
+                let mut pointer = Pointer::default();
+                pointer.press(view, x, y, Surface::Down, |_| {});
+                match finish {
+                    Finish::Return => {
+                        pointer.motion(view, x + dx, y + dy, |_| {});
+                        pointer.motion(view, x, y, |_| {});
+                        pointer.release(view, x, y, |_| {});
+                    }
+                    Finish::Release => pointer.release(view, x + dx, y + dy, |_| {}),
+                    Finish::Cancel => pointer.cancel(|_| {}),
+                }
+                let mut actions = Vec::new();
+                pointer.press(view, x, y, Surface::Down, |a| actions.push(a));
+                assert!(
+                    matches!(actions.last(), Some(Action::Pointer(..))),
+                    "{finish:?} ({dx}, {dy}) {actions:?}"
+                );
+                pointer.release(view, x, y, |_| {});
+                pointer.press(view, x + 1., y, Surface::Down, |a| actions.push(a));
+                assert!(matches!(
+                    actions.last(),
+                    Some(Action::Surface(Surface::Double, ..))
+                ));
+            }
         }
     }
 
