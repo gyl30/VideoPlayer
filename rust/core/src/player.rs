@@ -557,19 +557,19 @@ impl Player {
         let t = self.times().0;
         self.ab = match self.ab {
             Loop::Off => {
-                self.toast(format!("起点 A  {}", clock(t)));
+                self.toast(format!("AB 循环起点：{}", clock(t)));
                 Loop::Start(t)
             }
             Loop::Start(a) if t - a >= 0.5 => {
-                self.toast(format!("AB 循环  {} 至 {}", clock(a), clock(t)));
+                self.toast(format!("AB 循环：{} 至 {}", clock(a), clock(t)));
                 Loop::Range(a, t)
             }
             Loop::Start(a) => {
-                self.toast("终点需晚于起点至少 0.5 秒");
+                self.toast(format!("终点须在起点 {} 之后至少半秒", clock(a)));
                 Loop::Start(a)
             }
             Loop::Range(..) => {
-                self.toast("已取消循环");
+                self.toast("已取消 AB 循环");
                 Loop::Off
             }
         };
@@ -599,10 +599,9 @@ impl Player {
         }
     }
     pub(crate) fn chapter(&mut self, forward: bool) {
-        let Some(s) = &self.session else { return };
-        if s.chapters.is_empty() {
+        let Some(s) = self.session.as_ref().filter(|s| !s.chapters.is_empty()) else {
             return self.toast("当前媒体没有章节");
-        }
+        };
         let i = match s.chapter_at(s.position) {
             None => 0,
             Some(i) if forward => i + 1,

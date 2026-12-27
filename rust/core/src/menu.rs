@@ -244,49 +244,6 @@ impl Player {
         }
         self.dirty = true;
     }
-    pub(crate) fn screenshot(&mut self) {
-        let Some(pic) = self
-            .session
-            .as_ref()
-            .filter(|_| !self.opts.audio_only)
-            .and_then(|s| s.picture.as_ref())
-        else {
-            return self.toast("当前没有可截图的画面");
-        };
-        let name = std::path::Path::new(&self.state.title)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let mut dialog = rfd::FileDialog::new().set_file_name(format!(
-            "{name}_{}.png",
-            clock(self.times().0).replace(':', "-")
-        ));
-        if let Some(dir) = directories::UserDirs::new()
-            .and_then(|dirs| dirs.picture_dir().map(std::path::Path::to_path_buf))
-        {
-            dialog = dialog.set_directory(dir)
-        }
-        let Some(mut path) = dialog.add_filter("PNG", &["png"]).save_file() else {
-            return;
-        };
-        if library::extension(&path) != "png" {
-            path.as_mut_os_string().push(".png");
-            if path.exists()
-                && rfd::MessageDialog::new()
-                    .set_title("覆盖截图")
-                    .set_description(format!("{} 已存在，是否覆盖？", path.display()))
-                    .set_buttons(rfd::MessageButtons::YesNo)
-                    .show()
-                    != rfd::MessageDialogResult::Yes
-            {
-                return;
-            }
-        }
-        match view::screenshot(pic, &path) {
-            Ok(()) => self.toast(format!("已保存 {}", path.display())),
-            Err(e) => self.toast(e.to_string()),
-        }
-    }
     pub(crate) fn rows(&self) -> Vec<Row> {
         use Choice::*;
         let mut r = Vec::new();

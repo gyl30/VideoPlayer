@@ -124,7 +124,7 @@ impl Session {
                     let codec = tags
                         .as_ref()
                         .and_then(|t| t.get::<gst::tags::AudioCodec>())
-                        .map(|v| v.get().to_uppercase());
+                        .map(|v| super::details::codec_name(v.get()));
                     let (_, channels) = self.audio_format(index);
                     if let (Some(codec), Some(channels)) = (codec, channels) {
                         description.push_str(&format!("（{codec} · {channels} 声道）"));

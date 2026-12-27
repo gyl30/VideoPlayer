@@ -180,9 +180,12 @@ fn append_chapters(entries: Vec<gst::TocEntry>, out: &mut Vec<(f64, String)>) {
         {
             let title = e
                 .tags()
-                .and_then(|t| t.get::<gst::tags::Title>().map(|v| v.get().to_owned()))
-                .unwrap_or_else(|| format!("章节 {}", out.len() + 1));
-            out.push((start as f64 / 1e9, title));
+                .and_then(|t| {
+                    t.get::<gst::tags::Title>()
+                        .map(|v| v.get().split_whitespace().collect::<Vec<_>>().join(" "))
+                })
+                .unwrap_or_default();
+            out.push((start.max(0) as f64 / 1e9, title));
         }
         append_chapters(e.sub_entries(), out);
     }
@@ -471,7 +474,15 @@ impl Session {
                 MessageView::Toc(t) => {
                     self.chapters.clear();
                     append_chapters(t.toc().0.entries(), &mut self.chapters);
+                    self.chapters.retain(|(t, _)| {
+                        *t < i32::MAX as f64 && (self.duration == 0. || *t < self.duration)
+                    });
                     self.chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    for (i, (_, title)) in self.chapters.iter_mut().enumerate() {
+                        if title.is_empty() {
+                            *title = format!("章节 {}", i + 1);
+                        }
+                    }
                 }
                 MessageView::Tag(t) => self.details.tags(&t.tags()),
                 MessageView::AsyncDone(..) if !self.ready => {
@@ -505,7 +516,11 @@ impl Session {
         if self.duration == 0.
             && let Some(d) = self.pipeline.query_duration::<ClockTime>()
         {
-            self.duration = d.nseconds() as f64 / 1e9
+            let duration = d.nseconds() as f64 / 1e9;
+            if duration > 0. && duration <= i32::MAX as f64 {
+                self.duration = duration;
+                self.chapters.retain(|(t, _)| *t < duration);
+            }
         }
     }
     fn picture_from(&mut self, sample: &gst::Sample) -> Option<Picture> {
@@ -547,6 +562,16 @@ impl Session {
         }
         false
     }
+    pub fn capture(&self, lib: &Library) -> Option<Capture> {
+        Some(Capture {
+            media: self.path.clone(),
+            picture: self.picture.clone()?,
+            clean_at: (self.has_text() && !lib.hide_subs)
+                .then_some(self.shown_start.unwrap_or(self.position)),
+            deinterlace: lib.deinterlace,
+        })
+    }
+
     pub fn thumbnail(&mut self, target: f64) -> Option<Picture> {
         let timeout = ClockTime::from_mseconds(Duration::from_secs(2).as_millis() as u64);
         self.pipeline.state(timeout).0.ok()?;
@@ -560,6 +585,35 @@ impl Session {
         self.picture_from(&sample)
     }
 }
+
+pub(crate) struct Capture {
+    pub media: PathBuf,
+    picture: std::sync::Arc<Picture>,
+    clean_at: Option<f64>,
+    deinterlace: bool,
+}
+
+impl Capture {
+    pub fn picture(&self) -> std::sync::Arc<Picture> {
+        if let Some(time) = self.clean_at {
+            let mut lib = Library::default();
+            lib.deinterlace = self.deinterlace;
+            if let Ok(mut reader) = Session::open(
+                self.media.clone(),
+                None,
+                &lib,
+                &Options::default(),
+                true,
+                true,
+            ) && let Some(frame) = reader.thumbnail(time)
+            {
+                return std::sync::Arc::new(frame);
+            }
+        }
+        self.picture.clone()
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.pipeline.set_state(gst::State::Null);

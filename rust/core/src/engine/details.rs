@@ -1,6 +1,16 @@
 use super::Session;
 use gst::prelude::*;
 
+pub(super) fn codec_name(tag: &str) -> String {
+    match tag {
+        "MPEG-4 AAC" | "MPEG-2 AAC" => "AAC".into(),
+        "AC-3 (ATSC A/52)" | "AC-3" => "AC3".into(),
+        "E-AC-3 (ATSC A/52B)" | "E-AC-3" => "EAC3".into(),
+        "MPEG-1 Layer 3 (MP3)" => "MP3".into(),
+        _ => tag.to_uppercase(),
+    }
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct Details {
     pub container: String,
@@ -22,7 +32,7 @@ impl Details {
             tag.get().clone_into(&mut self.video);
         }
         if let Some(tag) = tags.get::<gst::tags::AudioCodec>() {
-            tag.get().clone_into(&mut self.audio);
+            self.audio = codec_name(tag.get());
         }
     }
 }
@@ -47,7 +57,7 @@ impl Session {
             .emit_by_name::<Option<gst::TagList>>("get-audio-tags", &[&index])
             && let Some(codec) = tags.get::<gst::tags::AudioCodec>()
         {
-            codec.get().clone_into(&mut self.details.audio);
+            self.details.audio = codec_name(codec.get());
         }
     }
 }

@@ -29,7 +29,7 @@ fn fixture(path: &std::path::Path, description: &str) {
         .set_property("location", path.to_str().unwrap());
     if let Some(mux) = encoder.by_name("chapters") {
         let mut toc = gst::Toc::new(gst::TocScope::Global);
-        for (i, title) in ["开场", "下半场"].iter().enumerate() {
+        for (i, title) in [" 开场   介绍 ", "  ", "超出时长"].iter().enumerate() {
             let mut entry = gst::TocEntry::new(gst::TocEntryType::Chapter, &format!("chapter{i}"));
             let start = i as i64 * 4_000_000_000;
             let mut tags = gst::TagList::new();
@@ -203,7 +203,7 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     let a = tmp.path().join("audio.mkv");
     fixture(
         &a,
-        "matroskamux name=m ! filesink name=file audiotestsrc num-buffers=300 wave=silence ! opusenc ! queue ! m. audiotestsrc num-buffers=300 wave=silence ! opusenc ! queue ! m.",
+        "matroskamux name=m ! filesink name=file audiotestsrc num-buffers=300 wave=silence ! opusenc ! taginject tags=language-code=zh ! queue ! m. audiotestsrc num-buffers=300 wave=silence ! opusenc ! taginject tags=language-code=en ! queue ! m.",
     );
     let mut p = Player::create("test_audio", tmp.path().to_owned(), vec![a]);
     wait_for(&mut p, |p| p.state.progress > 0.);
@@ -228,6 +228,8 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     let rows = p.rows();
     assert_eq!(rows.len(), 2);
     assert!(rows[1].selected);
+    assert!(rows[0].label.starts_with("中文") && rows[0].label.ends_with("（OPUS · 1 声道）"));
+    assert!(rows[1].label.starts_with("英语") && rows[1].label.ends_with("（OPUS · 1 声道）"));
     p.show(Panel::Closed);
     p.dispatch(Action::Faster);
     assert_eq!(p.state().rate, "1.25×")
@@ -290,6 +292,20 @@ fn external_subtitles_are_composited() {
             .iter()
             .any(|px| px[0] > 100 && px[1] > 100)
     );
+    let capture = p.session.as_ref().unwrap().capture(&p.lib).unwrap();
+    let clean = capture.picture();
+    assert_eq!((clean.width, clean.height), (160, 90));
+    assert!(
+        clean
+            .bgra
+            .chunks_exact(4)
+            .all(|px| px[1] < 40 && px[2] > 180)
+    );
+    let output = tmp.path().join("截图.png");
+    view::screenshot(&clean, &output).unwrap();
+    let png =
+        cairo::ImageSurface::create_from_png(&mut std::fs::File::open(output).unwrap()).unwrap();
+    assert_eq!((png.width(), png.height()), (160, 90));
     p.dispatch(Action::Key("Ctrl+T".into()));
     assert!(Library::load(tmp.path()).hide_subs);
     wait_for(&mut p, |p| {
@@ -379,10 +395,11 @@ fn chapters_and_ab_loop_follow_playback() {
     wait_for(&mut p, |p| {
         p.has_video() && p.session.as_ref().unwrap().chapters.len() == 2
     });
+    assert_eq!(p.session.as_ref().unwrap().chapters[0].1, "开场 介绍");
     p.dispatch(Action::Toggle);
     p.dispatch(Action::Key("PageDown".into()));
     wait_for(&mut p, |p| (p.times().0 - 4.).abs() < 0.02);
-    assert_eq!(p.hint.as_ref().unwrap().0, "下半场");
+    assert_eq!(p.hint.as_ref().unwrap().0, "章节 2");
     p.seek(7.5);
     p.dispatch(Action::Key("PageUp".into()));
     assert_eq!(p.times().0, 4.);
@@ -392,6 +409,10 @@ fn chapters_and_ab_loop_follow_playback() {
     p.mark();
     p.seek(2.1);
     p.mark();
+    assert_eq!(
+        p.hint.as_ref().unwrap().0,
+        "终点须在起点 00:00:02 之后至少半秒"
+    );
     assert!(matches!(p.ab, Loop::Start(_)));
     p.seek(3.);
     p.mark();

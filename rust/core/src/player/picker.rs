@@ -1,6 +1,12 @@
 use super::Player;
-use crate::library::{self, ListId};
-use std::{path::PathBuf, sync::mpsc};
+use crate::{
+    library::{self, ListId},
+    view,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Picker {
@@ -9,9 +15,12 @@ pub(crate) enum Picker {
     AppendFolder(ListId),
 }
 
-pub(super) struct Selection {
-    target: Option<ListId>,
-    paths: Vec<PathBuf>,
+pub(super) enum Selection {
+    Open {
+        target: Option<ListId>,
+        paths: Vec<PathBuf>,
+    },
+    Saved(anyhow::Result<PathBuf>),
 }
 
 impl Picker {
@@ -34,11 +43,11 @@ impl Picker {
 
     pub(super) fn collect(self, paths: Vec<PathBuf>) -> Selection {
         match self {
-            Self::AppendFiles(id) | Self::AppendFolder(id) => Selection {
+            Self::AppendFiles(id) | Self::AppendFolder(id) => Selection::Open {
                 target: Some(id),
                 paths: library::collect(paths),
             },
-            Self::Subtitle => Selection {
+            Self::Subtitle => Selection::Open {
                 target: None,
                 paths,
             },
@@ -46,16 +55,75 @@ impl Picker {
     }
 }
 
+fn screenshot_path(media: &Path) -> Option<PathBuf> {
+    let name = media
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("frame");
+    let timestamp = gst::glib::DateTime::now_local()
+        .and_then(|time| time.format("%Y%m%d_%H%M%S"))
+        .unwrap_or_default();
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("保存截图")
+        .set_file_name(format!("{name}_{timestamp}.png"))
+        .add_filter("PNG 图片", &["png"]);
+    if let Some(dir) = directories::UserDirs::new()
+        .and_then(|dirs| dirs.picture_dir().map(Path::to_path_buf))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| media.parent().map(Path::to_path_buf))
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    loop {
+        let mut path = dialog.clone().save_file()?;
+        if library::extension(&path) == "png" {
+            return Some(path);
+        }
+        path.as_mut_os_string().push(".png");
+        if !path.exists()
+            || rfd::MessageDialog::new()
+                .set_title("覆盖截图")
+                .set_description(format!("{} 已存在，是否覆盖？", path.display()))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes
+        {
+            return Some(path);
+        }
+    }
+}
+
 impl Player {
+    pub(crate) fn screenshot(&mut self) {
+        let Some(capture) = self
+            .session
+            .as_ref()
+            .filter(|_| !self.opts.audio_only)
+            .and_then(|s| s.capture(&self.lib))
+        else {
+            return self.toast("当前没有可截图的视频画面");
+        };
+        self.dialog_task(move || {
+            let picture = capture.picture();
+            let path = screenshot_path(&capture.media)?;
+            Some(Selection::Saved(
+                view::screenshot(&picture, &path).map(|_| path),
+            ))
+        });
+    }
     pub(crate) fn choose(&mut self, picker: Picker) {
+        self.dialog_task(move || picker.pick().map(|paths| picker.collect(paths)));
+    }
+    fn dialog_task(&mut self, task: impl FnOnce() -> Option<Selection> + Send + 'static) {
         if self.dialog.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.dialog = Some(rx);
         std::thread::spawn(move || {
-            if let Some(paths) = picker.pick() {
-                let _ = tx.send(picker.collect(paths));
+            if let Some(result) = task() {
+                let _ = tx.send(result);
             }
         });
     }
@@ -67,8 +135,15 @@ impl Player {
             result => result,
         };
         self.dialog = None;
-        let Ok(Selection { target, paths }) = selection else {
-            return;
+        let (target, paths) = match selection {
+            Ok(Selection::Open { target, paths }) => (target, paths),
+            Ok(Selection::Saved(Ok(path))) => {
+                return self.toast(format!("截图已保存到 {}", path.display()));
+            }
+            Ok(Selection::Saved(Err(error))) => {
+                return self.toast(format!("保存截图失败  {error}"));
+            }
+            Err(_) => return,
         };
         let Some(id) = target else {
             return self.open_files(paths);
