@@ -83,8 +83,17 @@ impl crate::Player {
         }
         self.attach_x11_window(id);
         #[cfg(target_os = "linux")]
-        if let Some(tracker) = &self.desktop.tracker {
-            let _ = tracker.watch_winit_buttons();
+        if let Some(id) = id {
+            self.watch_winit_buttons(id);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn watch_winit_buttons(&self, window: u32) {
+        if let Some(tracker) = &self.desktop.tracker
+            && let Err(error) = tracker.watch_winit_buttons(window)
+        {
+            eprintln!("无法跟踪 X11 滚轮按键 {error}");
         }
     }
 

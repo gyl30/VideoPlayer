@@ -37,6 +37,8 @@ type Actions = RwSignal<Option<Vec<Input>>>;
 enum Input {
     Command(Action),
     Dialog(Action),
+    #[cfg(target_os = "linux")]
+    DialogOpened(u32),
     Key(KeyEvent),
 }
 
@@ -267,6 +269,8 @@ impl Session {
             let redraw_dialog = !actions.is_empty();
             for input in actions {
                 match input {
+                    #[cfg(target_os = "linux")]
+                    Input::DialogOpened(id) => self.player.watch_winit_buttons(id),
                     Input::Command(_) if self.dialog.is_some() => {}
                     Input::Dialog(_) if !self.player.state().help_open => {}
                     Input::Dialog(action) | Input::Command(action) => self.player.dispatch(action),

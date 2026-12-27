@@ -37,10 +37,11 @@ impl Dialog {
             move |window| {
                 current.set(Some(window));
                 #[cfg(target_os = "linux")]
-                if let (Some(child), Some(owner)) = (super::xid(window), super::xid(parent))
-                    && let Err(error) = player_x11::set_modal_xid(child, owner)
-                {
-                    eprintln!("设置帮助窗口所属窗口失败 {error}");
+                if let (Some(child), Some(owner)) = (super::xid(window), super::xid(parent)) {
+                    enqueue(actions, Input::DialogOpened(child));
+                    if let Err(error) = player_x11::set_modal_xid(child, owner) {
+                        eprintln!("设置帮助窗口所属窗口失败 {error}");
+                    }
                 }
                 let send = move |a| enqueue(actions, Input::Dialog(a));
                 let pos = move |p: Point| (p.x / size.width, p.y / size.height);

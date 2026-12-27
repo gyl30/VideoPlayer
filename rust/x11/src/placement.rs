@@ -92,8 +92,8 @@ impl WindowTracker {
         })
     }
 
-    pub fn watch_winit_buttons(&self) -> Result<()> {
-        WheelButtons::watch(&self.conn, self.id)
+    pub fn watch_winit_buttons(&self, window: u32) -> Result<()> {
+        WheelButtons::watch(&self.conn, window)
     }
 
     pub fn accept_scroll(&mut self, up: bool) -> bool {
