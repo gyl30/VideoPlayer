@@ -208,6 +208,13 @@ impl AppMain for App {
             }
             Event::Actions(actions) => self.buttons(actions),
             Event::KeyDown(key) => self.player.dispatch(Command::Key(key_name(key))),
+            // X11 用 XK_question 表示问号，Makepad 1.0 只在文本事件中给出该字符。
+            #[cfg(target_os = "linux")]
+            Event::TextInput(text)
+                if !text.was_paste && text.input == "?" && !self.player.text_input() =>
+            {
+                self.player.dispatch(Command::Key(text.input.clone()))
+            }
             Event::TextInput(text) => self.player.dispatch(Command::Text(text.input.clone())),
             #[cfg(target_os = "linux")]
             Event::WindowDragQuery(event) if self.custom_title && !self.fullscreen => {
@@ -784,6 +791,7 @@ fn key_name(key: &KeyEvent) -> String {
         KeyCode::ReturnKey => "Enter".into(),
         KeyCode::Comma => ",".into(),
         KeyCode::Period => ".".into(),
+        #[cfg(not(target_os = "linux"))]
         KeyCode::Slash if key.modifiers.shift => "?".into(),
         code => format!("{code:?}")
             .trim_start_matches("Arrow")

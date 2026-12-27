@@ -8,6 +8,9 @@ pub(crate) struct Menu {
     pub rows_cache: Option<Vec<Row>>,
     pub scroll: usize,
     pub hovered: Option<usize>,
+    pub(crate) help_grab: Option<f64>,
+    pub(crate) main: Option<Box<Menu>>,
+    pub(super) pending: Option<(usize, std::time::Instant)>,
     pub anchor: Option<usize>,
     pub focus: Option<usize>,
     pub(crate) list_keyboard_focus: bool,
@@ -28,7 +31,7 @@ impl Menu {
         self.file_at(self.focus?)
     }
     pub fn nested(&self) -> bool {
-        !self.stack.is_empty()
+        self.main.is_some() || !self.stack.is_empty()
     }
     pub(crate) fn pinned(&self) -> usize {
         if self.panel == Panel::List {
@@ -41,6 +44,12 @@ impl Menu {
         self.pinned() + self.scroll
     }
     pub(crate) fn fit(&mut self, capacity: usize) {
+        if self.panel == Panel::Help {
+            self.scroll = self
+                .scroll
+                .min(player_ui::shortcuts::help().len().saturating_sub(capacity));
+            return;
+        }
         let anchor = self
             .focus
             .map_or(self.scroll, |i| i.saturating_sub(self.pinned()));
@@ -62,7 +71,9 @@ impl Player {
         self.enter(target);
     }
     fn enter(&mut self, panel: Panel) {
+        self.menu.cancel_hover();
         self.menu.hovered = None;
+        self.menu.help_grab = None;
         self.menu.panel = panel;
         self.menu.rows_cache = None;
         self.menu.scroll = 0;
@@ -149,14 +160,28 @@ impl Player {
     }
 
     pub(crate) fn push_panel(&mut self, panel: Panel) {
-        let m = &mut self.menu;
-        if m.panel != Panel::Closed {
-            m.stack.push((m.panel, m.scroll, m.focus));
+        if self.menu.panel == Panel::Main && panel.is_submenu() {
+            self.cache_rows();
+            let mut main = std::mem::take(&mut self.menu);
+            main.hovered = main.focus;
+            main.cancel_hover();
+            self.menu.main = Some(Box::new(main));
+        } else {
+            let m = &mut self.menu;
+            if m.panel != Panel::Closed {
+                m.stack.push((m.panel, m.scroll, m.focus));
+            }
         }
         self.enter(panel);
     }
     pub(super) fn back_panel(&mut self) {
-        if let Some((panel, scroll, focus)) = self.menu.stack.pop() {
+        if let Some(main) = self.menu.main.take() {
+            self.menu = *main;
+            self.menu.hovered = None;
+            self.menu.rows_cache = Some(self.rows());
+            self.menu.fit(Layout::new(self).capacity);
+            self.dirty = true;
+        } else if let Some((panel, scroll, focus)) = self.menu.stack.pop() {
             self.enter(panel);
             self.menu.scroll = scroll;
             self.menu.focus = focus;
@@ -173,9 +198,14 @@ impl Player {
         }
     }
     pub(crate) fn page(&mut self, down: bool) {
+        self.menu.cancel_hover();
         self.cache_rows();
         let count = self.menu.rows_cache.as_ref().unwrap().len();
         let cap = Layout::new(self).capacity;
+        if self.menu.panel == Panel::Help {
+            self.scroll_help(if down { 3 } else { -3 });
+            return;
+        }
         let last = count.saturating_sub(self.menu.pinned() + 1) / cap;
         let page = self.menu.scroll / cap;
         let next = if down {
@@ -207,7 +237,27 @@ impl Player {
             self.menu.rows_cache = Some(self.rows())
         }
     }
+    fn scroll_help(&mut self, amount: isize) {
+        self.menu.scroll = self.menu.scroll.saturating_add_signed(amount);
+        self.menu.fit(Layout::new(self).capacity);
+        self.dirty = true;
+    }
     pub(super) fn navigate(&mut self, key: &str) -> bool {
+        if self.menu.panel == Panel::Help {
+            let page = Layout::new(self).capacity as isize;
+            match key {
+                "escape" | "esc" | "left" | "backspace" | "?" => self.back_panel(),
+                "up" | "shift+tab" => self.scroll_help(-1),
+                "down" | "tab" => self.scroll_help(1),
+                "pageup" => self.scroll_help(-page),
+                "pagedown" => self.scroll_help(page),
+                "home" => self.scroll_help(isize::MIN),
+                "end" => self.scroll_help(isize::MAX),
+                _ => {}
+            }
+            return true;
+        }
+        self.menu.cancel_hover();
         if self.menu.panel == Panel::Closed {
             return false;
         }
@@ -238,15 +288,6 @@ impl Player {
             "pageup" | "pagedown" => self.page(key == "pagedown"),
             "up" | "down" | "home" | "end" | "tab" | "shift+tab" => {
                 let reverse = matches!(key, "up" | "end" | "shift+tab");
-                if m.panel == Panel::Help {
-                    match key {
-                        "home" => m.scroll = 0,
-                        "end" => m.scroll = rows.len().saturating_sub(1) / cap * cap,
-                        _ => self.page(!reverse),
-                    }
-                    self.dirty = true;
-                    return true;
-                }
                 let len = rows.len();
                 let start = match (key, m.focus) {
                     ("home" | "end", _) | (_, None) => {

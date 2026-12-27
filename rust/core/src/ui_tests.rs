@@ -91,7 +91,10 @@ fn fuzz_history_and_help() {
             if rng.random_ratio(1, 4) {
                 p.resize(640, rng.random_range(238..=568));
                 let cap = view::Layout::new(&p).capacity;
-                assert_eq!(p.menu.scroll % cap, 0, "VP_UI_SEED={seed} 帮助页错位");
+                assert!(
+                    p.menu.scroll + cap <= p.rows().len(),
+                    "VP_UI_SEED={seed} 帮助页超界"
+                );
             }
         }
         p.dispatch(Action::History);
@@ -329,7 +332,9 @@ fn fullscreen_popup_and_footer_stay_above_the_toolbar() {
     assert_eq!(l.hit(0.9, 604. / 650.), None);
     p.dispatch(Action::Help);
     let l = view::Layout::new(&p);
-    assert_eq!(l.hit(0.99, 534. / 650.), Some(l.capacity + 2));
+    assert!(l.hit(0.5, 540. / 650.).is_none());
+    assert!(l.hit(0.5, 180. / 650.).is_some());
+    assert!(l.hit(0.5, 604. / 650.).is_none());
 }
 
 #[test]
@@ -716,4 +721,144 @@ fn cancelling_a_header_action_returns_to_the_browsed_file() {
         assert_eq!(p.menu.first_row(), first);
         assert_eq!(p.menu.focused_file(), Some((0, 35)));
     }
+}
+
+#[test]
+fn hovering_disabled_chapters_does_not_activate_previous_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_disabled", dir.path().into(), vec![]);
+    p.resize(1000, 510);
+    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Move,
+        0.90,
+        145. / 510.,
+    ));
+    p.dispatch(Action::Key("Enter".into()));
+    assert_eq!(p.menu.panel, Panel::Main);
+}
+
+#[test]
+fn more_menu_hover_keeps_the_parent_visible_and_selects_the_child() {
+    use player_ui::SurfaceEvent::Move;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_hover", dir.path().into(), vec![]);
+    p.resize(1000, 510);
+    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(Move, 0.90, 111. / 510.));
+    p.poll_submenu(Instant::now() + Duration::from_secs(1));
+    let frame = p.frame().unwrap();
+    for x in [546, 749] {
+        let i = (100 * 1000 + x) * 4;
+        assert_eq!(&frame.rgba[i..i + 3], &[31, 31, 31]);
+    }
+    p.dispatch(Action::Surface(Move, 0.6, 179. / 510.));
+    p.dispatch(Action::Pointer(0.6, 179. / 510.));
+    assert_eq!(p.lib.order, Order::All);
+    assert!(!p.state().menu_open);
+}
+
+#[test]
+fn submenu_switching_respects_pointer_leave_and_keyboard_navigation() {
+    use player_ui::SurfaceEvent::{Leave, Move};
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_switch", dir.path().into(), vec![]);
+    let settle = |p: &mut Player| p.poll_submenu(Instant::now() + Duration::from_secs(1));
+    p.resize(1000, 510);
+    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(Move, 0.90, 111. / 510.));
+    p.dispatch(Action::Surface(Leave, 0., 0.));
+    settle(&mut p);
+    assert_eq!(p.menu.panel, Panel::Main);
+    p.dispatch(Action::Surface(Move, 0.90, 145. / 510.));
+    settle(&mut p);
+    assert_eq!(p.menu.panel, Panel::Main);
+    p.dispatch(Action::Surface(Move, 0.90, 111. / 510.));
+    settle(&mut p);
+    assert_eq!(p.menu.panel, Panel::Order);
+    p.dispatch(Action::Surface(Move, 0.90, 417. / 510.));
+    settle(&mut p);
+    assert_eq!(p.menu.panel, Panel::Theme);
+    p.dispatch(Action::Key("Left".into()));
+    assert_eq!(p.state().accessible_text, "界面风格");
+    p.dispatch(Action::Key("Right".into()));
+    p.dispatch(Action::Pointer(0.90, 247. / 510.));
+    assert!(p.lib.hardware);
+    assert!(!p.state().menu_open);
+}
+
+#[test]
+fn narrow_more_menu_opens_only_on_explicit_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_narrow", dir.path().into(), vec![]);
+    p.resize(450, 510);
+    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Move,
+        0.90,
+        111. / 510.,
+    ));
+    p.poll_submenu(Instant::now() + Duration::from_secs(1));
+    assert_eq!(p.menu.panel, Panel::Main);
+    p.dispatch(Action::Pointer(0.90, 111. / 510.));
+    assert_eq!(p.menu.panel, Panel::Order);
+    p.dispatch(Action::Key("Escape".into()));
+    assert_eq!(p.state().accessible_text, "播放顺序");
+    p.dispatch(Action::Key("Escape".into()));
+    assert!(!p.state().menu_open);
+}
+
+#[test]
+fn more_menu_explains_hardware_decode_and_can_preselect_media_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("menu_hint", dir.path().into(), vec![]);
+    p.resize(1000, 510);
+    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Move,
+        0.90,
+        247. / 510.,
+    ));
+    let frame = p.frame().unwrap();
+    let hint = frame
+        .rgba
+        .as_chunks::<4000>()
+        .0
+        .iter()
+        .skip(230)
+        .take(30)
+        .flat_map(|line| line[600 * 4..735 * 4].as_chunks::<4>().0.iter());
+    assert!(hint.filter(|pixel| pixel[0] > 100).count() > 100);
+    p.dispatch(Action::Pointer(0.90, 179. / 510.));
+    assert!(!p.state().menu_open);
+    p.dispatch(Action::Menu);
+    assert!(
+        p.rows()
+            .iter()
+            .any(|r| r.label.starts_with("媒体信息") && r.selected)
+    );
+}
+
+#[test]
+fn help_can_scroll_and_close_without_triggering_playback_shortcuts() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("help", dir.path().into(), vec![]);
+    p.resize(1000, 510);
+    p.dispatch(Action::Help);
+    let frame = p.frame().unwrap();
+    p.dispatch(Action::Key("T".into()));
+    assert!(!p.state.on_top);
+    p.dispatch(Action::Surface(Down, 0.755, 0.27));
+    p.dispatch(Action::Surface(Move, 0.755, 0.91));
+    p.dispatch(Action::Surface(Up, 0.755, 0.91));
+    assert!(p.frame().unwrap().rgba != frame.rgba);
+    assert_eq!(
+        p.menu.scroll + view::Layout::new(&p).capacity,
+        p.rows().len()
+    );
+    p.dispatch(Action::Key("Home".into()));
+    assert!(p.frame().unwrap().rgba == frame.rgba);
+    p.dispatch(Action::Pointer(0.74, 0.18));
+    assert!(!p.state.menu_open);
 }

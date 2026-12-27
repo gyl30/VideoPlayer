@@ -1,5 +1,6 @@
 mod editor;
 mod navigation;
+mod popup;
 use crate::{
     Action, Player, library,
     library::{ListId, SPEEDS, Transfer},
@@ -132,6 +133,18 @@ impl Choice {
         }
     }
 
+    pub(crate) fn tooltip<'a>(
+        &self,
+        lib: &'a library::Library,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        Some(match self {
+            Self::ToggleAudio => "隐藏视频画面，仅播放音频".into(),
+            Self::Hardware => "开启后新打开的文件优先使用硬件解码，失败时回退软解".into(),
+            Self::Deinterlace => "消除电视录像和旧 DVD 在运动处的横纹".into(),
+            _ => self.path(lib)?.to_string_lossy(),
+        })
+    }
+
     pub fn context(&self, panel: Panel) -> Option<Panel> {
         match (panel, self) {
             (List, Self::Play { file, .. }) => Some(Item(*file)),
@@ -220,6 +233,16 @@ impl Player {
                 self.dispatch(target.action())
             }
             return;
+        }
+        if self.menu.panel == Help {
+            if view::Layout::new(self).close_help(x, y) {
+                self.back_panel();
+            }
+            return;
+        }
+        self.menu.cancel_hover();
+        if self.parent_row(x, y).is_some() {
+            self.back_panel();
         }
         let layout = view::Layout::new(self);
         if std::mem::take(&mut self.interaction.split_click) || layout.split_grab(x).is_some() {
@@ -345,7 +368,7 @@ impl Player {
                     .is_some_and(|s| s.can_shift_audio() || s.audio_count() > 1),
                 Delay(true, 0) => self.opts.audio_delay != 0,
                 Delay(false, 0) => self.opts.sub_delay != 0,
-                Do(Action::Info | Action::LoopMark) => self.session.is_some(),
+                Do(Action::LoopMark) => self.session.is_some(),
                 RemoveMarked | Show(TransferTo(_, None)) => !self.menu.marked.is_empty(),
                 Move(i, down) => {
                     if *down {
@@ -630,7 +653,6 @@ impl Player {
     pub(crate) fn pick(&mut self, c: Choice) {
         use Choice::*;
         self.dirty = true;
-        self.menu.rows_cache = None;
         match c {
             Show(Closed) => return self.show(Closed),
             Show(panel) => return self.push_panel(panel),
@@ -639,6 +661,7 @@ impl Player {
             Note => return,
             _ => {}
         }
+        self.menu.rows_cache = None;
         let from = self.menu.panel;
         self.menu.panel = Closed;
         match c {
@@ -717,10 +740,7 @@ impl Player {
                     self.persist();
                 }
             }
-            Delay(a, n) => {
-                self.shift(a, n);
-                self.menu.panel = from
-            }
+            Delay(a, n) => self.shift(a, n),
             Pick(picker) => self.choose(picker),
             SendTo(target) => {
                 let TransferTo(op, index) = from else { return };

@@ -154,7 +154,15 @@ impl Player {
         if matches!(event, Up | Leave) && self.interaction.split_grab.take().is_some() {
             self.persist();
         }
+        if self.menu.panel == Panel::Help {
+            if x.is_finite() && y.is_finite() {
+                self.cache_rows();
+                self.dirty |= Layout::new(self).help_pointer(&mut self.menu, event, x, y);
+            }
+            return;
+        }
         if event == Leave {
+            self.menu.cancel_hover();
             self.dirty |= std::mem::take(&mut self.interaction.split_hover);
             self.dirty |= self.interaction.open_hover.take().is_some();
             self.dirty |= self.menu.hovered.take().is_some();
@@ -208,8 +216,7 @@ impl Player {
                     .flatten()
             });
         if event == Move {
-            self.dirty |= self.menu.hovered != index;
-            self.menu.hovered = index;
+            self.hover_menu(index, x, y);
             return;
         }
         self.cache_rows();

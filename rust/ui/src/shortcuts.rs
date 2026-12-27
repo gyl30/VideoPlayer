@@ -4,47 +4,51 @@ use crate::Action::{self, *};
 struct Binding(&'static str, &'static [(&'static str, Action)]);
 
 const BINDINGS: &[Binding] = &[
+    Binding("打开文件", &[("Ctrl+O", Open)]),
+    Binding("最近播放", &[("Ctrl+H", History)]),
+    Binding("截图", &[("Ctrl+Shift+S", Screenshot)]),
+    Binding("切换播放顺序", &[("Ctrl+L", CycleOrder)]),
+    Binding("媒体信息浮层", &[("Ctrl+I", Info)]),
+    Binding("显示 / 隐藏字幕", &[("Ctrl+T", Subtitles)]),
+    Binding(
+        "字幕提前 / 推后 0.2 秒",
+        &[("[", SubtitleDelay(-200)), ("]", SubtitleDelay(200))],
+    ),
+    Binding(
+        "声音提前 / 推后 0.1 秒",
+        &[("Ctrl+[", AudioDelay(-100)), ("Ctrl+]", AudioDelay(100))],
+    ),
+    Binding("上一帧 / 下一帧", &[(",", Step(false)), (".", Step(true))]),
+    Binding("设置 AB 循环起点、终点，再按取消", &[("L", LoopMark)]),
+    Binding(
+        "上一章 / 下一章",
+        &[("PageUp", Chapter(false)), ("PageDown", Chapter(true))],
+    ),
+    Binding("显示快捷键说明", &[("?", Help)]),
+    Binding("播放 / 暂停", &[("Space", Toggle)]),
+    Binding("快退 / 快进 15 秒", &[("←", Back), ("→", Forward)]),
+    Binding(
+        "音量加 / 减，最大 150%",
+        &[("↑", Scroll(1.)), ("↓", Scroll(-1.))],
+    ),
+    Binding("窗口置顶", &[("T", OnTop)]),
+    Binding(
+        "切换全屏，也可双击画面",
+        &[("F", Fullscreen), ("F11", Fullscreen)],
+    ),
+    Binding("退出全屏", &[("Esc", ExitFullscreen)]),
     Binding("更多", &[("F10", Menu)]),
     Binding("播放列表", &[("Ctrl+P", Playlist)]),
-    Binding("打开文件", &[("Ctrl+O", Open)]),
     Binding("打开文件夹", &[("Ctrl+Shift+O", Folder)]),
-    Binding(
-        "播放 / 暂停",
-        &[("Space", Toggle), ("MediaPlayPause", Toggle)],
-    ),
+    Binding("静音", &[("M", Mute)]),
+    Binding("播放 / 暂停", &[("MediaPlayPause", Toggle)]),
     Binding("暂停", &[("MediaPause", Pause)]),
     Binding("停止", &[("MediaStop", Stop)]),
     Binding("上一项", &[("MediaTrackPrevious", Previous)]),
     Binding("下一项", &[("MediaTrackNext", Next)]),
-    Binding("快退 / 快进 15 秒", &[("←", Back), ("→", Forward)]),
-    Binding("音量", &[("↑", Scroll(1.)), ("↓", Scroll(-1.))]),
-    Binding("静音", &[("M", Mute)]),
-    Binding("全屏", &[("F", Fullscreen), ("F11", Fullscreen)]),
-    Binding("退出全屏", &[("Esc", ExitFullscreen)]),
-    Binding("最近播放", &[("Ctrl+H", History)]),
-    Binding("截图", &[("Ctrl+Shift+S", Screenshot)]),
-    Binding("切换顺序", &[("Ctrl+L", CycleOrder)]),
-    Binding("媒体信息", &[("Ctrl+I", Info)]),
-    Binding("字幕", &[("Ctrl+T", Subtitles)]),
-    Binding(
-        "字幕延迟",
-        &[("[", SubtitleDelay(-200)), ("]", SubtitleDelay(200))],
-    ),
-    Binding(
-        "声音延迟",
-        &[("Ctrl+[", AudioDelay(-100)), ("Ctrl+]", AudioDelay(100))],
-    ),
-    Binding("逐帧", &[(",", Step(false)), (".", Step(true))]),
-    Binding("AB 循环", &[("L", LoopMark)]),
-    Binding(
-        "章节",
-        &[("PageUp", Chapter(false)), ("PageDown", Chapter(true))],
-    ),
-    Binding("窗口置顶", &[("T", OnTop)]),
-    Binding("快捷键说明", &[("?", Help)]),
 ];
 
-pub fn help() -> impl Iterator<Item = String> {
+pub fn help() -> impl ExactSizeIterator<Item = String> {
     BINDINGS.iter().map(|Binding(label, bindings)| {
         let keys = bindings
             .iter()

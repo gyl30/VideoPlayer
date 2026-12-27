@@ -152,6 +152,11 @@ impl Player {
         );
         if size != self.size {
             self.size = size;
+            self.menu.cancel_hover();
+            if let Some(main) = self.menu.main.as_deref() {
+                let capacity = view::Layout::for_menu(self, main).capacity;
+                self.menu.main.as_mut().unwrap().fit(capacity);
+            }
             self.menu.fit(view::Layout::new(self).capacity);
             self.dirty = true
         }
@@ -490,6 +495,7 @@ impl Player {
             self.persist();
         }
         self.poll_picker();
+        self.poll_submenu(Instant::now());
         for action in self.desktop.drain() {
             self.window_request
                 .get_or_insert(crate::WindowRequest::Raise);

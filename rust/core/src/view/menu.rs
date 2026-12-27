@@ -2,13 +2,29 @@ use super::{Canvas, Layout, Panel, Player, Result, pango};
 use crate::menu::{Choice, Menu};
 
 impl Layout {
-    fn path_hint(&self, row: usize) -> Option<(f64, f64, f64)> {
-        if self.surface_height - self.h >= 36. {
-            let width = (self.surface_width - 20.).clamp(1., 540.);
-            let x = (self.x + (self.w - width) / 2.).max(0.);
-            return Some((x, self.h - self.top + 6., width.min(self.surface_width - x)));
+    pub(super) const MAIN_WIDTH: f64 = 250.;
+    pub(super) const GAP: f64 = 6.;
+    pub(super) fn submenu_width(panel: Panel) -> f64 {
+        match panel {
+            Panel::Chapters => 340.,
+            Panel::Order => 200.,
+            _ => 264.,
         }
-        let width = (self.x - 18.).min(540.);
+    }
+    pub(crate) fn side_fits(width: f64, panel: Panel) -> bool {
+        width >= Self::MAIN_WIDTH + Self::submenu_width(panel) + Self::GAP * 2.
+    }
+
+    fn tooltip_rect(&self, row: usize, text: &str, bottom: f64) -> Option<(f64, f64, f64)> {
+        let desired = (24. + text.chars().take(40).count() as f64 * 13.).min(540.);
+        let below = bottom - self.h >= 36.;
+        if below || (self.x < desired + 18. && self.top >= 36.) {
+            let width = (self.surface_width - 20.).clamp(1., desired);
+            let x = (self.x + (self.w - width) / 2.).clamp(0., self.surface_width - width);
+            let y = if below { self.h - self.top + 6. } else { -36. };
+            return Some((x, y, width));
+        }
+        let width = (self.x - 18.).min(desired);
         let y = self.rows_top + row as f64 * self.row;
         (width >= 96.).then_some((self.x - width - 8., y, width))
     }
@@ -16,10 +32,18 @@ impl Layout {
 
 impl Canvas {
     pub(super) fn menu(&self, p: &Player, menu: &Menu) -> Result<()> {
+        if let Some(main) = menu.main.as_deref()
+            && Layout::side_fits(p.size.0 as f64, menu.panel)
+        {
+            self.menu(p, main)?;
+        }
         let c = self;
         let colors = p.state.colors();
         let (bg, fg, accent, hover) = crate::palette(&p.lib.theme);
         let l = Layout::for_menu(p, menu);
+        if menu.panel == Panel::Help {
+            return self.help_dialog(p, menu, &l);
+        }
         let rows = menu.rows_cache.as_ref().unwrap();
         self.cr.save()?;
         self.cr.translate(l.offset, l.top);
@@ -56,10 +80,9 @@ impl Canvas {
             Panel::Sub => "字幕",
             Panel::Order => "播放顺序",
             Panel::Theme => "界面风格",
-            Panel::Help => "快捷键说明",
             Panel::Picture => "画面",
             Panel::Item(_) => "管理文件",
-            Panel::Closed => unreachable!(),
+            Panel::Help | Panel::Closed => unreachable!(),
         };
         c.block(l.x, 0., l.w, h, bg);
         if menu.panel == Panel::List {
@@ -119,14 +142,22 @@ impl Canvas {
                 c.cr.rectangle(l.x + 7., y + 1., l.w - 14., l.row - 2.);
                 c.cr.stroke()?;
             }
-            let indent = if selected {
+            let aligned = menu.panel == Panel::Main || menu.panel.is_submenu();
+            let indent = if aligned {
+                if selected {
+                    c.color(accent);
+                    c.cr.arc(l.x + 19., y + l.row / 2., 4., 0., std::f64::consts::TAU);
+                    c.cr.fill()?;
+                }
+                44.
+            } else if selected {
                 c.text("✓", l.x + 14., y + l.row / 2., 20., 16., accent);
                 36.
             } else {
                 16.
             };
             let has_context = row.choice.context(menu.panel).is_some();
-            let submenu = matches!(row.choice, Choice::Show(_));
+            let submenu = matches!(row.choice, Choice::Show(panel) if menu.panel.is_playlist() || panel.is_submenu());
             let mut tail = if has_context {
                 54.
             } else if submenu {
@@ -139,7 +170,6 @@ impl Canvas {
                 menu.panel,
                 Panel::Main
                     | Panel::OpenMedia
-                    | Panel::Help
                     | Panel::Order
                     | Panel::Picture
                     | Panel::Audio
@@ -155,11 +185,7 @@ impl Canvas {
                     y + l.row / 2.,
                     width,
                     12.,
-                    if row.enabled || menu.panel == Panel::Help {
-                        fg
-                    } else {
-                        colors.disabled
-                    },
+                    if row.enabled { fg } else { colors.disabled },
                 );
                 self.layout.set_alignment(pango::Alignment::Left);
                 tail += width + 6.;
@@ -174,7 +200,7 @@ impl Canvas {
                     colors.disabled
                 } else if destructive {
                     colors.danger
-                } else if selected {
+                } else if selected && !aligned {
                     accent
                 } else {
                     fg
@@ -219,19 +245,16 @@ impl Canvas {
         }
 
         if let Some(index) = menu.hovered
-            && let Some(path) = rows.get(index).and_then(|row| row.choice.path(&p.lib))
-            && let Some((x, y, width)) = l.path_hint(index.saturating_sub(menu.first_row()))
+            && let Some(text) = rows.get(index).and_then(|row| row.choice.tooltip(&p.lib))
+            && let Some((x, y, width)) = l.tooltip_rect(
+                index.saturating_sub(menu.first_row()),
+                &text,
+                super::overlay_bottom(p),
+            )
         {
             c.block(x, y, width, 30., colors.seek_row);
             self.layout.set_ellipsize(pango::EllipsizeMode::Middle);
-            c.text(
-                &path.to_string_lossy(),
-                x + 10.,
-                y + 15.,
-                width - 20.,
-                13.,
-                fg,
-            );
+            c.text(&text, x + 10., y + 15., width - 20., 13., fg);
             self.layout.set_ellipsize(pango::EllipsizeMode::End);
         }
         self.cr.restore()?;

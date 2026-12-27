@@ -100,6 +100,34 @@ def check_menus(name, win, props, snap):
     print(name, "倍速菜单定位、点击选速和历史菜单通过", flush=True)
 
 
+def check_panels(name, win, props, snap):
+    xdo("windowmove", win.id, 360, 40)
+    xdo("key", "shift+slash")
+    def dialog_visible(image):
+        return max(image.getpixel((555, 300))) < 55 and min(image.getpixel((875, 470))) > 120
+
+    help_open = wait(lambda: snap("help"), dialog_visible)
+    xdo("mousemove", "--window", win.id, 540, 334, "sleep", ".15", "click", 5)
+    table = (260, 165, 730, 515)
+
+    def scrolled(image):
+        changed = ImageChops.difference(help_open.crop(table), image.crop(table)).convert("L")
+        return dialog_visible(image) and sum(changed.histogram()[30:]) > 500
+
+    wait(lambda: snap("help-scroll"), scrolled)
+    xdo("key", "Escape")
+    sleep(.3)
+    xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
+    main = snap("root")
+    xdo("mousemove", "--window", win.id, 900, 205 if name == "cpp" else 155, "sleep", ".5")
+    opened = snap("order")
+    check(main.getpixel((570, 300))[0] > 65 and opened.getpixel((570, 300))[0] < 60
+          and opened.getpixel((945, 300))[0] < 60, f"{name} 播放顺序和主菜单未同时显示")
+    xdo("mousemove", "--window", win.id, 600, 270 if name == "cpp" else 223, "sleep", ".2", "click", 1)
+    wait(lambda: props.Get(interface, "LoopStatus"), lambda v: v == "Playlist")
+    print(name, "快捷键说明滚动、悬停展开子菜单、切换列表循环通过", flush=True)
+
+
 def check_volume(name, props, win):
     def expect(action, low, high=None):
         sleep(.25)
@@ -332,6 +360,8 @@ def capture(folder, name, screen, bus, clips, mode=None):
                     box = image.crop((260, top, 740, bottom)).convert("L").point(lambda v: 255 if v > 90 else 0).getbbox()
                     check(box and abs(box[0] + box[2] - 480) <= 16, f"{name} {label}缺失或偏离中心 {box}")
                 print(name, "纯音频图标、标题和提示位置通过", flush=True)
+            elif mode == "panels":
+                check_panels(name, win, props, snap)
             elif mode == "menus":
                 check_menus(name, win, props, snap)
             elif mode == "playlist":
@@ -471,6 +501,7 @@ if __name__ == "__main__":
     modes.add_argument("--close-fullscreen", dest="mode", action="store_const", const="close", help="全屏时关闭窗口并核对暂停位置")
     modes.add_argument("--audio", dest="mode", action="store_const", const="audio", help="检查纯音频文件的占位画面")
     modes.add_argument("--playlist", dest="mode", action="store_const", const="playlist", help="检查列表折叠和文件激活")
+    modes.add_argument("--panels", dest="mode", action="store_const", const="panels", help="检查快捷键对话框和悬停子菜单")
     modes.add_argument("--menus", dest="mode", action="store_const", const="menus", help="用鼠标选速并检查历史菜单位置")
     modes.add_argument("--volume", dest="mode", action="store_const", const="volume", help="检查音量拖动、静音和增益")
     modes.add_argument("--drop", dest="mode", action="store_const", const="drop", help="检查 X11 拖放追加和播放顺序")

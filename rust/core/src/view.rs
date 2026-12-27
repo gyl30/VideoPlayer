@@ -1,4 +1,5 @@
 mod empty;
+mod help;
 mod info;
 mod menu;
 mod playlist;
@@ -63,34 +64,32 @@ impl Layout {
     pub fn new(p: &Player) -> Self {
         Self::for_menu(p, &p.menu)
     }
-    fn for_menu(p: &Player, menu: &crate::menu::Menu) -> Self {
+    pub(crate) fn for_menu(p: &Player, menu: &crate::menu::Menu) -> Self {
         let (width, height) = (p.size.0 as f64, overlay_bottom(p));
+        if menu.panel == Panel::Help {
+            return Self::help_dialog(p, width, height);
+        }
         let split = menu.panel.is_playlist() && !p.state.fullscreen;
         let popup = matches!(
             menu.panel,
-            Panel::Main
-                | Panel::OpenMedia
-                | Panel::Speed
-                | Panel::Theme
-                | Panel::Order
-                | Panel::Chapters
-                | Panel::Picture
-                | Panel::Audio
-                | Panel::Sub
-                | Panel::History
-        );
+            Panel::Main | Panel::OpenMedia | Panel::Speed | Panel::History
+        ) || menu.panel.is_submenu();
+        let side = menu
+            .main
+            .as_deref()
+            .filter(|_| Self::side_fits(width, menu.panel));
         let rows_top = match menu.panel {
             Panel::List => 52.,
-            _ if popup && !menu.nested() => 8.,
+            _ if popup && (!menu.nested() || side.is_some()) => 8.,
             _ => 44.,
         };
         let w = width.min(match menu.panel {
             _ if split => Self::sidebar_width(width, p.lib.playlist_width as f64),
             panel if panel.is_playlist() => p.lib.playlist_width as f64,
-            Panel::Main => 250.,
+            Panel::Main => Self::MAIN_WIDTH,
             Panel::Speed | Panel::OpenMedia => 174.,
-            Panel::History | Panel::Chapters => 340.,
-            _ if popup => 264.,
+            Panel::History => 340.,
+            _ if popup => Self::submenu_width(menu.panel),
             _ => 340.,
         });
         let row = match (popup, height) {
@@ -106,7 +105,6 @@ impl Layout {
         } else {
             ((height - rows_top - 42.) / row).floor().max(1.) as usize
         };
-        let gap = 6.;
         let x = match menu.panel {
             Panel::Speed => f64::from(
                 player_ui::layout::PADDING
@@ -114,12 +112,18 @@ impl Layout {
                     + player_ui::layout::GAP,
             ),
             Panel::History => (width - w) / 2.,
-            _ if popup => width - w - gap,
+            _ if side.is_some() => width - w - Self::MAIN_WIDTH - Self::GAP,
+            _ if popup => width - w - Self::GAP,
             _ => width - w,
         }
         .clamp(0., width - w);
         let (top, bottom) = if !popup || needed >= height {
             (0., height)
+        } else if let Some(parent) = side {
+            let root = Self::for_menu(p, parent);
+            let line = parent.focus.unwrap_or(0).saturating_sub(parent.scroll);
+            let top = (root.top + root.row * line as f64).min(height - needed);
+            (top, top + needed)
         } else if menu.panel == Panel::History {
             let top = (height - needed).min(8.);
             (top, top + needed)
@@ -169,7 +173,8 @@ impl Layout {
     }
     pub fn back_hit(&self, x: f64, y: f64) -> bool {
         let left = self.x + self.offset;
-        self.x_range(left, left + 44.).contains(&x)
+        self.rows_top >= 44.
+            && self.x_range(left, left + 44.).contains(&x)
             && (self.top..self.top + 44.).contains(&(y * self.surface_height))
     }
     pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
