@@ -159,7 +159,32 @@ fn controls_and_lists_persist() {
     drop(p);
     let restored = Library::load(tmp.path());
     assert_eq!(restored.list().name, "电影");
-    assert_eq!(restored.volume, 150)
+    assert_eq!(restored.volume, 100)
+}
+
+#[test]
+fn muted_volume_steps_from_silence_and_persists_while_idle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Player::create("volume", tmp.path().to_owned(), vec![]);
+    p.dispatch(Action::Volume(0));
+    assert!(p.state().muted);
+    p.dispatch(Action::Mute);
+    assert_eq!(p.state().volume, 80);
+    p.dispatch(Action::Volume(125));
+    assert_eq!(p.state().slider_volume(), 100);
+    assert_eq!(p.state().volume_boost(), 0.5);
+    p.dispatch(Action::Mute);
+    p.dispatch(Action::Scroll(1.));
+    assert_eq!(p.state().volume, 5);
+    assert!(!p.state().muted);
+    for step in [0., f64::NAN, f64::INFINITY] {
+        p.dispatch(Action::Scroll(step));
+        assert_eq!(p.state().volume, 5);
+    }
+    p.dispatch(Action::Scroll(-1.));
+    wait_for(&mut p, |_| Library::load(tmp.path()).volume == 0);
+    p.dispatch(Action::Mute);
+    assert_eq!(p.state().volume, 125);
 }
 
 const RED: &str = "videotestsrc num-buffers=120 pattern=red ! video/x-raw,width=160,height=90,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink name=file";

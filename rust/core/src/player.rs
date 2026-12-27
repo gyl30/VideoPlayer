@@ -64,6 +64,8 @@ pub struct Player {
     dialog: Option<mpsc::Receiver<picker::Selection>>,
     pub(crate) interaction: interaction::Interaction,
     last_motion: Instant,
+    volume_before_mute: u32,
+    volume_changed: Option<Instant>,
     last_save: Instant,
     start_at: StartFrom,
     keep_bookmark: bool,
@@ -109,6 +111,8 @@ impl Player {
             dialog: None,
             interaction: Default::default(),
             last_motion: Instant::now(),
+            volume_before_mute: library::DEFAULT_VOLUME,
+            volume_changed: None,
             last_save: Instant::now(),
             start_at: StartFrom::Beginning,
             keep_bookmark: false,
@@ -181,7 +185,7 @@ impl Player {
         let list = self.navigation_list().map(|i| &self.lib.lists[i]);
         let state = &mut self.state;
         state.menu_open = self.menu.panel != Panel::Closed;
-        state.muted = self.opts.muted;
+        state.muted = self.lib.volume == 0;
         state.video = video;
         state.can_play = self.session.is_some() || !self.lib.list().files.is_empty();
         state.can_seek = dur > 0.;
@@ -200,7 +204,7 @@ impl Player {
         } else {
             0.
         };
-        state.volume = if self.opts.muted { 0 } else { self.lib.volume };
+        state.volume = self.lib.volume;
         state.theme.clone_from(&self.lib.theme);
         state.rate = rate_label(self.lib.rate());
         state.controls = !state.fullscreen
@@ -250,6 +254,7 @@ impl Player {
         if let Err(e) = self.lib.save(&self.dir) {
             eprintln!("保存失败 {e}")
         }
+        self.volume_changed = None;
         self.last_save = Instant::now();
     }
     fn open_files(&mut self, paths: Vec<PathBuf>) {
@@ -478,6 +483,12 @@ impl Player {
         if self.track_window() {
             self.persist();
         }
+        if self
+            .volume_changed
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(500))
+        {
+            self.persist();
+        }
         self.poll_picker();
         for action in self.desktop.drain() {
             self.window_request
@@ -654,12 +665,34 @@ impl Player {
             s.apply(&self.lib, &self.opts)
         }
     }
+    fn set_volume(&mut self, value: u32) {
+        let value = value.min(150);
+        if self.lib.volume == value {
+            return;
+        }
+        self.lib.volume = value;
+        self.volume_changed = Some(Instant::now());
+        if value > 100 {
+            self.toast(format!("音量放大到 {value}%"));
+        }
+        self.apply();
+    }
+
     pub(crate) fn step_volume(&mut self, step: f64) {
         let delta = if step > 0. { 5 } else { -5 };
         self.dispatch(Action::Volume(self.lib.volume.saturating_add_signed(delta)));
     }
     pub fn dispatch(&mut self, a: Action) {
         use Action::*;
+        if let Scroll(n) = a {
+            if !n.is_finite() || n == 0. {
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            if !self.accept_scroll(n > 0.) {
+                return;
+            }
+        }
         match (&a, &self.session) {
             (Play, Some(s)) if !s.paused => return,
             (Play, None) if self.lib.list().files.is_empty() => return,
@@ -794,14 +827,11 @@ impl Player {
             Back => self.seek(t - 15.),
             Seek(f) if f.is_finite() && d > 0. => self.seek(f.clamp(0., 1.) * d),
             Seek(_) | Hover(_) => {}
-            Volume(v) => {
-                self.lib.volume = v.min(150);
-                self.opts.muted = false;
-                self.apply()
-            }
+            Volume(v) => self.set_volume(v),
+            Mute if self.lib.volume == 0 => self.set_volume(self.volume_before_mute),
             Mute => {
-                self.opts.muted = !self.opts.muted;
-                self.apply()
+                self.volume_before_mute = self.lib.volume;
+                self.set_volume(0);
             }
             Slower => {
                 if let Some(rate) = SPEEDS.into_iter().rfind(|&r| r < self.lib.rate()) {

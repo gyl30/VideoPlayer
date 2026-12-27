@@ -1,4 +1,4 @@
-use super::Result;
+use super::{Result, wheel::WheelButtons};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use x11rb::{
@@ -60,6 +60,7 @@ pub struct WindowTracker {
     state: u32,
     fullscreen: u32,
     maximized: [u32; 2],
+    wheel: WheelButtons,
     mapped: bool,
     changed: Option<Instant>,
 }
@@ -85,9 +86,18 @@ impl WindowTracker {
             conn,
             id,
             root,
+            wheel: WheelButtons::default(),
             mapped: false,
             changed: None,
         })
+    }
+
+    pub fn watch_winit_buttons(&self) -> Result<()> {
+        WheelButtons::watch(&self.conn, self.id)
+    }
+
+    pub fn accept_scroll(&mut self, up: bool) -> bool {
+        self.wheel.accept(up)
     }
 
     fn restore(&self, saved: Option<Placement>) -> Result<Placement> {
@@ -161,6 +171,7 @@ impl WindowTracker {
         let mut refresh = false;
         while let Some(event) = self.conn.poll_for_event()? {
             match event {
+                Event::XinputButtonPress(e) => self.wheel.push(e),
                 Event::ConfigureNotify(_) => refresh = true,
                 Event::PropertyNotify(e) if e.atom == self.state => refresh = true,
                 _ => (),

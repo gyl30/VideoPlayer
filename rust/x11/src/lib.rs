@@ -1,5 +1,6 @@
 //! 通过 EWMH 为缺少窗口层级或全屏接口的工具包提供 X11 适配。
 mod placement;
+mod wheel;
 pub use placement::{Placement, WindowTracker};
 pub mod xdnd;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

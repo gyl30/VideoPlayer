@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 raw-window-handle = { version = "0.6", features = ["std"] }
-x11rb = { version = "0.13", features = ["randr"] }
+x11rb = { version = "0.13", features = ["randr", "xinput"] }
 serde = { version = "1", features = ["derive"] }
 xkeysym = "0.2"
 url = "2"

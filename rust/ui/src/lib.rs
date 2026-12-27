@@ -57,6 +57,14 @@ pub struct State {
     pub focus: Option<Control>,
 }
 impl State {
+    pub fn slider_volume(&self) -> u32 {
+        self.volume.min(100)
+    }
+
+    pub fn volume_boost(&self) -> f64 {
+        self.volume.saturating_sub(100).min(50) as f64 / 50.
+    }
+
     pub fn window_title(&self) -> String {
         if self.title.is_empty() {
             "VideoPlayer · 视频播放器".into()

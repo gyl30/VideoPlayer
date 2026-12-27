@@ -8,6 +8,12 @@ pub fn name_input_origin(width: f64) -> (f64, f64) {
     ((width - 340.).max(0.) + 16., 44.)
 }
 
+pub fn volume_at(x: f64, width: f64) -> u32 {
+    let radius = 5.;
+    let fraction = (x - radius) / (width - 2. * radius).max(1.);
+    (fraction.clamp(0., 1.) * 100.).round() as u32
+}
+
 pub fn seek_fraction(x: f64, width: f64) -> f64 {
     let edge = TIME_GUTTER as f64;
     ((x - edge) / (width - 2. * edge).max(1.)).clamp(0., 1.)
@@ -46,6 +52,22 @@ pub fn positions(width: u32) -> impl Iterator<Item = (Control, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn volume_drag_stops_at_unamplified_level() {
+        for width in 11..=200 {
+            let width = width as f64;
+            for (x, value) in [
+                (-1., 0),
+                (5., 0),
+                (width / 2., 50),
+                (width - 5., 100),
+                (width + 1., 100),
+            ] {
+                assert_eq!(volume_at(x, width), value);
+            }
+        }
+    }
+
     #[test]
     fn toolbar_fits_without_overlap() {
         for width in [MIN_WIDTH, 640, COMPACT_WIDTH - 1, COMPACT_WIDTH, 860, 1000] {

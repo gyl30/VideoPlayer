@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const DEFAULT_VOLUME: u32 = 80;
 pub const AUDIO: &[&str] = &[
     "mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "wma", "ape",
 ];
@@ -349,7 +350,7 @@ impl Default for Library {
             history: History::default(),
             order: Order::Once,
             theme: "dark".into(),
-            volume: 80,
+            volume: DEFAULT_VOLUME,
             playlist_width: 260,
             #[cfg(target_os = "linux")]
             window: None,
@@ -399,7 +400,7 @@ impl Library {
             return Self::default();
         }
         lib.active = lib.active.min(lib.lists.len() - 1);
-        lib.volume = lib.volume.min(150);
+        lib.volume = lib.volume.min(100);
         lib.playlist_width = lib.playlist_width.clamp(220, 480);
         let mut ids = HashSet::new();
         for list in &mut lib.lists {

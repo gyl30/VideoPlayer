@@ -12,6 +12,7 @@ pub struct Colors {
     pub on_accent: u32,
     pub disabled: u32,
     pub danger: u32,
+    pub warning: u32,
 }
 impl Colors {
     pub fn for_theme(name: &str) -> Self {
@@ -41,6 +42,11 @@ impl Colors {
             selected,
             on_accent: if dark { 0x111111 } else { 0xffffff },
             disabled: if dark { 0x777f85 } else { 0x82868b },
+            warning: match name {
+                "light" | "xp" => 0xa85f00,
+                "macos" => 0x9a5b00,
+                _ => 0xe5a83b,
+            },
             danger: if dark { 0xff9389 } else { 0x9a261e },
         }
     }

@@ -135,7 +135,6 @@ impl Picture {
 #[derive(Default)]
 pub struct Options {
     pub audio_only: bool,
-    pub muted: bool,
     pub sub_delay: i32,
     pub audio_delay: i32,
 }
@@ -322,7 +321,7 @@ impl Session {
     pub fn apply(&self, lib: &Library, opts: &Options) {
         self.pipeline
             .set_property("volume", (lib.volume as f64 / 100.).powi(3));
-        self.pipeline.set_property("mute", opts.muted);
+        self.pipeline.set_property("mute", lib.volume == 0);
         self.pipeline
             .set_property("av-offset", i64::from(opts.audio_delay) * 1_000_000);
         self.pipeline

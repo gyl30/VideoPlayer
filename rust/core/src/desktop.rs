@@ -77,6 +77,29 @@ pub fn x11_id(window: &(impl HasWindowHandle + ?Sized)) -> Option<u32> {
 }
 
 impl crate::Player {
+    pub fn attach_winit_window(&mut self, id: Option<u32>) {
+        #[cfg(target_os = "linux")]
+        if self.desktop.window_id == id {
+            return;
+        }
+        self.attach_x11_window(id);
+        #[cfg(target_os = "linux")]
+        if let Some(tracker) = &self.desktop.tracker {
+            let _ = tracker.watch_winit_buttons();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn accept_scroll(&mut self, up: bool) -> bool {
+        if self.track_window() {
+            self.persist();
+        }
+        self.desktop
+            .tracker
+            .as_mut()
+            .is_none_or(|tracker| tracker.accept_scroll(up))
+    }
+
     pub fn attach_x11_window(&mut self, id: Option<u32>) {
         #[cfg(target_os = "linux")]
         if let Some(id) = id

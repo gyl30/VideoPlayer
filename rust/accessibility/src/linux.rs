@@ -20,6 +20,10 @@ const VOLUME: NodeId = NodeId(2);
 const WINDOW: u64 = 3;
 const TOOLBAR: u64 = WINDOW + BUTTONS.len() as u64;
 
+fn slider_step(id: NodeId) -> f64 {
+    if id == VOLUME { 5. } else { 1. }
+}
+
 struct Activation(Arc<AtomicBool>);
 impl ActivationHandler for Activation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
@@ -143,7 +147,7 @@ fn tree(state: &State, maximized: Option<bool>) -> TreeUpdate {
         node.set_min_numeric_value(0.);
         node.set_max_numeric_value(max);
         node.set_numeric_value(value);
-        node.set_numeric_value_step(1.);
+        node.set_numeric_value_step(slider_step(id));
         if enabled {
             for action in [Action::Increment, Action::Decrement, Action::SetValue] {
                 node.add_action(action);
@@ -193,8 +197,8 @@ fn command(req: ActionRequest, state: &State, maximized: Option<bool>) -> Option
         _ => return None,
     };
     let value = match (req.action, req.data) {
-        (Action::Increment, _) => current + 1.,
-        (Action::Decrement, _) => current - 1.,
+        (Action::Increment, _) => current + slider_step(id),
+        (Action::Decrement, _) => current - slider_step(id),
         (Action::SetValue, Some(ActionData::NumericValue(v))) if v.is_finite() => v,
         _ => return None,
     }
@@ -270,6 +274,11 @@ mod tests {
         assert!(matches!(
             command(set(VOLUME, 180.), &state, None),
             Some(Command::Player(PlayerAction::Volume(150)))
+        ));
+        state.volume = 100;
+        assert!(matches!(
+            command(request(VOLUME, Action::Increment), &state, None),
+            Some(Command::Player(PlayerAction::Volume(105)))
         ));
         assert!(command(set(VOLUME, f64::NAN), &state, None).is_none());
         assert!(command(set(POSITION, f64::INFINITY), &state, None).is_none());
