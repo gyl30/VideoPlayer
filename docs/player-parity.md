@@ -9,6 +9,10 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 播放、暂停、跳转、停止、切换文件、全屏、单实例 | Linux X11 的 11 个前端，检查窗口像素和 MPRIS 状态 | `scripts/test-rust-players.sh` |
 | 窗口恢复 | X11 下对照 Qt 和 11 个前端，检查首次居中、移动缩放后重启、最大化重启并还原 | `python3 scripts/check-window-chrome.py --restore` |
 | 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
+| 倍速和历史菜单 | Qt 和 11 个 Rust 前端，单击第 5 档后回读 1.5 倍速，悬停历史路径时核对清空操作仍可见 | `python3 scripts/check-player-ui.py --menus` |
+| 列表操作 | Qt 和 11 个 Rust 前端在同一坐标双击列表名折叠、展开，单击第二项保持暂停，再双击并核对播放路径 | `python3 scripts/check-player-ui.py --playlist` |
+| 纯音频 | Qt 和 11 个 Rust 前端播放静音 Opus 样片，检查音乐图标、标题和提示的垂直位置及水平居中 | `python3 scripts/check-player-ui.py --audio` |
+| 全屏关闭 | X11 下检查 Alt+F4 返回 1000×650 可见窗口，保持暂停在第 12 秒，用 F 再次进入全屏后通过 MPRIS 退出 | `python3 scripts/check-player-ui.py --close-fullscreen gtk4 gpui egui slint cxx-qt iced tauri dioxus xilem floem` |
 | MPRIS 桌面控制 | Qt 和 11 个 Rust 前端，核对倍速、音量、循环与随机、跳转、全屏和暂停的回读值与变更通知 | `python3 scripts/check-player-ui.py --mpris` |
 | 音量 | 在同一窗口位置点击和拖动音量条，检查单次及连续滚动、静音后递增和增益上限 | `python3 scripts/check-player-ui.py --volume` |
 | 文件拖放 | 通过 Xdnd 追加两个含中文和空格的文件，检查暂停状态和后续播放顺序 | `python3 scripts/check-player-ui.py --drop` |
@@ -61,8 +65,10 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 
 ## 渲染与可访问性边界
 
-- 播放列表的批量编辑入口在“管理播放列表 → 整理列表文件”。Rust 的菜单层级、列表布局和系统文件对话框与 Qt 仍有差异。
-- 普通文本字幕会避让全屏控制栏。ASS、SSA 和图形字幕的位置由插件决定。截图会优先提取无字幕的原视频帧，重新解码失败时保存当前画面。
+- 播放列表按来源展示文件。Rust 标题栏保留“打开媒体”和“批量管理文件”两个额外入口，列表采用分页。菜单层级、管理面板、文件对话框和文字渲染仍与 Qt 有差异。
+- 在 Makepad 1.0 的 X11 后端，全屏按 Alt+F4 会退出应用。可运行 `python3 scripts/check-player-ui.py --close-fullscreen makepad` 复现。使用 Esc 可返回普通窗口。不指定前端时脚本会检查全部目标，包含这项已知失败。
+- Floem 另开全屏窗口，退出后复用原窗口。原生 Wayland 下普通窗口可能仍在全屏窗口后方，暂停接收操作。测试会检查全屏窗口销毁后键盘焦点回到原来的 Wayland 表面。Makepad 在没有 XWayland 的环境下只验证启动报错。
+- 普通文本字幕会避让全屏控制栏。ASS、SSA 和图形字幕的位置由插件决定。截图使用随显示帧保留的字幕合成前画面。插件未传递原帧时保存显示帧，可能带字幕。原帧转换失败时显示保存错误。
 
 - 四种主题的按钮位置、长标题滚动和失焦样式已在 X11 下按 Qt 对照。空窗口的标题栏背景渐变一致，文字、图标和按钮边缘仍有像素差异。Wayland 脚本未覆盖焦点切换的像素对照。
 - X11 下，Qt 和 11 个 Rust 前端的普通窗口在左右和底部保留主题外框。深色无外框，浅色和 macOS 宽 1 个逻辑像素，XP 宽 4 个逻辑像素。最大化或全屏时取消外框。播放列表分隔条宽 7 个逻辑像素，包含 1 像素左边框。
