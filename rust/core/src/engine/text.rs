@@ -40,6 +40,9 @@ impl Session {
         if self.text_layout.as_ref() == Some(&layout) {
             return;
         }
+        if self.paused && self.pipeline.state(gst::ClockTime::ZERO).1 != gst::State::Paused {
+            return;
+        }
         let changed_track = self
             .text_layout
             .as_ref()
@@ -51,14 +54,18 @@ impl Session {
                 .find(|e| e.factory().is_some_and(|f| f.name() == "textoverlay"))
         });
         if let Some(text) = &overlay {
+            text.set_property("wait-text", true);
             text.set_property("auto-resize", false);
             text.set_property("font-desc", format!("Sans Semi-Bold {}px", layout.font));
             text.set_property("xpad", layout.xpad);
             text.set_property("ypad", layout.ypad);
         }
-        self.text_layout = Some(layout);
-        if self.paused && (changed_track || overlay.is_some()) {
-            let _ = self.seek(self.position, lib.rate());
+        if self.paused
+            && (changed_track || overlay.is_some())
+            && let Err(error) = self.seek(self.position, lib.rate())
+        {
+            eprintln!("刷新字幕失败 {error}");
         }
+        self.text_layout = Some(layout);
     }
 }

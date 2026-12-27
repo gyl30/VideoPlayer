@@ -1,5 +1,6 @@
 use super::*;
 use gst::prelude::*;
+#[track_caller]
 fn wait_for(p: &mut Player, check: impl Fn(&Player) -> bool) {
     let start = Instant::now();
     loop {
