@@ -1,4 +1,5 @@
 mod ass;
+pub(crate) mod placement;
 use anyhow::{Context, Result, ensure};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 use std::{

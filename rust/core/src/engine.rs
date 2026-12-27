@@ -2,6 +2,7 @@ mod audio;
 mod capture;
 mod decoder;
 mod details;
+mod overlay;
 mod text;
 mod timeline;
 mod tracks;
@@ -12,6 +13,7 @@ use gst::{ClockTime, MessageView, prelude::*};
 use gst_video::{VideoFormat, VideoOrientationMethod as Orientation, prelude::*};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 pub(crate) use tracks::TrackLabel;
@@ -173,6 +175,7 @@ pub struct Session {
     decode: Decode,
     pending_tracks: Option<Tracks>,
     text_layout: Option<text::TextLayout>,
+    placement: Arc<overlay::Placement>,
     original: Option<capture::Original>,
 }
 
@@ -264,8 +267,10 @@ impl Session {
         set_flag(&pipeline, "audio", !preview);
         set_flag(&pipeline, "deinterlace", lib.deinterlace);
         decoder::configure(&pipeline, decode);
+        let placement = Arc::new(overlay::Placement::default());
         if !preview {
             capture::preserve_originals(&pipeline);
+            placement.attach(&pipeline);
         }
         if let Some(s) = &sub {
             pipeline.set_property("suburi", uri(s.path())?)
@@ -297,6 +302,7 @@ impl Session {
             decode,
             pending_tracks: None,
             text_layout: None,
+            placement,
             original: None,
         };
         s.apply(lib, opts);
@@ -332,6 +338,7 @@ impl Session {
         // GStreamer 的正偏移推后画面，播放器的正延迟推后声音。
         self.pipeline
             .set_property("av-offset", -i64::from(opts.audio_delay) * 1_000_000);
+        self.placement.set_delay(opts.sub_delay);
         self.pipeline
             .set_property("text-offset", i64::from(opts.sub_delay) * 1_000_000);
         set_flag(

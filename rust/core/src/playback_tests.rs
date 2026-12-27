@@ -1190,14 +1190,32 @@ fn subtitle_language_preference_and_hidden_restart() {
 
 #[test]
 fn paused_subtitles_follow_fullscreen_controls_and_visibility() {
+    check_paused_layout("srt", "1\n00:00:00,000 --> 00:00:07,500\nTEXT\n\n");
+}
+
+#[test]
+fn paused_ass_follows_fullscreen_controls_and_visibility() {
+    check_paused_layout(
+        "ass",
+        r"[Script Info]
+ScriptType: v4.00+
+PlayResX: 720
+PlayResY: 480
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,0,0,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:06.00,Default,,0,0,0,,Subtitle
+",
+    );
+}
+
+fn check_paused_layout(extension: &str, subtitle: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("layout.webm");
     fixture(&path, RED);
-    std::fs::write(
-        path.with_extension("srt"),
-        "1\n00:00:00,000 --> 00:00:07,500\nTEXT\n\n",
-    )
-    .unwrap();
+    std::fs::write(path.with_extension(extension), subtitle).unwrap();
     let mut p = Player::create("layout", dir.path().into(), vec![path]);
     p.resize(960, 540);
     let bottom = |p: &Player| {
