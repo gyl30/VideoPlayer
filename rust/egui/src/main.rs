@@ -25,6 +25,14 @@ struct Viewer {
     scrubbing: bool,
 }
 
+fn surface_position(rect: egui::Rect, pos: egui::Pos2) -> (f64, f64) {
+    let local = pos - rect.min;
+    (
+        f64::from(local.x) / f64::from(rect.width()),
+        f64::from(local.y) / f64::from(rect.height()),
+    )
+}
+
 fn rgb(color: u32) -> Color32 {
     let [_, r, g, b] = color.to_be_bytes();
     Color32::from_rgb(r, g, b)
@@ -114,9 +122,8 @@ impl Viewer {
             return;
         }
         if !self.scrubbing && (!over_controls || kind == SurfaceEvent::Up) {
-            let ratio = (pos - rect.min) / rect.size();
-            self.player
-                .dispatch(Action::Surface(kind, ratio.x.into(), ratio.y.into()));
+            let (x, y) = surface_position(rect, pos);
+            self.player.dispatch(Action::Surface(kind, x, y));
         }
     }
 
@@ -521,8 +528,7 @@ impl eframe::App for Viewer {
                 if (response.clicked() || response.secondary_clicked())
                     && let Some(pos) = response.interact_pointer_pos()
                 {
-                    let ratio = (pos - rect.min) / rect.size();
-                    let (x, y) = (ratio.x.into(), ratio.y.into());
+                    let (x, y) = surface_position(rect, pos);
                     let mods = ui.input(|i| i.modifiers);
                     self.player.dispatch(if response.secondary_clicked() {
                         Action::Surface(SurfaceEvent::Context, x, y)
@@ -590,4 +596,29 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[test]
+fn splitter_hits_all_seven_columns_and_neither_neighbor() {
+    for width in 680..=1920 {
+        for inset in [0, 1, 4] {
+            let inner = width - 2 * inset;
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(inset as f32, 44.),
+                egui::vec2(inner as f32, 510.),
+            );
+            let playlist = inner - 260;
+            let splitter =
+                f64::from(playlist - 7) / f64::from(inner)..f64::from(playlist) / f64::from(inner);
+            for offset in -1..=7 {
+                let x = inset + playlist - 7 + offset;
+                let (u, _) = surface_position(rect, egui::pos2(x as f32, 251.));
+                assert_eq!(
+                    splitter.contains(&u),
+                    (0..7).contains(&offset),
+                    "width={width} inset={inset} x={x}"
+                );
+            }
+        }
+    }
 }

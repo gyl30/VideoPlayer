@@ -130,12 +130,16 @@ scripts/test-rust-players.sh iced egui
 
 Rust 测试覆盖菜单分页、窗口缩放、帮助页、历史记录、批量移除、跨列表复制与移动和随机播放。列表选择测试混合普通单击、Ctrl 单击、Shift 单击和全选，按独立记录的选区检查 Delete 后的剩余文件顺序和落盘结果。C++ 测试覆盖随机播放中的前进、后退、列表增删和模式切换。两版都按实际播放过的文件检查回退目标。
 
+分隔条测试随机选择窗口宽度、列表宽度、按下位置和拖动距离，检查松开鼠标或移出窗口后保存的宽度，以及放宽窗口后恢复的布局。egui 另测分隔条的 7 列和左右各一列，覆盖 680 至 1920 个逻辑像素的窗口宽度。
+
 每组默认运行 32 个种子。单独指定 `VP_UI_SEED` 时只跑一个种子，搭配 `VP_UI_CASES` 可从该种子连续运行多组操作。种子控制操作生成，播放器仍会独立洗牌，重放时具体文件名可能不同。
 
 ```sh
-# Rust 共享内核
+# Rust 共享内核和 egui
 VP_UI_SEED=2 cargo test --locked -p player-core fuzz_shuffle_edits
 VP_UI_SEED=16386 cargo test --locked -p player-core fuzz_playlist_delete_selection
+VP_UI_SEED=65536 VP_UI_CASES=1024 cargo test --locked -p player-core fuzz_splitter_drag_and_resize
+cargo test --locked -p player-egui splitter_hits_all_seven_columns_and_neither_neighbor
 VP_UI_CASES=16384 cargo test --locked -p player-core fuzz_
 
 # C++ 播放导航，使用已配置测试的 build 目录

@@ -344,6 +344,49 @@ fn volume_visibility_follows_window_width_across_themes() {
 }
 
 #[test]
+fn fuzz_splitter_drag_and_resize() {
+    use player_ui::SurfaceEvent::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("split_drag", dir.path().into(), vec![]);
+    p.dispatch(Action::Playlist);
+    for seed in crate::test_seeds() {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let width: u32 = rng.random_range(500..=3840);
+        let saved = rng.random_range(220..=480);
+        let offset = rng.random_range(-1..=7);
+        let delta = rng.random_range(-320..=320);
+        let end = if rng.random_bool(0.5) { Up } else { Leave };
+        p.lib.playlist_width = saved;
+        p.lib.save(dir.path()).unwrap();
+        p.resize(width, 540);
+        let max = width.saturating_sub(320 + 7).clamp(220, 480);
+        let visible = saved.min(max);
+        let start = (width - visible - 7) as i32 + offset;
+        let x = |dx| f64::from(start + dx) / f64::from(width);
+        for (event, dx) in [(Down, 0), (Move, delta), (end, delta), (Move, -delta)] {
+            p.dispatch(Action::Surface(event, x(dx), 0.5));
+        }
+        let expected = if (0..7).contains(&offset) {
+            (visible as i32 - delta).clamp(220, max as i32) as u32
+        } else {
+            saved
+        };
+        let stored = Library::load(dir.path());
+        assert_eq!(
+            (stored.list().id, stored.playlist_width),
+            (p.lib.list().id, expected),
+            "VP_UI_SEED={seed} {end:?}"
+        );
+        p.resize(1000, 540);
+        assert_eq!(
+            view::Layout::new(&p).viewport_width(),
+            f64::from(1000 - 7 - expected),
+            "VP_UI_SEED={seed} width={width} saved={saved} offset={offset} delta={delta} {end:?}"
+        );
+    }
+}
+
+#[test]
 fn splitter_preserves_grab_point_and_restores_width_after_resize() {
     use player_ui::SurfaceEvent::*;
     let dir = tempfile::tempdir().unwrap();
