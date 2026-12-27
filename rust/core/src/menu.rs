@@ -255,7 +255,7 @@ impl Player {
         }
         if layout.in_viewport(self, x) {
             self.menu.list_keyboard_focus = false;
-            let width = layout.viewport_width();
+            let width = layout.viewport_width(self);
             if self.session.is_none()
                 && let Some(target) = view::OpenTarget::hit(
                     (width as u32, self.size.1),
@@ -296,8 +296,7 @@ impl Player {
                 .filter(|r| r.enabled)
             {
                 self.menu.focus = Some(index);
-                if x > 1. - 48. / self.size.0 as f64
-                    && row.choice.context(self.menu.panel).is_some()
+                if layout.row_context_hit(self, x) && row.choice.context(self.menu.panel).is_some()
                 {
                     self.context_at(index, false)
                 } else if self.menu.panel == List

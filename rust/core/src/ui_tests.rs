@@ -403,7 +403,7 @@ fn fuzz_splitter_drag_and_resize() {
         );
         p.resize(1000, 540);
         assert_eq!(
-            view::Layout::new(&p).viewport_width(),
+            view::Layout::new(&p).viewport_width(&p),
             f64::from(1000 - 7 - expected),
             "VP_UI_SEED={seed} width={width} saved={saved} offset={offset} delta={delta} {end:?}"
         );
@@ -986,4 +986,41 @@ fn playlist_scrollbar_follows_pointer_and_keyboard_reveals_focused_row() {
     assert!(pixel(&mut p, 130) > bg);
     p.dispatch(Action::Surface(Leave, 0., 0.));
     assert!(pixel(&mut p, 130) > bg);
+}
+
+#[test]
+fn closing_help_keeps_the_video_viewport_and_fullscreen_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("help_close", dir.path().into(), vec![]);
+    p.resize(1000, 650);
+    p.state.fullscreen = true;
+    p.dispatch(Action::Help);
+    let frame = p.detached_help_frame().unwrap();
+    assert_eq!((frame.width, frame.height), (520, 420));
+    assert_eq!(view::Layout::new(&p).viewport_width(&p), 1000.);
+    assert!(p.handle_close_request());
+    assert!(!p.state.help_open && p.state.fullscreen);
+    assert!(p.handle_close_request());
+    assert!(!p.state.fullscreen);
+    assert!(!p.handle_close_request());
+}
+
+#[test]
+fn context_button_moves_with_the_visible_scrollbar_in_every_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    for (theme, width) in [("dark", 10), ("light", 10), ("macos", 12), ("xp", 15)] {
+        let mut p = Player::create("list_context", dir.path().into(), vec![]);
+        p.lib.theme = theme.into();
+        p.lib.list_mut().files = (1..=40)
+            .map(|i| dir.path().join(format!("{i}.webm")))
+            .collect();
+        p.resize(1000, 510);
+        p.dispatch(Action::Playlist);
+        p.frame().unwrap();
+        let x = f64::from(962 - width) / 1000.;
+        let y = 103. / 510.;
+        p.dispatch(Action::Surface(player_ui::SurfaceEvent::Move, x, y));
+        p.dispatch(Action::Pointer(x, y));
+        assert_eq!(p.rows()[0].label, "播放", "{theme}");
+    }
 }

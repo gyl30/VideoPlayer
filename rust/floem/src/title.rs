@@ -68,15 +68,20 @@ pub(super) fn decorate(
                     }
                 })
                 .on_event_cont(EventListener::PointerUp, move |_| pressed.set(None))
-                .on_click_stop(move |_| activate(window, button)),
+                .on_click_stop(move |_| {
+                    if !panel.state.with_untracked(|state| state.help_open) {
+                        activate(window, button);
+                    }
+                }),
             move || label(move || button.label(maximized.get())).style(|s| s.padding(5.)),
         )
     };
-    let drag = || {
+    let drag = move || {
         empty()
             .style(|s| s.height_full().flex_grow(1_f32))
-            .on_event_stop(EventListener::PointerDown, |event| {
-                if let Event::PointerDown(e) = event
+            .on_event_stop(EventListener::PointerDown, move |event| {
+                if !panel.state.with_untracked(|state| state.help_open)
+                    && let Event::PointerDown(e) = event
                     && e.button.is_primary()
                 {
                     if e.count == 2 {

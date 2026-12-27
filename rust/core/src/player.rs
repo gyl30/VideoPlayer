@@ -544,7 +544,7 @@ impl Player {
             && let Some(pic) = &s.picture
             && s.has_text()
         {
-            let w = view::Layout::new(self).viewport_width();
+            let w = view::Layout::new(self).viewport_width(self);
             let h = self.size.1 as f64;
             let display = view::picture_size(pic, w, h, self.fit);
             let covered = if self.state.fullscreen && self.state.controls {

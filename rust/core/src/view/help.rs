@@ -4,6 +4,7 @@ use player_ui::{SurfaceEvent, layout::BAR_HEIGHT, title};
 
 #[derive(Default)]
 pub(crate) struct HelpWindow {
+    pub(super) detached: bool,
     position: Option<(f64, f64)>,
     drag: Option<Drag>,
     close_hover: bool,
@@ -17,10 +18,35 @@ enum Drag {
 const CLOSE: f64 = 44.;
 const ROW: f64 = 34.;
 
+const WIDTH: u32 = 520;
+const HEIGHT: u32 = 420;
+
+impl Player {
+    pub fn detached_help_frame(&mut self) -> Result<crate::Frame> {
+        anyhow::ensure!(
+            self.menu.panel == crate::menu::Panel::Help,
+            "快捷键说明尚未打开"
+        );
+        self.menu.help.detached = true;
+        self.cache_rows();
+        let layout = Layout::new(self);
+        self.menu.fit(layout.capacity);
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::Rgb24, WIDTH as i32, HEIGHT as i32)?;
+        Canvas::new(&surface)?.help_dialog(self, &self.menu, &layout)?;
+        Ok(super::frame(WIDTH, HEIGHT, &surface.data()?))
+    }
+}
+
 impl Layout {
     pub(super) fn help_dialog(p: &Player, width: f64, height: f64) -> Self {
-        let w = width.min(520.);
-        let h = height.min(420.);
+        let (width, height, surface_height) = if p.menu.help.detached {
+            (f64::from(WIDTH), f64::from(HEIGHT), f64::from(HEIGHT))
+        } else {
+            (width, height, f64::from(p.size.1))
+        };
+        let w = width.min(f64::from(WIDTH));
+        let h = height.min(f64::from(HEIGHT));
         let title = f64::from(title::Layout::for_theme(&p.lib.theme).height);
         let center = if p.state.fullscreen {
             f64::from(p.size.1) / 2.
@@ -40,7 +66,7 @@ impl Layout {
             w,
             h: top + h,
             surface_width: width,
-            surface_height: f64::from(p.size.1),
+            surface_height,
             rows_top: title,
             row: ROW,
             top,

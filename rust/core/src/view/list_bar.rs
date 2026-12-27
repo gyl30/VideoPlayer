@@ -81,6 +81,11 @@ impl Layout {
         self.track(menu, theme).map_or(0., |bar| bar.width)
     }
 
+    pub(crate) fn row_context_hit(&self, p: &Player, x: f64) -> bool {
+        let right = self.x + self.offset + self.w - self.list_bar_width(&p.menu, &p.lib.theme);
+        self.x_range(right - 48., right).contains(&x)
+    }
+
     pub(crate) fn on_list_bar(&self, p: &Player, x: f64, y: f64) -> bool {
         self.track(&p.menu, &p.lib.theme)
             .is_some_and(|bar| bar.contains(self, x, y * self.surface_height))

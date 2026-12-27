@@ -1,3 +1,4 @@
+mod dialog;
 #[path = "../../desktop/drops.rs"]
 mod drops;
 mod title;
@@ -35,6 +36,7 @@ type Actions = RwSignal<Option<Vec<Input>>>;
 
 enum Input {
     Command(Action),
+    Dialog(Action),
     Key(KeyEvent),
 }
 
@@ -134,6 +136,7 @@ struct Session {
     frame: Option<Image>,
     size: Size,
     normal: Option<SuspendedWindow>,
+    dialog: Option<dialog::Dialog>,
 }
 
 struct SuspendedWindow {
@@ -210,6 +213,23 @@ impl Session {
         }
     }
 
+    fn raise(&self, window: WindowId) {
+        #[cfg(target_os = "linux")]
+        if let Some(id) = xid(self
+            .dialog
+            .as_ref()
+            .and_then(dialog::Dialog::window)
+            .unwrap_or(window))
+        {
+            match player_x11::activate(id) {
+                Ok(()) => return,
+                Err(error) => eprintln!("激活播放器窗口失败 {error}"),
+            }
+        }
+        window.minimized(false);
+        floem::action::focus_window();
+    }
+
     fn schedule(mut self, window: WindowId, panel: Panel) {
         exec_after(Duration::from_millis(33), move |_| {
             if self
@@ -244,9 +264,12 @@ impl Session {
             if let Some(action) = panel.dropped.try_update(drops::FileDrop::take).flatten() {
                 self.player.dispatch(action);
             }
+            let redraw_dialog = !actions.is_empty();
             for input in actions {
                 match input {
-                    Input::Command(action) => self.player.dispatch(action),
+                    Input::Command(_) if self.dialog.is_some() => {}
+                    Input::Dialog(_) if !self.player.state().help_open => {}
+                    Input::Dialog(action) | Input::Command(action) => self.player.dispatch(action),
                     Input::Key(key) => handle_key(&mut self.player, key),
                 }
             }
@@ -264,6 +287,7 @@ impl Session {
             let title =
                 (!flags.0 && !cfg!(target_os = "macos")).then(|| panel.maximized.get_untracked());
             match self.access.update(self.player.state(), title) {
+                Some(_) if self.dialog.is_some() => {}
                 Some(Accessible::Player(action)) => self.player.dispatch(action),
                 Some(Accessible::Window(button)) => title::activate(window, button),
                 None => {}
@@ -277,9 +301,7 @@ impl Session {
                 self.player.on_top_failed();
             }
             match self.player.take_window_request() {
-                Some(player_core::WindowRequest::Raise) => {
-                    floem::action::focus_window();
-                }
+                Some(player_core::WindowRequest::Raise) => self.raise(window),
                 Some(player_core::WindowRequest::Quit) => {
                     if let Some(normal) = self.normal.take() {
                         close_window(normal.window);
@@ -288,6 +310,28 @@ impl Session {
                     return;
                 }
                 None => {}
+            }
+            if !self.player.state().help_open {
+                if self.dialog.take().is_some() {
+                    floem::action::focus_window();
+                }
+            } else if self.dialog.is_none() || redraw_dialog {
+                match self.player.detached_help_frame() {
+                    Ok(first) => {
+                        if let Some(dialog) = &self.dialog {
+                            dialog.refresh(first);
+                        } else {
+                            let height =
+                                ui::title::Layout::for_theme(&self.player.state().theme).height;
+                            self.dialog =
+                                Some(dialog::Dialog::open(window, panel.actions, first, height));
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("绘制快捷键说明失败 {error}");
+                        self.player.handle_close_request();
+                    }
+                }
             }
             if let Some(frame) = self.player.frame() {
                 self.frame = Some(image(frame));
@@ -714,6 +758,7 @@ fn main() {
         frame: None,
         size: Size::new(1000., 650.),
         normal: None,
+        dialog: None,
     };
     let config = session.config();
     Application::new()

@@ -32,6 +32,19 @@ pub fn set_above_xid(xid: u32, above: bool) -> Result {
     set_state(xid, b"_NET_WM_STATE_ABOVE", above)
 }
 
+pub fn set_modal_xid(dialog: u32, parent: u32) -> Result {
+    let (conn, _) = x11rb::connect(None)?;
+    conn.change_property32(
+        PropMode::REPLACE,
+        dialog,
+        AtomEnum::WM_TRANSIENT_FOR,
+        AtomEnum::WINDOW,
+        &[parent],
+    )?
+    .check()?;
+    set_state(dialog, b"_NET_WM_STATE_MODAL", true)
+}
+
 pub fn set_fullscreen_xid(xid: u32, enabled: bool) -> Result {
     set_state(xid, b"_NET_WM_STATE_FULLSCREEN", enabled)
 }

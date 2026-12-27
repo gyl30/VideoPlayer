@@ -156,8 +156,8 @@ impl Layout {
             offset,
         }
     }
-    pub fn viewport_width(&self) -> f64 {
-        self.splitter.unwrap_or(self.surface_width).max(1.)
+    pub fn viewport_width(&self, p: &Player) -> f64 {
+        self.splitter.unwrap_or(f64::from(p.size.0)).max(1.)
     }
     fn x_range(&self, left: f64, right: f64) -> std::ops::Range<f64> {
         let width = self.surface_width;
@@ -306,7 +306,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     }
     let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
     let c = Canvas::new(&canvas)?;
-    let viewport = Layout::new(p).viewport_width();
+    let viewport = Layout::new(p).viewport_width(p);
     c.cr.save()?;
     c.cr.rectangle(0., 0., viewport, h);
     c.cr.clip();
@@ -315,7 +315,9 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     let h = overlay_bottom(p);
     if p.menu.panel != Panel::Closed {
         p.cache_rows();
-        c.menu(p, &p.menu)?;
+        if !p.menu.help.detached {
+            c.menu(p, &p.menu)?;
+        }
     } else if let Some(menu) = &p.interaction.closing {
         c.menu(p, menu)?;
     }

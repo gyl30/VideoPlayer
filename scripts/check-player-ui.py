@@ -161,6 +161,7 @@ def check_tree_scroll(name, win, props, status, clips, snap):
 
     move(885, 615)
     xdo("click", 1)
+    wait(lambda: snap("tree-open"), lambda im: max(im.getpixel((950, 400))) < 60)
     move(850, 290)
     thumb("tree-top", 111)
     xdo("click", 5)
@@ -172,7 +173,7 @@ def check_tree_scroll(name, win, props, status, clips, snap):
     thumb("tree-end", 400)
     check(active() == clips[0].as_uri() and status() == "Paused", f"{name} 滚动影响播放")
     move(820, 520)
-    xdo("click", "--repeat", 2, "--delay", 80, 1)
+    xdo("click", "--repeat", 2, "--delay", 130, 1)
     wait(status, lambda value: value == "Playing")
     wait(active, lambda uri: uri == clips[-1].as_uri())
     print(name, "滚轮 3 行、拖到底、播放第 40 项通过", flush=True)
@@ -181,7 +182,7 @@ def check_tree_scroll(name, win, props, status, clips, snap):
 def check_help_window(name, win, props, snap):
     xdo("key", "shift+slash")
     wait(lambda: snap("help-center"), lambda im: max(im.getpixel((550, 300))) < 55)
-    xdo("mousemove", "--window", win.id, 403, 139, "sleep", ".2", "mousedown", 1)
+    xdo("mousemove", "--window", win.id, 403, 139, "sleep", ".2", "mousedown", 1, "sleep", ".25")
     for x in [433, 473, 523]:
         xdo("mousemove", "--window", win.id, x, 139, "sleep", ".13")
     xdo("mouseup", 1)
