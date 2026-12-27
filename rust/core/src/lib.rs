@@ -45,3 +45,9 @@ fn test_seeds() -> impl Iterator<Item = u64> {
     assert!(count > 0);
     (0..count).map(move |n| seed.unwrap_or(0).wrapping_add(n))
 }
+
+pub fn accepts_drop(path: &std::path::Path) -> bool {
+    path.is_dir()
+        || library::media(path)
+        || path.is_file() && library::SUBS.contains(&library::extension(path).as_str())
+}

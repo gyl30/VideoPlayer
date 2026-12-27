@@ -10039,6 +10039,7 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "player-core",
+ "player-x11",
  "serde",
  "tokio",
 ]
@@ -10139,6 +10140,7 @@ version = "0.1.0"
 dependencies = [
  "raw-window-handle 0.6.2",
  "serde",
+ "url",
  "x11rb",
  "xkeysym",
 ]

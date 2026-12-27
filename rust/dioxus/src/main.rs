@@ -37,6 +37,12 @@ fn app() -> Element {
         let window = window.clone();
         async move {
             window.set_title(&state.peek().window_title());
+            #[cfg(target_os = "linux")]
+            let mut drop_target = player_core::x11_id(window.window.as_ref()).and_then(|id| {
+                player_x11::xdnd::Target::new(id)
+                    .map_err(|e| eprintln!("初始化拖放失败 {e}"))
+                    .ok()
+            });
             let mut timer = tokio::time::interval(Duration::from_millis(33));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -44,6 +50,14 @@ fn app() -> Element {
                 let snapshot = {
                     let mut session = player.write();
                     session.attach_x11_window(player_core::x11_id(window.window.as_ref()));
+                    #[cfg(target_os = "linux")]
+                    if let Some(target) = &mut drop_target {
+                        match target.poll(player_core::accepts_drop) {
+                            Ok(Some(paths)) => session.dispatch(Action::DropFiles(paths)),
+                            Ok(None) => {}
+                            Err(error) => eprintln!("读取拖放文件失败 {error}"),
+                        }
+                    }
                     session.tick();
                     if session.state().on_top && player_core::is_wayland(window.window.as_ref()) {
                         session.on_top_failed();

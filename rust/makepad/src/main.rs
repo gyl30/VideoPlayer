@@ -12,6 +12,8 @@ use player_core::{
     ui::{SurfaceEvent, layout, title},
 };
 use player_core::{TitleBar, ui::title::WindowFrame};
+#[cfg(target_os = "linux")]
+use player_x11::xdnd;
 use pointer::Pointer;
 use track::SeekTrack;
 
@@ -136,6 +138,9 @@ struct App {
     #[cfg(target_os = "linux")]
     #[rust]
     window_events: Option<player_x11::WindowEvents>,
+    #[cfg(target_os = "linux")]
+    #[rust]
+    drop_target: Option<xdnd::Target>,
     #[rust]
     timer: Timer,
     #[rust]
@@ -252,11 +257,13 @@ impl AppMain for App {
             {
                 self.player.dispatch(Command::Scroll(-s.scroll.y));
             }
+            #[cfg(not(target_os = "linux"))]
             Event::Drag(drag) => {
                 if let Ok(mut response) = drag.response.lock() {
                     *response = DragResponse::Copy;
                 }
             }
+            #[cfg(not(target_os = "linux"))]
             Event::Drop(drop) => {
                 let paths = drop
                     .items
@@ -468,6 +475,13 @@ impl App {
 
     #[cfg(target_os = "linux")]
     fn sync_window_events(&mut self) {
+        if let Some(target) = &mut self.drop_target {
+            match target.poll(player_core::accepts_drop) {
+                Ok(Some(paths)) => self.player.dispatch(Command::DropFiles(paths)),
+                Ok(None) => {}
+                Err(error) => eprintln!("读取拖放文件失败 {error}"),
+            }
+        }
         while let Some(events) = &mut self.window_events {
             match events.poll() {
                 Ok(Some(player_x11::WindowEvent::Focus(active))) => self.set_focus(active),
@@ -516,6 +530,10 @@ impl App {
             };
             if self.title.is_empty() {
                 self.player.attach_x11_window(Some(id));
+                match xdnd::Target::new(id) {
+                    Ok(target) => self.drop_target = Some(target),
+                    Err(error) => eprintln!("初始化拖放失败 {error}"),
+                }
                 match player_x11::WindowEvents::watch_xid(id) {
                     Ok(events) => self.window_events = Some(events),
                     Err(error) => eprintln!("监听窗口事件失败 {error}"),

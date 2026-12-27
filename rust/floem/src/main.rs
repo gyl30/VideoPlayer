@@ -111,6 +111,8 @@ impl View for Marks {
 
 struct Session {
     player: Player,
+    #[cfg(target_os = "linux")]
+    drop_target: Option<player_x11::xdnd::Target>,
     access: Bridge,
     frame: Option<Image>,
     size: Size,
@@ -155,6 +157,14 @@ impl Session {
             let Some(actions) = panel.actions.try_update(std::mem::take) else {
                 return;
             };
+            #[cfg(target_os = "linux")]
+            if let Some(target) = &mut self.drop_target {
+                match target.poll(player_core::accepts_drop) {
+                    Ok(Some(paths)) => self.player.dispatch(Action::DropFiles(paths)),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("读取拖放文件失败 {error}"),
+                }
+            }
             if let Some(action) = panel.dropped.try_update(drops::FileDrop::take).flatten() {
                 self.player.dispatch(action);
             }
@@ -251,7 +261,13 @@ impl Session {
         });
     }
 
-    fn view(self, window: WindowId) -> impl IntoView {
+    fn view(mut self, window: WindowId) -> impl IntoView {
+        #[cfg(target_os = "linux")]
+        if let Some(id) = xid(window) {
+            self.drop_target = player_x11::xdnd::Target::new(id)
+                .map_err(|e| eprintln!("初始化拖放失败 {e}"))
+                .ok();
+        }
         let panel = Panel {
             state: create_rw_signal(self.player.state().clone()),
             actions: create_rw_signal(Vec::new()),
@@ -609,6 +625,8 @@ fn main() {
 
     let session = Session {
         player: Player::new("floem"),
+        #[cfg(target_os = "linux")]
+        drop_target: None,
         access: Bridge::default(),
         frame: None,
         size: Size::new(1000., 650.),
