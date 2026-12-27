@@ -3,6 +3,9 @@ use crate::engine::Session;
 
 impl Canvas {
     pub(super) fn info(&self, p: &Player, s: &Session, width: f64) {
+        if !p.has_video() {
+            return;
+        }
         let details = &s.details;
         let container = if details.container.eq_ignore_ascii_case("matroska")
             && s.path
@@ -68,7 +71,7 @@ impl Canvas {
         self.block(12., 12., w, 24. + rows.len() as f64 * 20., 0x1f1f1f);
         for (i, (name, value)) in rows.iter().enumerate() {
             let y = 34. + i as f64 * 20.;
-            self.text(name, 26., y, 36., 13., 0x07c160);
+            self.text(name, 26., y, 36., 13., p.state.colors().accent);
             self.text(value, 65., y, w - 67., 13., 0xf2f2f2);
         }
     }

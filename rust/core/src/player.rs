@@ -3,10 +3,11 @@ mod picker;
 use crate::{
     Action, Frame, State,
     desktop::Desktop,
-    engine::{Event, Options, Session},
+    engine::{Event, Options, Session, TrackLabel},
     library::{self, Library, Order, SPEEDS},
     menu::Panel,
     preview::Preview,
+    subtitle::ExternalSubtitle,
     view,
 };
 pub(crate) use picker::Picker;
@@ -45,6 +46,7 @@ pub struct Player {
     pub(crate) state: State,
     pub(crate) lib: Library,
     pub(crate) session: Option<Session>,
+    pub(crate) subtitle_files: Vec<PathBuf>,
     // 浏览列表由 lib.active 指定。当前媒体被移出所有列表后，仍可继续播放。
     pub(crate) playing_list: Option<library::ListId>,
     pub(crate) opts: Options,
@@ -93,6 +95,7 @@ impl Player {
             desktop,
             window_request: None,
             session: None,
+            subtitle_files: Vec::new(),
             playing_list: None,
             opts: Options::default(),
             menu: Default::default(),
@@ -255,9 +258,8 @@ impl Player {
         }
         if paths.len() == 1 && library::SUBS.contains(&library::extension(&paths[0]).as_str()) {
             if let Some(path) = paths[0].canonicalize().ok().filter(|p| p.is_file())
-                && self.session.is_some()
+                && self.session.as_ref().is_some_and(|s| s.picture.is_some())
             {
-                self.lib.hide_subs = false;
                 self.reload(Some(path));
             } else {
                 self.toast("请先打开视频，再载入字幕")
@@ -275,6 +277,7 @@ impl Player {
         self.menu.rows_cache = None;
         self.save();
         self.session = None;
+        self.subtitle_files.clear();
         self.hint = None;
         self.playing_list = None;
         self.ab = Loop::Off;
@@ -303,10 +306,38 @@ impl Player {
         self.opts.audio_delay = 0;
         self.start_at = start_at;
         self.keep_bookmark = false;
-        let sub = library::subtitles(&path).into_iter().next();
+        self.subtitle_files = library::subtitles(&path);
+        let mut candidates = self.subtitle_files.clone();
+        candidates.sort_by_cached_key(|file| {
+            let label = TrackLabel::external(&path, file);
+            std::cmp::Reverse((
+                label.language.is_empty(),
+                label.preference(&self.lib.sub_language, &self.lib.sub_name),
+            ))
+        });
+        let sub = candidates
+            .into_iter()
+            .find_map(|file| ExternalSubtitle::open(file).ok());
         self.start(path, sub, false);
     }
     pub(crate) fn reload(&mut self, sub: Option<PathBuf>) {
+        let Some(session) = &self.session else { return };
+        let sub = if let Some(file) = sub {
+            let track = match ExternalSubtitle::open(file) {
+                Ok(track) => track,
+                Err(e) => return self.toast(format!("字幕载入失败  {e}")),
+            };
+            if !self.subtitle_files.contains(&track.original) {
+                self.subtitle_files.push(track.original.clone());
+            }
+            let label = TrackLabel::external(&session.path, &track.original);
+            self.lib.sub_name = label.name;
+            self.lib.sub_language = label.language;
+            self.lib.hide_subs = false;
+            Some(track)
+        } else {
+            None
+        };
         if let Some(s) = self.session.take() {
             if s.ready {
                 self.start_at = StartFrom::Restore(s.position);
@@ -316,15 +347,8 @@ impl Player {
             self.start(path, sub, paused);
         }
     }
-    fn start(&mut self, path: PathBuf, sub: Option<PathBuf>, paused: bool) {
+    fn start(&mut self, path: PathBuf, sub: Option<ExternalSubtitle>, paused: bool) {
         self.dirty = true;
-        let sub = sub.and_then(|path| match crate::subtitle::ExternalSubtitle::open(path) {
-            Ok(track) => Some(track),
-            Err(e) => {
-                self.toast(format!("字幕载入失败  {e}"));
-                None
-            }
-        });
         match Session::open(path.clone(), sub, &self.lib, &self.opts, paused, false) {
             Ok(s) => {
                 self.state.title = path
@@ -466,6 +490,7 @@ impl Player {
             let playing = !s.paused;
             if let Loop::Range(a, b) = self.ab
                 && playing
+                && self.interaction.scrub.is_none()
                 && s.position >= b
             {
                 self.seek(a)
@@ -583,16 +608,27 @@ impl Player {
     }
     pub(crate) fn shift(&mut self, audio: bool, delta: i32) {
         let (name, value, limit) = if audio {
-            ("音频", &mut self.opts.audio_delay, 2000)
+            if !self.session.as_ref().is_some_and(Session::can_shift_audio) {
+                return self.toast("当前没有可与画面对齐的声音");
+            }
+            ("声音", &mut self.opts.audio_delay, 2000)
         } else {
+            if !self.session.as_ref().is_some_and(Session::has_text) {
+                return self.toast("当前没有字幕");
+            }
             ("字幕", &mut self.opts.sub_delay, 600000)
         };
         *value = if delta == 0 {
             0
         } else {
-            (*value + delta).clamp(-limit, limit)
+            value.saturating_add(delta).clamp(-limit, limit)
         };
-        let msg = format!("{name}延迟  {:+.1} 秒", *value as f64 / 1000.);
+        let msg = if *value == 0 {
+            format!("{name}时间已恢复")
+        } else {
+            let direction = if *value < 0 { "提前" } else { "推后" };
+            format!("{name}{direction} {:.1} 秒", value.abs() as f64 / 1000.)
+        };
         self.apply();
         self.toast(msg)
     }
@@ -697,6 +733,15 @@ impl Player {
                 self.dirty = true;
             }
             Subtitles => {
+                let Some(session) = self.session.as_ref().filter(|s| s.has_text()) else {
+                    return self.toast("当前没有字幕");
+                };
+                if self.lib.hide_subs
+                    && let Some(sub) = &session.sub
+                    && session.external_index().is_none()
+                {
+                    return self.reload(Some(sub.original.clone()));
+                }
                 self.lib.hide_subs = !self.lib.hide_subs;
                 self.apply();
                 self.persist();

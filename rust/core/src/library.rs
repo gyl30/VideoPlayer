@@ -324,7 +324,9 @@ pub struct Library {
     pub hide_subs: bool,
     pub deinterlace: bool,
     pub audio_language: String,
+    pub audio_name: String,
     pub sub_language: String,
+    pub sub_name: String,
 }
 impl Default for Library {
     fn default() -> Self {
@@ -345,7 +347,9 @@ impl Default for Library {
             hide_subs: false,
             deinterlace: true,
             audio_language: String::new(),
+            audio_name: String::new(),
             sub_language: String::new(),
+            sub_name: String::new(),
         }
     }
 }

@@ -61,7 +61,8 @@ pub enum Choice {
     Mode(library::Order),
     Style(&'static str),
     Chapter(usize),
-    Track(&'static str, i32, String),
+    Track(&'static str, i32, crate::engine::TrackLabel),
+    HideSubtitles,
     Delay(bool, i32),
     Pick(Picker),
     SendTo(ListId),
@@ -290,12 +291,18 @@ impl Player {
                 Style(id) => *id == self.lib.theme,
                 Deinterlace => self.lib.deinterlace,
                 Aspect(i) => *i == self.fit,
-                Track(k, i, _) => self.session.as_ref().is_some_and(|s| s.selected(k) == *i),
-                External(path) => self
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.sub.as_ref())
-                    .is_some_and(|sub| sub.original == *path),
+                HideSubtitles => self.lib.hide_subs,
+                Track(k, i, _) => {
+                    (*k == "audio" || !self.lib.hide_subs)
+                        && self.session.as_ref().is_some_and(|s| s.selected(k) == *i)
+                }
+                External(path) => {
+                    !self.lib.hide_subs
+                        && self.session.as_ref().is_some_and(|s| {
+                            s.sub.as_ref().is_some_and(|sub| sub.original == *path)
+                                && s.external_index() == Some(s.selected("text"))
+                        })
+                }
                 Chapter(i) => self
                     .session
                     .as_ref()
@@ -316,7 +323,13 @@ impl Player {
                     .as_ref()
                     .is_some_and(|s| !s.chapters.is_empty()),
                 Show(Sub) | Do(Action::Screenshot | Action::Step(_)) => self.has_video(),
-                Show(Audio) | Do(Action::Info | Action::LoopMark) => self.session.is_some(),
+                Show(Audio) => self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.can_shift_audio() || s.audio_count() > 1),
+                Delay(true, 0) => self.opts.audio_delay != 0,
+                Delay(false, 0) => self.opts.sub_delay != 0,
+                Do(Action::Info | Action::LoopMark) => self.session.is_some(),
                 RemoveMarked | Show(TransferTo(_, None)) => !self.menu.marked.is_empty(),
                 Move(i, down) => {
                     if *down {
@@ -422,39 +435,35 @@ impl Player {
                     add(n, Aspect(i))
                 }
             }
-            Audio | Sub => {
-                let audio = self.menu.panel == Audio;
-                let kind = if audio { "audio" } else { "text" };
-                if !audio {
-                    add("载入字幕文件…", Pick(Picker::Subtitle));
-                    add(
-                        if self.lib.hide_subs {
-                            "显示字幕"
-                        } else {
-                            "隐藏字幕"
-                        },
-                        Do(Action::Subtitles),
-                    )
-                }
-                let step = if audio { 100 } else { 200 };
-                add(&format!("提前 {step} 毫秒"), Delay(audio, -step));
-                add(&format!("推后 {step} 毫秒"), Delay(audio, step));
-                add("恢复同步", Delay(audio, 0));
+            Audio => {
                 if let Some(s) = &self.session {
-                    for (i, name, lang) in s.tracks(kind) {
-                        add(&format!("轨道 {name}"), Track(kind, i, lang))
+                    for track in s.tracks("audio") {
+                        add(&track.description, Track("audio", track.index, track.label));
                     }
-                    if !audio {
-                        for path in library::subtitles(&s.path) {
-                            add(
-                                &format!(
-                                    "外挂  {}",
-                                    path.file_name().unwrap_or_default().to_string_lossy()
-                                ),
-                                External(path),
-                            )
-                        }
+                    if s.can_shift_audio() {
+                        add("声音提前 0.1 秒   Ctrl+[", Delay(true, -100));
+                        add("声音推后 0.1 秒   Ctrl+]", Delay(true, 100));
+                        add("恢复声音时间", Delay(true, 0));
                     }
+                }
+            }
+            Sub => {
+                let session = self.session.as_ref().filter(|s| s.has_text());
+                if let Some(s) = session {
+                    add("不显示   Ctrl+T", HideSubtitles);
+                    for path in &self.subtitle_files {
+                        let label = crate::engine::TrackLabel::external(&s.path, path);
+                        add(&format!("字幕文件 {}", label.name), External(path.clone()));
+                    }
+                    for track in s.tracks("text") {
+                        add(&track.description, Track("text", track.index, track.label));
+                    }
+                }
+                add("载入字幕文件…", Pick(Picker::Subtitle));
+                if session.is_some() {
+                    add("字幕提前 0.2 秒   [", Delay(false, -200));
+                    add("字幕推后 0.2 秒   ]", Delay(false, 200));
+                    add("恢复字幕时间", Delay(false, 0));
                 }
             }
             Chapters => {
@@ -651,16 +660,24 @@ impl Player {
             }
             Style(id) => self.lib.theme = id.into(),
             Chapter(i) => self.go_to_chapter(i),
-            Track(k, i, lang) => {
+            HideSubtitles => {
+                if !self.lib.hide_subs {
+                    self.dispatch(Action::Subtitles);
+                }
+            }
+            Track(k, i, label) => {
                 if let Some(s) = &mut self.session {
                     s.request_track(k, i);
                     if k == "audio" {
-                        self.lib.audio_language = lang
+                        self.lib.audio_language = label.language;
+                        self.lib.audio_name = label.name;
                     } else {
                         self.lib.hide_subs = false;
-                        self.lib.sub_language = lang;
+                        self.lib.sub_language = label.language;
+                        self.lib.sub_name = label.name;
                         self.apply()
                     }
+                    self.persist();
                 }
             }
             Delay(a, n) => {

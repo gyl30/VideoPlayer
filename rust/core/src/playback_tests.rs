@@ -221,7 +221,13 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
             && p.session.as_ref().unwrap().selected("audio") == 1
     });
     p.dispatch(Action::Key("Ctrl+]".into()));
-    assert_eq!(p.opts.audio_delay, 100);
+    assert_eq!(p.opts.audio_delay, 0);
+    assert_eq!(p.hint.as_ref().unwrap().0, "当前没有可与画面对齐的声音");
+    p.show(Panel::Audio);
+    let rows = p.rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].selected);
+    p.show(Panel::Closed);
     p.dispatch(Action::Faster);
     assert_eq!(p.state().rate, "1.25×")
 }
@@ -284,6 +290,7 @@ fn external_subtitles_are_composited() {
             .any(|px| px[0] > 100 && px[1] > 100)
     );
     p.dispatch(Action::Key("Ctrl+T".into()));
+    assert!(Library::load(tmp.path()).hide_subs);
     wait_for(&mut p, |p| {
         p.session
             .as_ref()
@@ -778,8 +785,6 @@ fn recent_uses_last_playlist_and_undo_restores_its_progress() {
     });
     assert_eq!(p.lib.active, 1);
     assert_eq!(p.lib.lists[0].positions[&path], 12);
-    p.dispatch(Action::Subtitles);
-    assert!(Library::load(dir.path()).hide_subs);
 }
 
 #[test]
@@ -986,11 +991,17 @@ fn paused_seeks_update_history_and_do_not_revive_an_old_bookmark() {
 fn repeat_one_preserves_sync_delays() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("repeat.webm");
-    fixture(&video, RED);
+    fixture(
+        &video,
+        "webmmux name=m ! filesink name=file \
+         videotestsrc num-buffers=120 pattern=red ! video/x-raw,width=160,height=90,framerate=15/1 ! vp8enc deadline=1 ! queue ! m. \
+         audiotestsrc num-buffers=400 samplesperbuffer=960 wave=silence ! audio/x-raw,rate=48000 ! opusenc ! queue ! m.",
+    );
     let mut p = Player::create("repeat", tmp.path().into(), vec![video]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 7.);
     p.lib.set_order(Order::One);
     p.dispatch(Action::AudioDelay(200));
+    assert_eq!(p.opts.audio_delay, 200);
     p.seek(7.8);
     wait_for(&mut p, |p| p.has_video() && p.times().0 < 2.);
     assert_eq!(p.opts.audio_delay, 200);
@@ -1049,4 +1060,73 @@ fn passing_by_preserves_a_bookmark_until_a_new_position_is_resumable() {
         p.dispatch(Action::Stop);
         assert_eq!(Library::load(dir).list().positions[&a], expected);
     }
+}
+
+#[test]
+fn no_subtitle_only_offers_loading_and_does_not_hide_future_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.webm");
+    fixture(&path, RED);
+    let mut p = Player::create("plain", dir.path().into(), vec![path]);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Subtitles);
+    p.dispatch(Action::SubtitleDelay(200));
+    assert!(!Library::load(dir.path()).hide_subs);
+    assert_eq!(p.opts.sub_delay, 0);
+    p.show(Panel::Sub);
+    let rows = p.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "载入字幕文件…");
+}
+
+#[test]
+fn subtitle_language_preference_and_hidden_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("film.webm");
+    fixture(&path, RED);
+    for suffix in ["eng.srt", "zh.srt"] {
+        std::fs::write(
+            path.with_extension(suffix),
+            "1\n00:00:00,000 --> 00:00:07,500\nTEXT\n\n",
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.path().join("library.json"), r#"{"sub_language":"zho"}"#).unwrap();
+    let open = || Player::create("languages", dir.path().into(), vec![path.clone()]);
+    let mut p = open();
+    wait_for(&mut p, |p| p.has_video() && p.state.progress > 0.02);
+    p.show(Panel::Sub);
+    let rows = p.rows();
+    assert_eq!(rows.iter().filter(|r| r.selected).count(), 1);
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "字幕文件 zh.srt" && r.selected)
+    );
+    p.pick(rows[0].choice.clone());
+    assert!(Library::load(dir.path()).hide_subs);
+    drop(p);
+    let mut p = open();
+    wait_for(&mut p, |p| p.has_video() && p.state.progress > 0.02);
+    let text_visible = |p: &Player| {
+        p.session
+            .as_ref()
+            .and_then(|s| s.picture.as_ref())
+            .is_some_and(|picture| {
+                picture
+                    .bgra
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|px| px[0] > 100 && px[1] > 100)
+            })
+    };
+    assert!(!text_visible(&p));
+    p.dispatch(Action::Subtitles);
+    wait_for(&mut p, text_visible);
+    p.dispatch(Action::Pause);
+    let broken = dir.path().join("broken.srt");
+    std::fs::write(&broken, "bad").unwrap();
+    p.dispatch(Action::Files(vec![broken]));
+    assert!(p.state.paused && text_visible(&p));
+    assert!(p.hint.as_ref().unwrap().0.contains("字幕载入失败"));
 }

@@ -1,6 +1,7 @@
 mod decoder;
 mod details;
 mod timeline;
+mod tracks;
 use crate::{hdr::ToneMap, library::Library};
 use anyhow::{Context, Result, ensure};
 use decoder::Decode;
@@ -10,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use tracks::TrackLabel;
 
 // 紧密排列的 SDR 帧沿用 GStreamer 的只读映射。旋转、去填充或色调映射才分配像素。
 pub enum Pixels {
@@ -387,26 +389,6 @@ impl Session {
         }
         Ok(())
     }
-    pub fn tracks(&self, kind: &str) -> Vec<(i32, String, String)> {
-        (0..self.pipeline.property::<i32>(&format!("n-{kind}")))
-            .map(|i| {
-                let tags = self
-                    .pipeline
-                    .emit_by_name::<Option<gst::TagList>>(&format!("get-{kind}-tags"), &[&i]);
-                let lang = tags
-                    .as_ref()
-                    .and_then(|t| t.get::<gst::tags::LanguageCode>())
-                    .map(|v| v.get().to_owned())
-                    .unwrap_or_default();
-                let title = tags
-                    .as_ref()
-                    .and_then(|t| t.get::<gst::tags::Title>())
-                    .map(|v| v.get().to_owned())
-                    .unwrap_or_default();
-                (i, format!("{}  {} {}", i + 1, lang, title), lang)
-            })
-            .collect()
-    }
     pub fn chapter_at(&self, position: f64) -> Option<usize> {
         self.chapters
             .partition_point(|(t, _)| *t <= position + 0.05)
@@ -455,13 +437,15 @@ impl Session {
             self.apply_tracks();
             return;
         }
-        for (kind, lang) in [("audio", &lib.audio_language), ("text", &lib.sub_language)] {
-            if !lang.is_empty()
-                && let Some((i, _, _)) = self.tracks(kind).iter().find(|(_, _, l)| l == lang)
-            {
-                self.select(kind, *i)
+        for (kind, lang, name) in [
+            ("audio", &lib.audio_language, &lib.audio_name),
+            ("text", &lib.sub_language, &lib.sub_name),
+        ] {
+            if let Some(index) = self.preferred_track(kind, lang, name) {
+                self.request_track(kind, index);
             }
         }
+        self.apply_tracks();
     }
     pub fn poll(&mut self) -> Option<Event> {
         if let Some(t) = self.timeline.poll()

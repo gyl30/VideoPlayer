@@ -28,17 +28,20 @@ impl Details {
 }
 
 impl Session {
-    pub(super) fn audio_details(&mut self, index: i32) {
-        if index < 0 {
-            return;
-        }
+    pub(super) fn audio_format(&self, index: i32) -> (Option<i32>, Option<i32>) {
         let caps = self
             .pipeline
             .emit_by_name::<Option<gst::Pad>>("get-audio-pad", &[&index])
             .and_then(|pad| pad.current_caps());
         let field = |name: &str| caps.as_ref()?.structure(0)?.get::<i32>(name).ok();
-        self.details.rate = field("rate");
-        self.details.channels = field("channels");
+        (field("rate"), field("channels"))
+    }
+
+    pub(super) fn audio_details(&mut self, index: i32) {
+        if index < 0 {
+            return;
+        }
+        (self.details.rate, self.details.channels) = self.audio_format(index);
         if let Some(tags) = self
             .pipeline
             .emit_by_name::<Option<gst::TagList>>("get-audio-tags", &[&index])
