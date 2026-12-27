@@ -44,6 +44,7 @@ struct Viewer {
     frame: Option<image::Handle>,
     size: Size,
     cursor: Point,
+    clicks: ui::Clicks,
     wayland: bool,
     mods: keyboard::Modifiers,
 }
@@ -152,6 +153,7 @@ impl Viewer {
             icons: Default::default(),
             size: Size::new(1000., 650.),
             cursor: Point::ORIGIN,
+            clicks: Default::default(),
             wayland: false,
             mods: keyboard::Modifiers::default(),
         }
@@ -342,10 +344,22 @@ impl Viewer {
         let x = (f64::from(self.cursor.x) - f64::from(self.window_frame().width))
             / f64::from(self.content_width());
         let y = f64::from(self.cursor.y - self.header_height()) / f64::from(self.video_height());
-        let modified = self.mods.command() || self.mods.shift();
-        if kind != SurfaceEvent::Double || !modified {
-            self.player.dispatch(Action::Surface(kind, x, y));
+        let pos = (f64::from(self.cursor.x), f64::from(self.cursor.y));
+        match kind {
+            SurfaceEvent::Down if !self.mods.command() && !self.mods.shift() => {
+                if self
+                    .clicks
+                    .double_press(pos.0, pos.1, std::time::Instant::now())
+                {
+                    self.player
+                        .dispatch(Action::Surface(SurfaceEvent::Double, x, y));
+                    return;
+                }
+            }
+            SurfaceEvent::Move | SurfaceEvent::Up => self.clicks.moved(pos.0, pos.1),
+            _ => self.clicks.cancel(),
         }
+        self.player.dispatch(Action::Surface(kind, x, y));
         if kind == SurfaceEvent::Down {
             self.player.dispatch(if self.mods.command() {
                 Action::Surface(SurfaceEvent::Toggle, x, y)
@@ -367,9 +381,7 @@ impl Viewer {
                 .into(),
             None => container("").width(Fill).height(Fill).into(),
         };
-        let video = mouse_area(picture)
-            .on_exit(Message::Surface(SurfaceEvent::Leave, None))
-            .on_double_click(Message::Surface(SurfaceEvent::Double, None));
+        let video = mouse_area(picture).on_exit(Message::Surface(SurfaceEvent::Leave, None));
         if !state.controls {
             return stack![video.interaction(mouse::Interaction::Hidden)].into();
         }

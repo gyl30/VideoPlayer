@@ -3,7 +3,7 @@ use player_core::{
     Action, Control, State,
     ui::{SurfaceEvent as Surface, layout, title},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Default, Clone, Copy)]
 pub struct Viewport {
@@ -108,18 +108,12 @@ enum Drag {
 pub struct Pointer {
     hover: Region,
     drag: Drag,
-    last_click: Option<(Instant, f64, f64)>,
+    clicks: player_core::ui::Clicks,
 }
 
 impl Pointer {
     pub fn dragging(&self) -> bool {
         self.drag != Drag::Idle
-    }
-
-    fn retain_nearby_click(&mut self, x: f64, y: f64) {
-        self.last_click = self
-            .last_click
-            .filter(|&(_, px, py)| (x - px).hypot(y - py) < 6.);
     }
 
     fn enter(&mut self, region: Region, mut send: impl FnMut(Action)) {
@@ -143,7 +137,7 @@ impl Pointer {
     pub fn motion(&mut self, view: Viewport, x: f64, y: f64, mut send: impl FnMut(Action)) {
         let x = x - f64::from(view.frame.width);
         if self.drag == Drag::Picture {
-            self.retain_nearby_click(x, y);
+            self.clicks.moved(x, y);
         }
         let region = Viewport {
             controls: view.controls || view.fullscreen,
@@ -172,8 +166,9 @@ impl Pointer {
         let x = x - f64::from(view.frame.width);
         let region = view.hit(x, y);
         self.enter(region, &mut send);
-        self.retain_nearby_click(x, y);
-        let previous = self.last_click.take();
+        if region != Region::Picture || button != Surface::Down {
+            self.clicks.cancel();
+        }
         if region == Region::Seek && button == Surface::Down {
             self.drag = Drag::Seek;
             send(Action::Scrub(layout::seek_fraction(x, view.inner_width())));
@@ -181,13 +176,10 @@ impl Pointer {
             let (u, v) = view.local(x, y);
             if button != Surface::Down {
                 send(Action::Surface(button, u, v));
-            } else if previous
-                .is_some_and(|(time, _, _)| time.elapsed() < Duration::from_millis(350))
-            {
+            } else if self.clicks.double_press(x, y, Instant::now()) {
                 send(Action::Surface(Surface::Double, u, v));
             } else {
                 self.drag = Drag::Picture;
-                self.last_click = Some((Instant::now(), x, y));
                 send(Action::Surface(Surface::Down, u, v));
                 send(Action::Pointer(u, v));
             }
@@ -202,7 +194,7 @@ impl Pointer {
                 send(Action::CommitSeek);
             }
             Drag::Picture => {
-                self.retain_nearby_click(x, y);
+                self.clicks.moved(x, y);
                 let (u, v) = view.local(x, y);
                 send(Action::Surface(Surface::Up, u, v));
             }
@@ -212,7 +204,7 @@ impl Pointer {
 
     pub fn leave(&mut self, mut send: impl FnMut(Action)) {
         self.enter(Region::Outside, &mut send);
-        self.last_click = None;
+        self.clicks.cancel();
     }
 
     pub fn cancel(&mut self, mut send: impl FnMut(Action)) {

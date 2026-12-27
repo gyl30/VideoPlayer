@@ -1,6 +1,8 @@
 //! 各前端共享的界面模型。与解码管道、平台窗口和具体控件无关。
 mod actions;
+mod clicks;
 pub use actions::{Action, SurfaceEvent};
+pub use clicks::Clicks;
 mod controls;
 mod icons;
 pub mod layout;
