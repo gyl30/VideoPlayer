@@ -11,30 +11,41 @@ pub(super) struct Placement {
     delay: AtomicI32,
 }
 
-// 视频和字幕在不同线程结束 flush。让首帧等待字幕分支就绪，避免暂停时显示
-// 上次合成的字幕。没有字幕事件时允许超时，绝不长期阻塞视频分支。
+// 初次播放两路的分段序号可能不同。跳转后只有与视频 flush 同序号的字幕分段能放行首帧。
+#[derive(Default)]
+struct PrerollState {
+    video_seek: Option<gst::Seqnum>,
+    text_ready: Option<gst::Seqnum>,
+}
+
+impl PrerollState {
+    fn waiting(&self) -> bool {
+        self.text_ready.is_none() || self.video_seek.is_some() && self.text_ready != self.video_seek
+    }
+}
+
 #[derive(Default)]
 struct Preroll {
-    ready: Mutex<bool>,
+    state: Mutex<PrerollState>,
     changed: Condvar,
 }
 
 impl Preroll {
-    fn set(&self, value: bool) {
-        if let Ok(mut flag) = self.ready.lock() {
-            *flag = value;
-            if value {
+    fn text_ready(&self, segment: Option<gst::Seqnum>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.text_ready = segment;
+            if !state.waiting() {
                 self.changed.notify_one();
             }
         }
     }
 
     fn wait(&self) {
-        if let Ok(flag) = self.ready.lock() {
+        if let Ok(state) = self.state.lock() {
             let _ready = self.changed.wait_timeout_while(
-                flag,
+                state,
                 std::time::Duration::from_millis(80),
-                |seen| !*seen,
+                |state| state.waiting(),
             );
         }
     }
@@ -119,9 +130,13 @@ impl Placement {
             let signal = ready.clone();
             let events = gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::EVENT_FLUSH;
             video.add_probe(events, move |_, info| {
-                match info.event().map(|e| e.type_()) {
-                    Some(gst::EventType::FlushStart) => signal.set(false),
-                    Some(gst::EventType::Segment) => signal.wait(),
+                match info.event().map(|e| e.view()) {
+                    Some(gst::EventView::FlushStart(event)) => {
+                        if let Ok(mut state) = signal.state.lock() {
+                            state.video_seek = Some(event.seqnum());
+                        }
+                    }
+                    Some(gst::EventView::Segment(_)) => signal.wait(),
                     _ => {}
                 }
                 gst::PadProbeReturn::Ok
@@ -129,15 +144,19 @@ impl Placement {
             let layout = layout.clone();
             let group = Mutex::new(PgsGroup::default());
             pad.add_probe(events | gst::PadProbeType::BUFFER, move |pad, info| {
+                let segment = || {
+                    pad.sticky_event::<gst::event::Segment>(0)
+                        .map(|event| event.seqnum())
+                };
                 match info.event().map(|e| e.type_()) {
                     Some(gst::EventType::FlushStart) => {
-                        ready.set(false);
+                        ready.text_ready(None);
                         *group.lock().unwrap() = PgsGroup::default();
                     }
                     Some(gst::EventType::Caps | gst::EventType::Segment) => {
                         *group.lock().unwrap() = PgsGroup::default();
                     }
-                    Some(gst::EventType::Gap | gst::EventType::Eos) => ready.set(true),
+                    Some(gst::EventType::Gap | gst::EventType::Eos) => ready.text_ready(segment()),
                     None => {
                         if let Some(buf) = info.take_buffer() {
                             let Some(buf) = layout.prepare(pad, buf, plain, &group) else {
@@ -148,12 +167,13 @@ impl Placement {
                         // 等上游完成本次推送，让渲染器收到字幕后再放行第一帧。
                         if !plain && let Some(peer) = pad.peer() {
                             let done = ready.clone();
+                            let sequence = segment();
                             peer.add_probe(gst::PadProbeType::IDLE, move |_, _| {
-                                done.set(true);
+                                done.text_ready(sequence);
                                 gst::PadProbeReturn::Remove
                             });
                         } else {
-                            ready.set(true);
+                            ready.text_ready(segment());
                         }
                     }
                     _ => {}
@@ -271,6 +291,22 @@ fn adjust(buf: &gst::BufferRef, caps: &gst::StructureRef, bounds: Bounds) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_gap_cannot_release_the_first_video_frame_after_a_seek() {
+        gst::init().unwrap();
+        let mut state = PrerollState::default();
+        assert!(state.waiting());
+        let previous = gst::Seqnum::next();
+        state.text_ready = Some(previous);
+        assert!(!state.waiting());
+        let seek = gst::Seqnum::next();
+        state.video_seek = Some(seek);
+        state.text_ready = Some(previous);
+        assert!(state.waiting());
+        state.text_ready = Some(seek);
+        assert!(!state.waiting());
+    }
 
     #[test]
     fn split_display_set_keeps_start_time_and_moves_the_window_with_the_object() {
