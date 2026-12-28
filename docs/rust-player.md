@@ -14,7 +14,6 @@ cargo run --locked -p player-gpui -- "/路径/视频.mkv"
 | egui | `player-egui` | eframe 与 OpenGL |
 | Slint | `player-slint` | winit 与软件渲染 |
 | GTK4 | `player-gtk4` | GTK 控件与 GDK 纹理 |
-| CXX-Qt | `player-cxx-qt` | Rust QObject 与 Qt 6 Widgets 的 C++ 桥接 |
 | Dioxus | `player-dioxus` | Dioxus Desktop 与 WebKitGTK |
 | Tauri | `player-tauri` | Tauri 2 与内嵌 HTML、JS、CSS |
 | Makepad | `player-makepad` | Makepad Widgets |
@@ -51,8 +50,6 @@ sudo apt install libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev \
   libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev libvulkan1 libasound2-dev
 # GTK4
 sudo apt install libgtk-4-dev
-# CXX-Qt
-sudo apt install qt6-base-dev qt6-base-dev-tools
 # Dioxus 和 Tauri，包含系统 WebKit 子进程
 sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev
 ```
@@ -73,7 +70,7 @@ X11 下首次打开时窗口居中，重启时恢复位置、尺寸和最大化�
 
 切换到其他窗口时，XP 主题的标题栏、外框和按钮变浅，macOS 主题的红黄绿按钮变灰。返回播放器后恢复原色。深色和浅色主题保持原样。
 
-控制栏上方显示进度和两端时间。下方左侧为静音、音量条和百分比，中间为停止、播放导航和倍速，右侧为打开媒体和播放列表。CXX-Qt 的音量百分比显示在静音按钮的悬停提示中。右键单击画面或底栏可切换全屏、截图或更改主题。普通窗口最小为 680×420 个逻辑像素。
+控制栏上方显示进度和两端时间。下方左侧为静音、音量条和百分比，中间为停止、播放导航和倍速，右侧为打开媒体和播放列表。右键单击画面或底栏可切换全屏、截图或更改主题。普通窗口最小为 680×420 个逻辑像素。
 
 点击或拖动音量条可调到 100%。在音量条上滚动或按上下键，每次增减 5 个百分点，最高 150%。超过 100% 时，警示色从左侧显示放大的部分。静音后再次点击静音按钮可恢复原音量。如果静音后直接按上键，音量会从 0% 调到 5%。重启时最高恢复到 100%。
 
@@ -192,7 +189,7 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 - 窗口模式下播放列表和视频并排显示，全屏时列表从右侧滑入。菜单浮在画面上方。Floem 进入全屏时另开窗口，返回时恢复原窗口和键盘焦点。切换置顶时可能重建窗口。
 - GTK4 和 egui 在等比或拉伸且没有界面叠层时直接缩放视频纹理。其他前端、特殊画幅和菜单叠层使用共享画布。HDR 映射到 SDR。
 - 后退一帧优先使用局部时间轴上的上一帧。无法建立时间轴时先尝试跳到当前画面起点前 2 毫秒，缺少画面时间戳时才按标称帧率估算。
-- 原生 Wayland 上不支持的置顶请求会回滚并显示提示。Makepad 需要 X11 或 XWayland。X11 下，11 个前端在全屏时按 Alt+F4 都会返回普通窗口，桌面播放器接口的退出命令会关闭应用。输入法、读屏和桌面集成能力随框架而异。
+- 原生 Wayland 上不支持的置顶请求会回滚并显示提示。Makepad 需要 X11 或 XWayland。X11 下，10 个前端在全屏时按 Alt+F4 都会返回普通窗口，桌面播放器接口的退出命令会关闭应用。输入法、读屏和桌面集成能力随框架而异。
 
 ## 离线解码与渲染基准
 

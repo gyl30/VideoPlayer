@@ -71,7 +71,6 @@ def run(names):
     config.write_text("\n".join(line for line in Path("/usr/share/dbus-1/session.conf").read_text().splitlines()
                                 if "<standard_session_servicedirs" not in line))
     env = dict(os.environ, GTK_A11Y="atspi", GDK_BACKEND="x11", GSK_RENDERER="cairo",
-               QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1", QT_QPA_PLATFORM="xcb",
                GSETTINGS_BACKEND="memory", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="2",
                WEBKIT_DISABLE_DMABUF_RENDERER="1")
     for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE"):

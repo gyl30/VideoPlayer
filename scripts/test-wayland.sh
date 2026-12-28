@@ -14,7 +14,7 @@ xvfb-run -a -s "-screen 0 1200x800x24" dbus-run-session --config-file="$tmp/sess
 tmp=$1
 shift
 if [[ $# == 0 ]]; then
-    set -- egui gtk4 slint xilem gpui iced cxx-qt dioxus tauri floem
+    set -- egui gtk4 slint xilem gpui iced dioxus tauri floem
     makepad=${CARGO_TARGET_DIR:-target}/debug/player-makepad
     if [[ -x $makepad ]]; then
         status=0
@@ -27,7 +27,7 @@ if [[ $# == 0 ]]; then
     fi
 fi
 export WLR_BACKENDS=x11 WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=3
-export WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland
+export WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=wayland GSK_RENDERER=cairo
 gst-launch-1.0 -q videotestsrc num-buffers=600 pattern=red ! video/x-raw,width=320,height=180,framerate=15/1 \
     ! vp8enc deadline=1 ! webmmux ! filesink location="$tmp/red.webm"
 call() {

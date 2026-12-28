@@ -4,7 +4,6 @@ members = [
     "rust/accessibility",
     "rust/core",
     "rust/ui",
-    "rust/cxx-qt",
     "rust/dioxus",
     "rust/egui",
     "rust/floem",

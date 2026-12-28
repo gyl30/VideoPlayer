@@ -44,7 +44,7 @@ if ! kill -0 "$wm" 2>/dev/null; then
     exit 1
 fi
 if [[ $# == 0 ]]; then
-    set -- gpui iced egui slint gtk4 cxx-qt dioxus tauri makepad floem xilem
+    set -- gpui iced egui slint gtk4 dioxus tauri makepad floem xilem
 fi
 interface=org.mpris.MediaPlayer2.Player
 call() {
@@ -131,23 +131,23 @@ for id in "$@"; do
     xdotool key --delay 100 ctrl+h End Return
     expect_property PlaybackStatus Playing
     if [[ $id == dioxus || $id == tauri ]]; then
-        # 进度条之后是停止按钮。原生按钮应消费 Enter 和空格。
+        # 依次经过进度条、静音、音量条，验证停止按钮能响应 Enter 和空格。
         for key in Return space; do
             call "$interface.Pause" >/dev/null
             expect_property PlaybackStatus Paused
             sleep .2
-            xdotool mousemove --window "$window" 300 200 click 1 sleep .15 key --delay 100 Tab Tab "$key"
+            xdotool mousemove --window "$window" 300 200 click 1 sleep .15 key --delay 100 Tab Tab Tab Tab "$key"
             expect_property PlaybackStatus Stopped
             call "$interface.Play" >/dev/null
             expect_property PlaybackStatus Playing
         done
     fi
-    # 验证窄窗口右端的全屏按钮可达，再从全屏返回。
+    # 在最小窗口中通过画面右键菜单进入全屏，再按 Esc 返回。
     sleep .35
     import -window "$window" "$tmp/$id-compact.png"
     size=$(identify -format "%wx%h" "$tmp/$id-compact.png")
     if [[ $size != 680x420 ]]; then echo "$id 缩小窗口后得到 $size" >&2; exit 1; fi
-    xdotool mousemove --window "$window" 655 385 click 1
+    xdotool mousemove --window "$window" 300 200 click 3 sleep .15 key --delay 100 Home Return
     expect_property Fullscreen true org.mpris.MediaPlayer2
     xdotool key Escape
     expect_property Fullscreen false org.mpris.MediaPlayer2

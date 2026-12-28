@@ -18,7 +18,7 @@ from Xlib.ext import xtest
 common = runpy.run_path(str(Path(__file__).with_name("compare-players.py")))
 child, check, wait = (common[k] for k in ("child", "check", "await_value"))
 service, interface = common["SERVICE"], common["PLAYER"]
-frontends = "gpui gtk4 egui slint cxx-qt iced dioxus tauri makepad floem xilem".split()
+frontends = "gpui gtk4 egui slint iced dioxus tauri makepad floem xilem".split()
 
 
 # 在 1000×650 下用同一组 Qt 坐标验证各前端。
