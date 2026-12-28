@@ -85,6 +85,9 @@ impl Button {
 }
 
 pub fn app_rgba(size: u32) -> Vec<u8> {
+    if let Some(bytes) = crate::icons::raster(APP_ICON, size, 4) {
+        return bytes.to_vec();
+    }
     render(APP_ICON, size)
         .pixels()
         .iter()
@@ -116,9 +119,9 @@ impl Layout {
     pub fn for_theme(theme: &str) -> Self {
         let (height, inset, button_width, close_width, media_start) = match theme {
             "macos" => (28, 7, 20, 20, 83),
-            "xp" => (28, 4, 24, 26, 150),
-            "light" => (44, 1, 44, 44, 151),
-            _ => (44, 0, 44, 44, 150),
+            "xp" => (28, 4, 24, 26, 142),
+            "light" => (44, 1, 44, 44, 144),
+            _ => (44, 0, 44, 44, 143),
         };
         let left = theme == "macos";
         let buttons = if left {

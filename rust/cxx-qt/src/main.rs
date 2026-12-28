@@ -8,6 +8,7 @@ mod ffi {
         label: String,
         text: String,
         icon: Vec<u8>,
+        icon_size: i32,
         enabled: bool,
         primary: bool,
         playlist: bool,
@@ -194,7 +195,8 @@ impl ffi::Controller {
                         } else {
                             String::new()
                         },
-                        icon: icon.map(|i| i.rgba(22)).unwrap_or_default(),
+                        icon: icon.map(|i| i.rgba(c.icon_size())).unwrap_or_default(),
+                        icon_size: c.icon_size() as i32,
                     });
                 }
             }

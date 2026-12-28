@@ -177,7 +177,7 @@ fn app() -> Element {
                                     disabled: !item.enabled, title: "{item.title}", aria_label: "{item.title}",
                                     onclick: move |_| player.write().dispatch(item.control.into()),
                                     if let Some(svg) = item.svg {
-                                        span { dangerous_inner_html: svg }
+                                        span { style: "--icon-size:{item.icon_size}px", dangerous_inner_html: svg }
                                     } else { "{status.rate}" }
                                 }
                             }

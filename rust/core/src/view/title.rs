@@ -120,15 +120,23 @@ impl TitleBar {
             "light" => (14., pango::Weight::Medium, style.text),
             _ => (14., pango::Weight::Medium, 0xe7e7e7),
         };
-        let attrs = pango::AttrList::new();
-        attrs.insert(pango::AttrInt::new_weight(weight));
-        c.layout.set_attributes(Some(&attrs));
-        let y = h / 2. - 1.;
+        let set_weight = |weight| {
+            let attrs = pango::AttrList::new();
+            attrs.insert(pango::AttrInt::new_weight(weight));
+            c.layout.set_attributes(Some(&attrs));
+        };
+        let y = h / 2.;
         if !layout.left {
             let margin = f64::from(layout.inset);
             c.title_icon(app_rgba(22), 22, margin + 16., h / 2. - 11.)?;
+            set_weight(if weight == pango::Weight::Medium {
+                pango::Weight::Semibold
+            } else {
+                weight
+            });
             c.text("视频播放器", margin + 48., y, 80., px, app_color);
         }
+        set_weight(weight);
         let (x, available) = layout.media_bounds(w);
         let text = match self.title.trim() {
             "" if layout.left => "视频播放器",

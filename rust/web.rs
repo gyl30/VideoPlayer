@@ -59,6 +59,7 @@ pub struct Button {
     pub pressed: Option<bool>,
     pub enabled: bool,
     pub svg: Option<String>,
+    pub icon_size: u32,
 }
 
 pub fn toolbar(s: &State) -> [Vec<Button>; 3] {
@@ -71,6 +72,7 @@ pub fn toolbar(s: &State) -> [Vec<Button>; 3] {
                 pressed: (control == Control::Playlist).then_some(s.playlist_open),
                 enabled: control.enabled(s),
                 svg: control.icon(s).map(ui::Icon::svg),
+                icon_size: control.icon_size(),
             })
             .collect()
     })

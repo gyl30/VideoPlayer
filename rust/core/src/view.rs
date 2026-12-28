@@ -226,10 +226,13 @@ impl Canvas {
         self.cr.rectangle(x, y, w, h);
         let _ = self.cr.fill();
     }
-    fn set_font_size(&self, px: f64) {
-        let mut font = pango::FontDescription::from_string("Noto Sans CJK SC, sans-serif");
+    fn font(px: f64) -> pango::FontDescription {
+        let mut font = pango::FontDescription::from_string("sans-serif");
         font.set_absolute_size(px * pango::SCALE as f64);
-        self.layout.set_font_description(Some(&font));
+        font
+    }
+    fn set_font_size(&self, px: f64) {
+        self.layout.set_font_description(Some(&Self::font(px)));
     }
     fn text(&self, text: &str, x: f64, y: f64, width: f64, px: f64, color: u32) {
         self.set_font_size(px);

@@ -434,13 +434,14 @@ impl Viewer {
         let control = |c: Control| {
             let child: Element<_> = match c.icon(state) {
                 Some(icon) => {
+                    let size = c.icon_size();
                     let handle = self
                         .icons
                         .borrow_mut()
                         .entry(icon)
-                        .or_insert_with(|| image::Handle::from_rgba(44, 44, icon.rgba(44)))
+                        .or_insert_with(|| image::Handle::from_rgba(size, size, icon.rgba(size)))
                         .clone();
-                    image(handle).width(22).height(22).into()
+                    image(handle).width(size as f32).height(size as f32).into()
                 }
                 None => text(&state.rate).size(13).into(),
             };

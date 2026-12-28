@@ -358,15 +358,16 @@ fn open(app: &gtk::Application) {
                 button.update_property(&[gtk::accessible::Property::Label(c.label(&state))]);
                 if let Some(icon) = c.icon(&state) {
                     if previous.theme.is_empty() || c.icon(&previous) != Some(icon) {
+                        let size = c.icon_size();
                         let texture = gdk::MemoryTexture::new(
-                            22,
-                            22,
+                            size as i32,
+                            size as i32,
                             gdk::MemoryFormat::R8g8b8a8,
-                            &glib::Bytes::from_owned(icon.rgba(22)),
-                            88,
+                            &glib::Bytes::from_owned(icon.rgba(size)),
+                            size as usize * 4,
                         );
                         let image = gtk::Image::from_paintable(Some(&texture));
-                        image.set_pixel_size(22);
+                        image.set_pixel_size(size as i32);
                         image.set_halign(gtk::Align::Center);
                         image.set_valign(gtk::Align::Center);
                         button.set_child(Some(&image));

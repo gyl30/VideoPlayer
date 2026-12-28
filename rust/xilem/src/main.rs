@@ -120,21 +120,22 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
     let (bg, fg, accent, hover) = player_core::palette(&s.theme);
     let control = |c: Control| {
         let icon = c.icon(s).expect("倍速使用文字按钮");
+        let size = c.icon_size();
         let data = app
             .icons
             .borrow_mut()
             .entry(icon)
             .or_insert_with(|| {
                 pixels(Frame {
-                    width: 44,
-                    height: 44,
-                    rgba: icon.rgba(44),
+                    width: size,
+                    height: size,
+                    rgba: icon.rgba(size),
                 })
             })
             .clone();
         let child = sized_box(described_image(data.into(), c.tooltip(s)))
-            .width(22.px())
-            .height(22.px());
+            .width((size as f64).px())
+            .height((size as f64).px());
         let color = if c == Control::Toggle && c.enabled(s) {
             accent
         } else if s.focus == Some(c) || (c == Control::Playlist && s.playlist_open) {

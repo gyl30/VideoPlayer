@@ -21,7 +21,7 @@ nav div { display: flex; align-items: center; gap: 2px; }
 nav div:last-child { justify-content: end; }
 button { display: grid; place-items: center; width: 34px; height: 36px; padding: 0; border: 0;
     border-radius: 6px; color: inherit; background: transparent; font: inherit; white-space: nowrap; }
-button span, button svg { display: block; width: 22px; height: 22px; }
+button span, button svg { display: block; width: var(--icon-size, 22px); height: var(--icon-size, 22px); }
 button:enabled, input:enabled { cursor: pointer; }
 button[aria-pressed=true], nav button:enabled:hover { background: var(--hover); }
 button[data-action=Speed] { width: 54px; font-size: 13px; }

@@ -25,6 +25,13 @@ pub fn controls() -> impl Iterator<Item = Control> {
     GROUPS.into_iter().flatten().copied()
 }
 impl Control {
+    pub const fn icon_size(self) -> u32 {
+        match self {
+            Back | Toggle | Forward => 24,
+            _ => 20,
+        }
+    }
+
     pub const fn width(self) -> u32 {
         match self {
             Toggle => 50,
@@ -78,11 +85,24 @@ impl Control {
         let color = if !self.enabled(s) {
             colors.disabled
         } else if self == Playlist && s.playlist_open {
-            colors.accent
+            match s.theme.as_str() {
+                "light" => 0x07843f,
+                "xp" => 0x245edc,
+                _ => colors.accent,
+            }
         } else if self == Toggle {
-            colors.on_accent
+            if s.theme == "macos" {
+                0x10233f
+            } else {
+                colors.on_accent
+            }
         } else {
-            colors.text
+            match s.theme.as_str() {
+                "light" => 0x3c4043,
+                "xp" => 0x245edc,
+                "macos" => 0x333333,
+                _ => colors.text,
+            }
         };
         macro_rules! svg {
             ($name:literal) => {

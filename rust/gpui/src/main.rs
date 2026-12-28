@@ -375,15 +375,16 @@ impl Viewer {
                         .on_click(cx.listener(move |this, _, _, _| this.player.dispatch(c.into())))
                 });
             if let Some(icon) = c.icon(&state) {
+                let size = c.icon_size();
                 let image = self.icons.entry(icon).or_insert_with(|| {
-                    let mut rgba = icon.rgba(44);
+                    let mut rgba = icon.rgba(size);
                     for pixel in rgba.as_chunks_mut::<4>().0 {
                         pixel.swap(0, 2);
                     }
-                    let image = image::RgbaImage::from_raw(44, 44, rgba).unwrap();
+                    let image = image::RgbaImage::from_raw(size, size, rgba).unwrap();
                     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
                 });
-                el = el.child(img(image.clone()).size(px(22.)));
+                el = el.child(img(image.clone()).size(px(size as f32)));
             } else {
                 el = el.child(state.rate.clone());
             }

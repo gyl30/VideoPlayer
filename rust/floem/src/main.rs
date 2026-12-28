@@ -597,7 +597,10 @@ fn controls(panel: Panel) -> impl IntoView {
         } else {
             floem::views::svg(icon.get_untracked().unwrap().svg())
                 .update_value(move || icon.get().unwrap().svg())
-                .style(move |s| s.size(22., 22.).color(rgb(icon.get().unwrap().color())))
+                .style(move |s| {
+                    s.size(f64::from(c.icon_size()), f64::from(c.icon_size()))
+                        .color(rgb(icon.get().unwrap().color()))
+                })
                 .into_any()
         };
         floem::views::tooltip(

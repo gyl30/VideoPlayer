@@ -369,14 +369,21 @@ impl Viewer {
                 }
                 let button = match c.icon(&state) {
                     Some(icon) => {
+                        let size = c.icon_size();
                         let tex = self.icons.entry(icon).or_insert_with(|| {
                             ui.ctx().load_texture(
                                 "icon",
-                                egui::ColorImage::from_rgba_unmultiplied([44, 44], &icon.rgba(44)),
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [size as usize; 2],
+                                    &icon.rgba(size),
+                                ),
                                 TextureOptions::LINEAR,
                             )
                         });
-                        egui::Button::image(egui::Image::new((tex.id(), egui::vec2(22., 22.))))
+                        egui::Button::image(egui::Image::new((
+                            tex.id(),
+                            egui::Vec2::splat(size as f32),
+                        )))
                     }
                     None => egui::Button::new(&state.rate),
                 }

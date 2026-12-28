@@ -261,7 +261,7 @@ class Window final : public QWidget
             {
                 auto* button = new QPushButton;
                 button->setFixedSize(item.width, item.primary ? 40 : 36);
-                button->setIconSize(QSize(22, 22));
+                button->setIconSize(QSize(item.icon_size, item.icon_size));
                 if (item.primary)
                     button->setObjectName("toggle");
                 button->setCheckable(item.playlist);
@@ -281,7 +281,7 @@ class Window final : public QWidget
             button->setText(string(item.text));
             if (!item.icon.empty())
             {
-                const QImage image(item.icon.data(), 22, 22, QImage::Format_RGBA8888);
+                const QImage image(item.icon.data(), item.icon_size, item.icon_size, QImage::Format_RGBA8888);
                 button->setIcon(QPixmap::fromImage(image.copy()));
             }
         }

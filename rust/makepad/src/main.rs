@@ -34,7 +34,7 @@ live_design! {
     Tool = <View> {
         width: 34, height: 36, flow: Overlay, align: {x:0.5, y:0.5}
         hit = <Control> {}
-        glyph = <Image> {width:22, height:22, fit:Stretch}
+        glyph = <Image> {width:20, height:20, fit:Stretch}
     }
     Clock = <Label> {width:72, padding:0, text:"", draw_text:{text_style:{font_size:10}, color:#eee}}
     Track = <View> {
@@ -400,8 +400,9 @@ impl App {
             );
             if let Some(icon) = c.icon(state) {
                 if self.previous.theme.is_empty() || c.icon(&self.previous) != Some(icon) {
+                    let size = c.icon_size();
                     let pixels = icon
-                        .rgba(22)
+                        .rgba(size)
                         .as_chunks::<4>()
                         .0
                         .iter()
@@ -410,13 +411,16 @@ impl App {
                     let texture = Texture::new_with_format(
                         cx,
                         TextureFormat::VecBGRAu8_32 {
-                            width: 22,
-                            height: 22,
+                            width: size as usize,
+                            height: size as usize,
                             data: Some(pixels),
                             updated: TextureUpdated::Full,
                         },
                     );
-                    tool.image(id!(glyph)).set_texture(cx, Some(texture));
+                    let glyph = tool.image(id!(glyph));
+                    let logical = f64::from(size);
+                    glyph.apply_over(cx, live! {width:(logical), height:(logical)});
+                    glyph.set_texture(cx, Some(texture));
                 }
             } else {
                 button.set_text(cx, &state.rate);

@@ -30,7 +30,10 @@ async function updateToolbar(state) {
             if (item.pressed !== null) button.setAttribute("aria-pressed", item.pressed);
             button.setAttribute("aria-label", item.title);
             // SVG 仅来自编译进程序的仓库资源。
-            if (item.svg) button.innerHTML = item.svg;
+            if (item.svg) {
+                button.style.setProperty("--icon-size", item.icon_size + "px");
+                button.innerHTML = item.svg;
+            }
             else button.textContent = state.rate;
         }
     });

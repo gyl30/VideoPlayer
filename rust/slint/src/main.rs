@@ -21,7 +21,7 @@ slint::slint! {
     }
     export struct ButtonData {
         label: string, icon: image, text: string, primary: bool, active: bool,
-        focused: bool, selected: bool, left: int, size: int,
+        focused: bool, selected: bool, left: int, size: int, icon-size: int,
     }
     component Tool inherits Rectangle {
         in property <ButtonData> item;
@@ -36,7 +36,7 @@ slint::slint! {
         accessible-label: item.label;
         accessible-enabled: item.active;
         accessible-action-default => { if root.item.active { root.clicked(); } }
-        if item.text == "": Image { source: root.item.icon; width:22px; height:22px; }
+        if item.text == "": Image { source: root.item.icon; width:item.icon-size * 1px; height:self.width; }
         if item.text != "": Text {
             text: root.item.text;
             font-size: 13px;
@@ -431,6 +431,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     selected: c == Control::Playlist && state.playlist_open,
                     left: x as i32,
                     size: c.width() as i32,
+                    icon_size: c.icon_size() as i32,
                     label: c.tooltip(&state).into(),
                     icon: c
                         .icon(&state)
@@ -439,9 +440,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 .entry(icon)
                                 .or_insert_with(|| {
                                     Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                                        &icon.rgba(44),
-                                        44,
-                                        44,
+                                        &icon.rgba(c.icon_size()),
+                                        c.icon_size(),
+                                        c.icon_size(),
                                     ))
                                 })
                                 .clone()
