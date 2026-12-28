@@ -2,15 +2,18 @@ use super::{
     Actions, Cell, Event, EventListener, Input, Picture, Point, Rc, Size, SurfaceEvent, ViewId,
     WindowConfig, WindowId, WindowIdExt, close_window, enqueue, image, new_window,
 };
-use floem::reactive::Scope;
 use floem::{action, peniko::Image, prelude::*};
 use player_core::{Action, Frame};
 
-pub(super) struct Dialog {
-    scope: Scope,
-    id: Rc<Cell<Option<WindowId>>>,
+#[derive(Clone, Copy)]
+struct OpenWindow {
+    id: WindowId,
     picture: ViewId,
     frame: RwSignal<Option<Image>>,
+}
+
+pub(super) struct Dialog {
+    window: Rc<Cell<Option<OpenWindow>>>,
 }
 
 impl Dialog {
@@ -28,14 +31,22 @@ impl Dialog {
                 center.y - size.height / 2.,
             ));
         }
-        let id = Rc::new(Cell::new(None));
-        let current = id.clone();
-        let scope = Scope::current().create_child();
-        let frame = scope.create_rw_signal(Some(image(first)));
-        let picture = ViewId::new();
+        let handle = Rc::new(Cell::new(None));
+        let current = Rc::downgrade(&handle);
         new_window(
             move |window| {
-                current.set(Some(window));
+                // close_window 异步执行。让子窗口持有帧信号，直至最后一次重绘完成。
+                let frame = create_rw_signal(Some(image(first)));
+                let picture = ViewId::new();
+                if let Some(handle) = current.upgrade() {
+                    handle.set(Some(OpenWindow {
+                        id: window,
+                        picture,
+                        frame,
+                    }));
+                } else {
+                    close_window(window);
+                }
                 #[cfg(target_os = "linux")]
                 if let (Some(child), Some(owner)) = (super::xid(window), super::xid(parent)) {
                     enqueue(actions, Input::DialogOpened(child));
@@ -80,37 +91,36 @@ impl Dialog {
                         }
                     })
                     .on_event_cont(EventListener::WindowClosed, move |_| {
-                        if current.take().is_some() {
+                        if current
+                            .upgrade()
+                            .is_some_and(|handle| handle.take().is_some())
+                        {
                             send(Action::Key("Escape".into()));
                         }
                     })
             },
             Some(config),
         );
-        Self {
-            scope,
-            id,
-            frame,
-            picture,
-        }
+        Self { window: handle }
     }
 
     #[cfg(target_os = "linux")]
     pub(super) fn window(&self) -> Option<WindowId> {
-        self.id.get()
+        self.window.get().map(|window| window.id)
     }
 
     pub(super) fn refresh(&self, frame: Frame) {
-        self.frame.set(Some(image(frame)));
-        self.picture.request_paint();
+        if let Some(window) = self.window.get() {
+            window.frame.set(Some(image(frame)));
+            window.picture.request_paint();
+        }
     }
 }
 
 impl Drop for Dialog {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            close_window(id);
+        if let Some(window) = self.window.take() {
+            close_window(window.id);
         }
-        self.scope.dispose();
     }
 }
