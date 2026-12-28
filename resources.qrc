@@ -1,6 +1,14 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource prefix="/">
+    <file alias="icons/computer.svg">icons/computer.svg</file>
+    <file alias="icons/view-details.svg">icons/view-details.svg</file>
+    <file alias="icons/view-list.svg">icons/view-list.svg</file>
+    <file alias="icons/folder-add.svg">icons/folder-add.svg</file>
+    <file alias="icons/nav-up.svg">icons/nav-up.svg</file>
+    <file alias="icons/nav-forward.svg">icons/nav-forward.svg</file>
+    <file alias="icons/nav-back.svg">icons/nav-back.svg</file>
     <file alias="icons/app_icon.svg">icons/app_icon.svg</file>
+    <file alias="icons/chevron-up.svg">icons/chevron-up.svg</file>
     <file alias="icons/chevron.svg">icons/chevron.svg</file>
     <file alias="icons/error.svg">icons/error.svg</file>
     <file alias="icons/macos/music.svg">icons/macos/music.svg</file>
@@ -76,8 +84,10 @@
     <file alias="icons/xp/volume-mute.svg">icons/xp/volume-mute.svg</file>
     <file alias="icons/xp/volume-up.svg">icons/xp/volume-up.svg</file>
     <file alias="icons/xp/warning.svg">icons/xp/warning.svg</file>
+    <file alias="styles/dialog_controls.qss">styles/dialog_controls.qss</file>
     <file alias="styles/message_dialog.qss">styles/message_dialog.qss</file>
     <file alias="styles/popup_menu.qss">styles/popup_menu.qss</file>
+    <file alias="styles/media_open_dialog.qss">styles/media_open_dialog.qss</file>
     <file alias="styles/main_window.qss">styles/main_window.qss</file>
     <file alias="styles/playlist_name_dialog.qss">styles/playlist_name_dialog.qss</file>
     <file alias="styles/playlist_management_dialog.qss">styles/playlist_management_dialog.qss</file>

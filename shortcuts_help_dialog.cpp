@@ -8,7 +8,7 @@
 
 void show_shortcuts_help_dialog(QWidget *parent)
 {
-    const QList<QPair<QString, QString>> shortcut_items = {{"Ctrl+O", "打开文件"},
+    const QList<QPair<QString, QString>> shortcut_items = {{"Ctrl+O", "打开文件或文件夹"},
                                                            {"Ctrl+H", "最近播放"},
                                                            {"Ctrl+Shift+S", "截图"},
                                                            {"Ctrl+L", "切换播放顺序"},

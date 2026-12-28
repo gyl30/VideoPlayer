@@ -45,6 +45,7 @@
 #include "main_window.h"
 #include "media_files.h"
 #include "media_info_overlay.h"
+#include "media_open_dialog.h"
 #include "message_dialog.h"
 #include "playback_history.h"
 #include "playback_session.h"
@@ -386,8 +387,7 @@ void main_window::create_video_area()
     media_info_overlay_ = new media_info_overlay(video_frame_);
 
     empty_state_ = new empty_state(video_frame_);
-    connect(empty_state_, &empty_state::open_file_requested, this, &main_window::on_open_file);
-    connect(empty_state_, &empty_state::open_folder_requested, this, &main_window::on_open_folder);
+    connect(empty_state_, &empty_state::open_media_requested, this, &main_window::on_open_media);
 }
 
 void main_window::create_playlist_panel()
@@ -575,10 +575,10 @@ QWidget *main_window::create_control_bar()
     auto *right = add_control_group(row, "媒体与列表", 1);
     right->setSpacing(6);
     right->addStretch();
-    btn_open_media_ = create_icon_button(this, "toolBlockButton", load_icon("open-media.svg"), k_control_icon_size, "打开媒体");
+    auto *open_media_button = create_icon_button(this, "toolBlockButton", load_icon("open-media.svg"), k_control_icon_size, "打开媒体");
     btn_playlist_ = create_icon_button(this, "toolBlockButton", load_checkable_icon("playlist.svg"), k_control_icon_size, "显示播放列表");
     btn_playlist_->setCheckable(true);
-    for (auto *button : {btn_open_media_, btn_playlist_})
+    for (auto *button : {open_media_button, btn_playlist_})
     {
         button->setFixedSize(38, 38);
         right->addWidget(button);
@@ -593,20 +593,17 @@ QWidget *main_window::create_control_bar()
     connect(btn_play_pause_, &QPushButton::clicked, this, &main_window::on_toggle_pause);
     connect(seek_forward, &QPushButton::clicked, this, [this]() { do_seek_relative(k_seek_step_seconds); });
     connect(btn_forward_, &QPushButton::clicked, this, &main_window::on_play_next);
-    connect(btn_open_media_, &QPushButton::clicked, this, [this]() { popup_above(open_media_menu_, btn_open_media_); });
+    connect(open_media_button, &QPushButton::clicked, this, &main_window::on_open_media);
     connect(btn_playlist_, &QPushButton::clicked, this, &main_window::on_toggle_playlist);
     return control_bar;
 }
 
 void main_window::create_menus()
 {
-    for (QMenu **menu : {&open_media_menu_, &playback_rate_menu_, &recent_history_menu_, &playback_menu_})
+    for (QMenu **menu : {&playback_rate_menu_, &recent_history_menu_, &playback_menu_})
     {
         *menu = new QMenu(this);
     }
-
-    connect(open_media_menu_->addAction("打开文件"), &QAction::triggered, this, &main_window::on_open_file);
-    connect(open_media_menu_->addAction("打开文件夹"), &QAction::triggered, this, &main_window::on_open_folder);
 
     for (const double rate : {0.5, 0.75, 1.0, 1.25, 1.5, 2.0})
     {
@@ -739,7 +736,7 @@ void main_window::apply_theme()
     setStyleSheet(load_stylesheet_resource(":/styles/main_window.qss"));
     empty_state_->apply_theme();
     audio_placeholder_->apply_theme();
-    for (QMenu *menu : {open_media_menu_, playback_rate_menu_, recent_history_menu_, playback_menu_})
+    for (QMenu *menu : {playback_rate_menu_, recent_history_menu_, playback_menu_})
     {
         menu->setStyleSheet(popup_menu_stylesheet());
     }
@@ -1181,7 +1178,7 @@ void main_window::install_playback_shortcuts()
         connect(shortcut, &QShortcut::activated, this, handler);
     };
 
-    install_shortcut(QKeySequence::Open, &main_window::on_open_file);
+    install_shortcut(QKeySequence::Open, &main_window::on_open_media);
     install_shortcut(Qt::Key_F, &main_window::on_toggle_fullscreen);
     install_shortcut(Qt::Key_F11, &main_window::on_toggle_fullscreen);
     install_shortcut(Qt::SHIFT | Qt::Key_F10,
@@ -1711,9 +1708,10 @@ void main_window::show_playlist_context_menu(const QPoint &position)
     {
         connect(menu.addAction("重命名播放列表"), &QAction::triggered, this, [this, playlist_id]() { rename_playlist(playlist_id); });
         menu.addSeparator();
-        connect(menu.addAction("打开文件到该播放列表"), &QAction::triggered, this, [this, playlist_id]() { open_files_into_playlist(playlist_id); });
-        connect(
-            menu.addAction("打开文件夹到该播放列表"), &QAction::triggered, this, [this, playlist_id]() { open_folder_into_playlist(playlist_id); });
+        connect(menu.addAction("添加媒体到该播放列表"), &QAction::triggered, this, [this, playlist_id]()
+        {
+            open_files_into_playlist(playlist_id, select_media(this).files);
+        });
     }
     else
     {
@@ -2261,31 +2259,32 @@ void main_window::exit_video_fullscreen()
     fullscreen_restore_maximized_ ? showMaximized() : showNormal();
 }
 
-void main_window::on_open_file() { open_files_into_playlist(selected_media_target_playlist_id()); }
-
-void main_window::on_open_folder() { open_folder_into_playlist(selected_media_target_playlist_id()); }
-
-void main_window::open_folder_into_playlist(const QString &playlist_id)
+void main_window::on_open_media()
 {
-    const QString directory = QFileDialog::getExistingDirectory(this, "打开媒体文件夹");
-    const QStringList files = directory.isEmpty() ? QStringList() : collect_media_files_from_directory(directory);
-    if (!files.isEmpty())
+    const QString playlist_id = selected_media_target_playlist_id();
+    const auto selection = select_media(this);
+    if (selection.files.isEmpty())
     {
-        open_files_into_playlist(playlist_id, files);
+        return;
     }
-}
 
-void main_window::open_files_into_playlist(const QString &playlist_id)
-{
-    const QStringList files = QFileDialog::getOpenFileNames(this, "打开媒体文件", QString(), media_file_dialog_filter());
-    if (!files.isEmpty())
+    open_files_into_playlist(playlist_id, selection.files);
+    if (!selection.from_folder)
     {
-        open_files_into_playlist(playlist_id, files);
+        play_playlist_item(playlist_id, playlist_store_.index_of_path(playlist_id, selection.files.first()));
+    }
+    else if (!is_playlist_open())
+    {
+        on_toggle_playlist();
     }
 }
 
 void main_window::open_files_into_playlist(const QString &playlist_id, const QStringList &filenames)
 {
+    if (filenames.isEmpty())
+    {
+        return;
+    }
     LOG_INFO("adding {} files to playlist {}", filenames.size(), playlist_id.toStdString());
     QStringList paths;
     std::transform(filenames.cbegin(), filenames.cend(), std::back_inserter(paths), normalize_media_path);

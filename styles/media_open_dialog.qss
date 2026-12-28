@@ -1,0 +1,126 @@
+QLabel {
+    color: #d7dee8;
+    font-size: 13px;
+}
+
+QDialog[lightSurface="true"] QLabel {
+    color: #1a1a1a;
+}
+
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0;
+}
+
+QToolButton:hover {
+    background: rgba(127, 140, 157, 0.16);
+}
+
+QToolButton:checked,
+QToolButton:pressed {
+    background: rgba(127, 140, 157, 0.26);
+}
+
+QToolButton:focus {
+    border-color: #41da98;
+}
+
+QLineEdit {
+    background: #111419;
+    color: #f0f3f7;
+    border: 2px solid #353c47;
+    border-radius: 7px;
+    min-height: 32px;
+    padding: 0 9px;
+    selection-background-color: #41da98;
+    selection-color: #111111;
+}
+
+QLineEdit:focus {
+    border-color: #41da98;
+}
+
+QComboBox {
+    min-height: 32px;
+    font-size: 13px;
+}
+
+QListView,
+QTreeView {
+    background: #111419;
+    color: #d7dee8;
+    font-size: 13px;
+    border: 1px solid #353c47;
+    border-radius: 7px;
+    selection-background-color: #174537;
+    selection-color: #ffffff;
+    outline: none;
+}
+
+QListView::item,
+QTreeView::item {
+    min-height: 30px;
+    padding: 3px 5px;
+}
+
+QListView::item:hover:!selected,
+QTreeView::item:hover:!selected {
+    background: #252d37;
+}
+
+QListView::item:selected,
+QTreeView::item:selected {
+    background: #174537;
+    color: #ffffff;
+}
+
+QHeaderView {
+    background: #262b33;
+}
+
+QDialog[lightSurface="true"] QHeaderView {
+    background: #f1f4f5;
+}
+
+QHeaderView::section {
+    background: #262b33;
+    color: #d7dee8;
+    padding: 7px 5px;
+    border: none;
+    border-bottom: 1px solid #353c47;
+}
+
+QDialog[lightSurface="false"] QHeaderView::down-arrow {
+    image: url(:/icons/chevron.svg);
+    width: 12px;
+    height: 12px;
+}
+
+QDialog[lightSurface="false"] QHeaderView::up-arrow {
+    image: url(:/icons/chevron-up.svg);
+    width: 12px;
+    height: 12px;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 10px;
+}
+
+QScrollBar::handle:horizontal {
+    background: rgba(255, 255, 255, 0.28);
+    border-radius: 4px;
+    min-width: 28px;
+}
+
+QScrollBar::add-line:horizontal,
+QScrollBar::sub-line:horizontal {
+    width: 0;
+}
+
+QScrollBar::add-page:horizontal,
+QScrollBar::sub-page:horizontal {
+    background: transparent;
+}

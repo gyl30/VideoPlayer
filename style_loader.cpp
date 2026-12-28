@@ -23,3 +23,8 @@ QString load_stylesheet_resource(const char *resource_path)
     const QString &overrides = current_theme().stylesheet;
     return overrides.isEmpty() ? base : base + read_text(overrides);
 }
+
+QString load_dialog_stylesheet(const char *resource_path)
+{
+    return read_text(":/styles/popup_menu.qss") + read_text(":/styles/dialog_controls.qss") + load_stylesheet_resource(resource_path);
+}

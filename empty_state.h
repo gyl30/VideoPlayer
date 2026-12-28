@@ -16,8 +16,7 @@ class empty_state : public QWidget
     void apply_theme();
 
    signals:
-    void open_file_requested();
-    void open_folder_requested();
+    void open_media_requested();
 
    private:
     QLabel *artwork_ = nullptr;

@@ -78,8 +78,7 @@ class main_window : public QMainWindow
     void resizeEvent(QResizeEvent *event) override;
 
    private slots:
-    void on_open_file();
-    void on_open_folder();
+    void on_open_media();
     void on_create_playlist();
     void on_toggle_pause();
     void on_stop_pressed();
@@ -169,8 +168,6 @@ class main_window : public QMainWindow
     QString active_playlist_id() const;
     QString selected_media_target_playlist_id() const;
     std::pair<QString, int> find_in_playlists(const QString &path, const QString &preferred_playlist_id) const;
-    void open_folder_into_playlist(const QString &playlist_id);
-    void open_files_into_playlist(const QString &playlist_id);
     void open_files_into_playlist(const QString &playlist_id, const QStringList &filenames);
     void refresh_playlist_view();
     void reveal_playlist_row(const QString &playlist_id, int row);
@@ -266,10 +263,8 @@ class main_window : public QMainWindow
     QPushButton *btn_backward_ = nullptr;
     QPushButton *btn_play_pause_ = nullptr;
     QPushButton *btn_forward_ = nullptr;
-    QPushButton *btn_open_media_ = nullptr;
     QPushButton *btn_playlist_ = nullptr;
 
-    QMenu *open_media_menu_ = nullptr;
     QMenu *playback_rate_menu_ = nullptr;
     QMenu *recent_history_menu_ = nullptr;
     QMenu *playback_menu_ = nullptr;

@@ -89,12 +89,14 @@ QTreeWidget#playlistView::item:selected {
 }
 
 QTreeWidget#playlistView QScrollBar::handle:vertical,
-QDialog QScrollBar::handle:vertical {
+QDialog QScrollBar::handle:vertical,
+QFileDialog QScrollBar::handle:horizontal {
     background: rgba(0, 0, 0, 0.28);
 }
 
 QTreeWidget#playlistView QScrollBar::handle:vertical:hover,
-QDialog QScrollBar::handle:vertical:hover {
+QDialog QScrollBar::handle:vertical:hover,
+QFileDialog QScrollBar::handle:horizontal:hover {
     background: rgba(0, 0, 0, 0.44);
 }
 
@@ -122,24 +124,7 @@ QPushButton#emptyStatePrimary:pressed {
     background: #05632f;
 }
 
-QPushButton#emptyStateSecondary {
-    background: #ffffff;
-    color: #192d25;
-    border: 1px solid #93aca2;
-    margin: 1px;
-}
-
-QPushButton#emptyStateSecondary:hover {
-    background: #e5f4eb;
-    border-color: #067437;
-}
-
-QPushButton#emptyStateSecondary:pressed {
-    background: #cce8d9;
-}
-
-QPushButton#emptyStatePrimary:focus,
-QPushButton#emptyStateSecondary:focus {
+QPushButton#emptyStatePrimary:focus {
     border: 2px solid #122a22;
     margin: 0;
 }
@@ -222,6 +207,7 @@ QWidget#controlBar QPushButton:focus {
 QDialog,
 QDialog#playlistNameDialog,
 QDialog#playlistManagementDialog,
+QDialog#mediaOpenDialog,
 QDialog#shortcutsHelpDialog,
 QMessageBox {
     background: #ffffff;
@@ -230,6 +216,7 @@ QMessageBox {
 
 QDialog#playlistNameDialog,
 QDialog#playlistManagementDialog,
+QDialog#mediaOpenDialog,
 QDialog#shortcutsHelpDialog,
 QMessageBox {
     border: 1px solid #b0b4b8;
@@ -265,6 +252,8 @@ QDialog QComboBox QAbstractItemView {
 }
 
 QDialog QComboBox:focus,
+QFileDialog QListView:focus,
+QFileDialog QTreeView:focus,
 QDialog QListWidget:focus {
     border: 2px solid #056b36;
 }
@@ -273,17 +262,23 @@ QDialog QWidget#playlistActionFooter {
     border-top: 1px solid #e1e4e7;
 }
 
+QFileDialog QListView,
+QFileDialog QTreeView,
 QDialog QListWidget {
     background: #ffffff;
     color: #3c4043;
     border: 2px solid #d5d8dc;
 }
 
+QFileDialog QListView::item:hover:!selected,
+QFileDialog QTreeView::item:hover:!selected,
 QDialog QListWidget::item:hover {
     background: #eef0f2;
     color: #1a1a1a;
 }
 
+QFileDialog QListView::item:selected,
+QFileDialog QTreeView::item:selected,
 QDialog QListWidget::item:selected {
     background: #d3ecdd;
     color: #1a1a1a;
@@ -383,5 +378,19 @@ QDialog QPushButton[role="link"]:enabled {
 
 QDialog QPushButton[role="link"]:focus:enabled,
 QDialog QPushButton[role="remove"]:focus:enabled {
+    border-color: #056b36;
+}
+
+QFileDialog QHeaderView::section {
+    background: #f1f4f5;
+    color: #303b45;
+    border-bottom: 1px solid #d5d8dc;
+}
+
+QFileDialog QToolButton:on {
+    background: #d3ecdd;
+}
+
+QFileDialog QToolButton:focus {
     border-color: #056b36;
 }

@@ -65,6 +65,8 @@ QString normalize_media_path(const QString &path) { return QFileInfo(path).absol
 
 bool is_audio_file(const QString &path) { return audio_extensions().contains(QFileInfo(path).suffix().toLower()); }
 
+bool is_video_file(const QString &path) { return video_extensions().contains(QFileInfo(path).suffix().toLower()); }
+
 QString media_file_dialog_filter()
 {
     const QString video = "*." + video_extensions().join(" *.");

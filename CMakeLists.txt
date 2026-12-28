@@ -183,6 +183,7 @@ add_executable(VideoPlayer
     hdr_tone_map.cpp
     dialog_title_bar.cpp
     media_files.cpp
+    media_open_dialog.cpp
     media_info_overlay.cpp
     picture_subtitle.cpp
     playback_history.cpp

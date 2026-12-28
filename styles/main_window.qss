@@ -336,10 +336,9 @@ QLabel#placeholderHint {
     font-size: 13px;
 }
 
-QPushButton#emptyStatePrimary,
-QPushButton#emptyStateSecondary {
-    background: #2a3038;
-    color: #f2f2f2;
+QPushButton#emptyStatePrimary {
+    background: #41da98;
+    color: #111111;
     border: 2px solid transparent;
     border-radius: 9px;
     min-width: 96px;
@@ -349,25 +348,12 @@ QPushButton#emptyStateSecondary {
     padding: 0 12px;
 }
 
-QPushButton#emptyStateSecondary:hover {
-    background: #383f49;
-}
-
-QPushButton#emptyStatePrimary {
-    background: #41da98;
-    color: #111111;
-}
-
 QPushButton#emptyStatePrimary:hover {
     background: #65e7ad;
 }
 
 QPushButton#emptyStatePrimary:pressed {
     background: #28bd80;
-}
-
-QPushButton#emptyStateSecondary:pressed {
-    background: #424c58;
 }
 
 QFrame#mediaInfoOverlay {
@@ -386,8 +372,7 @@ QPushButton#windowButton:focus,
 QPushButton#closeButton:focus,
 QPushButton#playlistHeaderButton:focus,
 QWidget#controlBar QPushButton:focus,
-QPushButton#emptyStatePrimary:focus,
-QPushButton#emptyStateSecondary:focus {
+QPushButton#emptyStatePrimary:focus {
     outline: none;
     border-color: #ffffff;
 }

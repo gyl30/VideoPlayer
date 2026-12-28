@@ -5,6 +5,7 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFile>
+#include <QFileDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -54,6 +55,9 @@ class playlist_ui_tests : public QObject
     void pausing_saves_progress();
     void drag_hover_does_not_scan();
     void drop_adds_directory_contents();
+    void open_selected_files();
+    void open_current_folder();
+    void cancel_open_media();
     void fullscreen_requires_video_data();
     void fullscreen_requires_video();
     void fullscreen_can_always_exit();
@@ -576,6 +580,84 @@ void playlist_ui_tests::drop_adds_directory_contents()
     auto *view = window_->findChild<QTreeWidget *>();
     QTRY_COMPARE(view->topLevelItem(0)->childCount(), 1);
     QCOMPARE(view->topLevelItem(0)->child(0)->text(0), QString("nested.wav"));
+}
+
+void playlist_ui_tests::open_selected_files()
+{
+    open_window();
+    const auto buttons = window_->findChild<QWidget *>("emptyState")->findChildren<QPushButton *>();
+    QCOMPARE(buttons.size(), 1);
+    QCOMPARE(buttons.first()->text(), QString("打开媒体"));
+
+    QTimer::singleShot(0, this, [this]()
+    {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        QTimer::singleShot(3000, dialog, &QDialog::reject);
+        QCOMPARE(dialog->fileMode(), QFileDialog::ExistingFiles);
+        dialog->setDirectory(directory_.path());
+        auto *name = dialog->findChild<QLineEdit *>();
+        QVERIFY(name);
+        name->setText("\"long.wav\" \"other.wav\"");
+        QTest::keyClick(name, Qt::Key_Return);
+    });
+    buttons.first()->click();
+    QVERIFY(is_playing(long_path_));
+    auto *list = window_->findChild<QTreeWidget *>()->topLevelItem(0);
+    QCOMPARE(list->childCount(), 2);
+    QCOMPARE(list->child(1)->text(0), QString("other.wav"));
+}
+
+void playlist_ui_tests::open_current_folder()
+{
+    set_playlist({long_path_});
+    open_window();
+    play_selected();
+    QTemporaryDir album;
+    QVERIFY(album.isValid());
+    QVERIFY(QDir(album.path()).mkpath("disc"));
+    QVERIFY(QFile::copy(short_path_, album.filePath("disc/nested.wav")));
+    QVERIFY(QFile::copy(short_path_, album.filePath("track.wav")));
+    QVERIFY(QFile::copy(short_path_, album.filePath("notes.txt")));
+
+    QTimer::singleShot(0, window_.get(), [path = album.path()]()
+    {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        QTimer::singleShot(3000, dialog, &QDialog::reject);
+        dialog->setDirectory(path);
+        dialog->selectFile("track.wav");
+        auto *folder = dialog->findChild<QPushButton *>("openCurrentFolder");
+        QVERIFY(folder);
+        folder->click();
+    });
+    button("打开媒体")->click();
+    QVERIFY(is_playing(long_path_));
+    auto *view = window_->findChild<QTreeWidget *>();
+    QVERIFY(view->isVisible());
+    auto *list = view->topLevelItem(0);
+    QCOMPARE(list->childCount(), 3);
+    QCOMPARE(list->child(1)->text(0), QString("nested.wav"));
+    QCOMPARE(list->child(2)->text(0), QString("track.wav"));
+}
+
+void playlist_ui_tests::cancel_open_media()
+{
+    set_playlist({long_path_});
+    open_window();
+    QTimer cancel;
+    cancel.setSingleShot(true);
+    cancel.callOnTimeout([]()
+    {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        dialog->reject();
+    });
+    cancel.start(0);
+    QTest::keyClick(window_.get(), Qt::Key_O, Qt::ControlModifier);
+    QVERIFY(!cancel.isActive());
+    QVERIFY(!slider()->isEnabled());
+    QCOMPARE(window_->findChild<QTreeWidget *>()->topLevelItem(0)->childCount(), 1);
 }
 
 void playlist_ui_tests::fullscreen_requires_video_data()

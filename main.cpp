@@ -3,8 +3,10 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QIcon>
+#include <QLibraryInfo>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QTranslator>
 #include "log.h"
 #include "scoped_exit.h"
 #include "main_window.h"
@@ -40,6 +42,13 @@ int main(int argc, char* argv[])
 {
     std::string app_name(argv[0]);
     QApplication app(argc, argv);
+    // 文件选择器的列名和导航操作由 Qt 提供。部分 Linux 发行版只安装了 Qt 5 的中文翻译。
+    QTranslator qt_translator;
+    if (qt_translator.load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)) ||
+        qt_translator.load("qtbase_zh_CN", "/usr/share/qt5/translations"))
+    {
+        app.installTranslator(&qt_translator);
+    }
     QCoreApplication::setOrganizationName(QStringLiteral("gyl30"));
     QCoreApplication::setApplicationName(QStringLiteral("VideoPlayer"));
     QApplication::setApplicationDisplayName("视频播放器");

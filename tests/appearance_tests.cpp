@@ -1,11 +1,15 @@
 #include <QtTest>
 #include <QAction>
+#include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QTreeView>
 #include <algorithm>
 #include <cmath>
 #include "icon_loader.h"
@@ -30,8 +34,8 @@ class appearance_tests : public QObject
     void disabled_button_is_dimmed();
     void play_button_emphasis_data();
     void play_button_emphasis();
-    void menus_open_above_control_bar_data();
-    void menus_open_above_control_bar();
+    void media_dialog_follows_theme();
+    void rate_menu_opens_above_control_bar();
     void error_dialog_matches_theme();
     void confirm_dialog_shows_full_text();
     void theme_switches_immediately();
@@ -206,21 +210,60 @@ void appearance_tests::play_button_emphasis()
     QVERIFY(contrast_ratio(sample(0), background) >= 3.0);
 }
 
-void appearance_tests::menus_open_above_control_bar_data()
+void appearance_tests::media_dialog_follows_theme()
 {
-    QTest::addColumn<QString>("tool_tip");
-    QTest::newRow("打开媒体") << "打开媒体";
-    QTest::newRow("播放速度") << "播放速度：1x";
+    for (const theme &style : available_themes())
+    {
+        choose_theme(style.name);
+        QTimer check;
+        check.setSingleShot(true);
+        check.callOnTimeout([]()
+        {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            QTimer::singleShot(0, dialog, &QDialog::reject);
+            auto *buttons = dialog->findChild<QDialogButtonBox *>();
+            auto *folder = dialog->findChild<QPushButton *>("openCurrentFolder");
+            QVERIFY(buttons && folder);
+            QVERIFY(folder->isVisible() && buttons->isVisible());
+            QVERIFY(folder->geometry().right() < buttons->geometry().left());
+            auto *bar = dialog->findChild<QWidget *>("dialogTitleBar");
+            auto *close = dialog->findChild<QPushButton *>("dialogCloseButton");
+            auto *view = dialog->findChild<QTreeView *>();
+            QVERIFY(bar && close && view);
+            QVERIFY(dialog->windowFlags().testFlag(Qt::FramelessWindowHint));
+            QCOMPARE(bar->height(), current_theme().title_bar_height);
+            QCOMPARE(close->geometry().center().x() < bar->width() / 2, current_theme().buttons_on_left);
+            QVERIFY(bar->geometry().bottom() < view->mapTo(dialog, QPoint()).y());
+            const bool light = current_theme().colors.text.lightness() < 128;
+            QCOMPARE(view->palette().base().color().lightness() > 128, light);
+            QVERIFY(contrast_ratio(view->palette().text().color(), view->palette().base().color()) >= 4.5);
+            for (auto *label : dialog->findChildren<QLabel *>())
+            {
+                if (label->isVisible() && !label->text().isEmpty() && !bar->isAncestorOf(label))
+                {
+                    QVERIFY(contrast_ratio(label->palette().windowText().color(), dialog->palette().window().color()) >= 4.5);
+                }
+            }
+            auto *up = dialog->findChild<QToolButton *>("toParentButton");
+            QVERIFY(up && !up->icon().isNull() && !up->accessibleName().isEmpty());
+            QVERIFY(up->size().width() >= 32 && up->size().height() >= 32);
+            close->click();
+            QVERIFY(!dialog->isVisible());
+        });
+        check.start(0);
+        button("打开媒体")->click();
+        QVERIFY(!check.isActive());
+    }
 }
 
-void appearance_tests::menus_open_above_control_bar()
+void appearance_tests::rate_menu_opens_above_control_bar()
 {
-    QFETCH(QString, tool_tip);
     // 窗口贴近屏幕底部时最容易遮挡。
     const QRect screen = window_->screen()->availableGeometry();
     window_->resize(960, 480);
     window_->move(0, screen.bottom() - window_->height() + 1);
-    QPushButton *source = button(tool_tip);
+    QPushButton *source = button("播放速度：1x");
     QVERIFY(source != nullptr);
     source->click();
     auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());

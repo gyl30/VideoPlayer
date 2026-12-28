@@ -34,7 +34,7 @@ playlist_management_dialog::playlist_management_dialog(const playlist_store &sto
     resize(QSize(920, 560).boundedTo(screen()->availableGeometry().size()));
     setObjectName("playlistManagementDialog");
     setProperty("lightSurface", current_theme().colors.text.lightness() < 128);
-    setStyleSheet(load_stylesheet_resource(":/styles/playlist_management_dialog.qss"));
+    setStyleSheet(load_dialog_stylesheet(":/styles/playlist_management_dialog.qss"));
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);

@@ -1,4 +1,3 @@
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -20,20 +19,11 @@ empty_state::empty_state(QWidget *parent) : QWidget(parent)
     hint->setObjectName("placeholderHint");
     hint->setAlignment(Qt::AlignCenter);
 
-    auto *open_file = new QPushButton(load_icon("video-file.svg", &theme_colors::primary_icon), "打开文件", this);
-    open_file->setObjectName("emptyStatePrimary");
-    auto *open_folder = new QPushButton(load_icon("playlist-folder.svg", &theme_colors::icon), "打开文件夹", this);
-    open_folder->setObjectName("emptyStateSecondary");
-    auto *buttons = new QHBoxLayout();
-    buttons->setSpacing(10);
-    buttons->addStretch(1);
-    for (QPushButton *button : {open_file, open_folder})
-    {
-        button->setCursor(Qt::PointingHandCursor);
-        button->setIconSize(QSize(18, 18));
-        buttons->addWidget(button);
-    }
-    buttons->addStretch(1);
+    auto *open_media = new QPushButton(load_icon("open-media.svg", &theme_colors::primary_icon), "打开媒体", this);
+    open_media->setObjectName("emptyStatePrimary");
+    open_media->setCursor(Qt::PointingHandCursor);
+    open_media->setIconSize(QSize(18, 18));
+    open_media->setToolTip("打开文件或文件夹 (Ctrl+O)");
 
     auto *layout = new QVBoxLayout(this);
     layout->setSpacing(8);
@@ -42,11 +32,10 @@ empty_state::empty_state(QWidget *parent) : QWidget(parent)
     layout->addWidget(title);
     layout->addWidget(hint);
     layout->addSpacing(14);
-    layout->addLayout(buttons);
+    layout->addWidget(open_media, 0, Qt::AlignCenter);
     layout->addStretch(1);
 
-    connect(open_file, &QPushButton::clicked, this, &empty_state::open_file_requested);
-    connect(open_folder, &QPushButton::clicked, this, &empty_state::open_folder_requested);
+    connect(open_media, &QPushButton::clicked, this, &empty_state::open_media_requested);
 }
 
 void empty_state::apply_theme()

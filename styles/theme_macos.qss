@@ -138,6 +138,8 @@ QTreeWidget#playlistView::item:hover {
 }
 
 QTreeWidget#playlistView::item:selected,
+QFileDialog QListView::item:selected,
+QFileDialog QTreeView::item:selected,
 QDialog QListWidget::item:selected {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4a80c8, stop:1 #2059a8);
     color: #ffffff;
@@ -151,14 +153,16 @@ QDialog QScrollBar:vertical {
 }
 
 QTreeWidget#playlistView QScrollBar::handle:vertical,
-QDialog QScrollBar::handle:vertical {
+QDialog QScrollBar::handle:vertical,
+QFileDialog QScrollBar::handle:horizontal {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #b9dbf8, stop:0.45 #6fabe8, stop:1 #a5d0f6);
     border: 1px solid #4a7fb8;
     border-radius: 5px;
 }
 
 QTreeWidget#playlistView QScrollBar::handle:vertical:hover,
-QDialog QScrollBar::handle:vertical:hover {
+QDialog QScrollBar::handle:vertical:hover,
+QFileDialog QScrollBar::handle:horizontal:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #cde6fb, stop:0.45 #86bbef, stop:1 #bbddfa);
 }
 
@@ -257,7 +261,6 @@ QLabel#mediaInfoOverlayLabel {
 }
 
 /* 普通按钮。获得焦点时边框加粗，用外边距抵消，避免尺寸跳动。 */
-QPushButton#emptyStateSecondary,
 QDialog QPushButton,
 QDialog QPushButton[role="secondary"],
 QDialog QPushButton#dialogActionButton[role="secondary"] {
@@ -278,7 +281,6 @@ QDialog QPushButton#dialogActionButton[role="primary"] {
     margin: 1px;
 }
 
-QPushButton#emptyStateSecondary:hover,
 QDialog QPushButton:hover,
 QDialog QPushButton[role="secondary"]:hover,
 QDialog QPushButton#dialogActionButton[role="secondary"]:hover {
@@ -294,7 +296,6 @@ QDialog QPushButton#dialogActionButton[role="primary"]:hover {
     color: #10233f;
 }
 
-QPushButton#emptyStateSecondary:pressed,
 QDialog QPushButton:pressed,
 QDialog QPushButton[role="secondary"]:pressed,
 QDialog QPushButton#dialogActionButton[role="secondary"]:pressed {
@@ -329,7 +330,6 @@ QPushButton#closeButton:focus {
 }
 
 QPushButton#emptyStatePrimary:focus,
-QPushButton#emptyStateSecondary:focus,
 QDialog QPushButton:focus,
 QDialog QPushButton[role="primary"]:focus,
 QDialog QPushButton[role="secondary"]:focus,
@@ -346,6 +346,7 @@ QDialog {
 
 QDialog#playlistNameDialog,
 QDialog#playlistManagementDialog,
+QDialog#mediaOpenDialog,
 QDialog#shortcutsHelpDialog,
 QMessageBox {
     background: #ededed;
@@ -395,6 +396,8 @@ QDialog QComboBox QAbstractItemView {
 }
 
 QDialog QComboBox:focus,
+QFileDialog QListView:focus,
+QFileDialog QTreeView:focus,
 QDialog QListWidget:focus {
     border: 2px solid #1d4f91;
 }
@@ -403,6 +406,8 @@ QDialog QWidget#playlistActionFooter {
     border-top: 1px solid #c2c2c2;
 }
 
+QFileDialog QListView,
+QFileDialog QTreeView,
 QDialog QListWidget {
     background: #ffffff;
     color: #1a1a1a;
@@ -410,10 +415,14 @@ QDialog QListWidget {
     border-radius: 0;
 }
 
+QFileDialog QListView::item,
+QFileDialog QTreeView::item,
 QDialog QListWidget::item {
     border-radius: 0;
 }
 
+QFileDialog QListView::item:hover:!selected,
+QFileDialog QTreeView::item:hover:!selected,
 QDialog QListWidget::item:hover {
     background: #e6eef8;
     color: #1a1a1a;
@@ -475,4 +484,17 @@ QDialog QPushButton[role="link"]:enabled {
 QDialog QPushButton[role="link"]:focus:enabled,
 QDialog QPushButton[role="remove"]:focus:enabled {
     border-color: #1d4f91;
+}
+
+QFileDialog QHeaderView::section {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #dedede);
+    color: #1a1a1a;
+    border-right: 1px solid #c2c2c2;
+    border-bottom: 1px solid #a6a6a6;
+}
+
+QFileDialog QToolButton:on,
+QFileDialog QToolButton:focus {
+    background: #c3dafa;
+    border-color: #7292b7;
 }
