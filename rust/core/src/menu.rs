@@ -738,7 +738,10 @@ impl Player {
                 self.lib.set_order(o);
                 self.toast(o.label())
             }
-            Style(id) => self.lib.theme = id.into(),
+            Style(id) => {
+                self.lib.choose_theme(id);
+                self.persist();
+            }
             Chapter(i) => self.go_to_chapter(i),
             HideSubtitles => {
                 if !self.lib.hide_subs {

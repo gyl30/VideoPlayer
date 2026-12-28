@@ -25,6 +25,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 键盘和媒体键 | X11 下先检查组合键不会意外跳转，再向前台窗口发送媒体键，通过 MPRIS 核对 Qt 和 11 个 Rust 前端的播放状态、切换前后的文件路径和失焦行为 | `python3 scripts/check-player-ui.py --media-keys` |
 | 窗口标题栏 | X11 下检查 Qt 和 11 个 Rust 前端的应用图标、拖窗、边缘缩放、双击、最大化、还原、最小化和关闭 | `python3 scripts/check-window-chrome.py` |
 | 窗口焦点 | X11 下在播放器和另一个窗口之间切换，比较四种主题激活、失焦、恢复时的背景、边框和三个按钮 | `python3 scripts/check-title-focus.py` |
+| 跟随系统外观 | 在独立会话总线模拟深色、亮色、重复通知及恢复默认，检查 Qt 和 11 个 Rust 前端的窗口颜色与重启恢复 | `python3 scripts/check-system-theme.py` |
 | 四种主题 | X11 下对照 Qt 和 11 个 Rust 前端，检查长标题滚动、切换短标题后停止滚动、空标题外观、最大化、还原和关闭 | `python3 scripts/check-title-themes.py` |
 | Linux 读屏接口 | 通过 AT-SPI 读取 11 个前端的标题按钮和播放按钮并关闭窗口。另对 iced、Floem、Makepad 设置音量并读回，激活菜单行并读取、关闭帮助表 | `python3 scripts/check-accessibility.py` |
 | 交互 | 在 Qt 与 Rust 上按相同坐标点击底栏按钮，使用相同按键和桌面命令检查菜单外点击、滚轮、帮助框、倍速首项和片尾跳转 | `python3 scripts/check-player-ui.py --interaction` |

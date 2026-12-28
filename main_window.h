@@ -106,6 +106,7 @@ class main_window : public QMainWindow
     QWidget *create_control_bar();
     void create_menus();
     void create_picture_menu();
+    void follow_system_theme(bool dark);
     void change_theme(const QString &id);
     void apply_theme();
     // 按主题排列窗口按钮和标题。
@@ -280,6 +281,7 @@ class main_window : public QMainWindow
     QActionGroup *audio_group_ = nullptr;
     QMenu *subtitle_menu_ = nullptr;
     QActionGroup *subtitle_group_ = nullptr;
+    QActionGroup *theme_group_ = nullptr;
     QActionGroup *play_order_group_ = nullptr;
     QAction *screenshot_action_ = nullptr;
     QAction *media_info_action_ = nullptr;

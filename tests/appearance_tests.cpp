@@ -17,6 +17,7 @@
 #include "media_fixture.h"
 #include "main_window.h"
 #include "message_dialog.h"
+#include "system_appearance.h"
 #include "theme.h"
 #include "volumemeter.h"
 
@@ -43,6 +44,7 @@ class appearance_tests : public QObject
     void theme_switches_immediately();
     void placeholders_follow_theme();
     void theme_is_remembered();
+    void system_theme_restores_light_style();
     void selected_icon_is_readable();
     void xp_frame_hides_when_maximized();
     void message_dialog_has_title_bar_data();
@@ -424,6 +426,51 @@ void appearance_tests::theme_is_remembered()
     QSettings("gyl30", "VideoPlayer").setValue("appearance/theme", "unknown");
     window_ = std::make_unique<main_window>();
     QCOMPARE(current_theme().id, QString("dark"));
+}
+
+void appearance_tests::system_theme_restores_light_style()
+{
+    const auto follow = [this](bool dark)
+    {
+        auto *appearance = window_->findChild<system_appearance *>();
+        QVERIFY(appearance);
+        emit appearance->changed(dark);
+        for (auto *action : window_->findChildren<QAction *>())
+        {
+            if (action->data().toString() == current_theme().id)
+            {
+                QVERIFY(action->isChecked());
+                return;
+            }
+        }
+        QFAIL("未找到当前主题菜单项");
+    };
+    follow(false);
+    QCOMPARE(current_theme().id, QString("light"));
+    for (const theme &style : available_themes())
+    {
+        if (style.id == "dark")
+        {
+            continue;
+        }
+        choose_theme(style.name);
+        follow(true);
+        QCOMPARE(current_theme().id, QString("dark"));
+        window_.reset();
+        window_ = std::make_unique<main_window>();
+        follow(true);
+        QCOMPARE(current_theme().id, QString("dark"));
+        follow(false);
+        QCOMPARE(current_theme().id, style.id);
+    }
+
+    choose_theme("Windows XP");
+    choose_theme("夜间模式");
+    follow(false);
+    QCOMPARE(current_theme().id, QString("dark"));
+    follow(true);
+    follow(false);
+    QCOMPARE(current_theme().id, QString("xp"));
 }
 
 void appearance_tests::selected_icon_is_readable()

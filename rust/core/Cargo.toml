@@ -13,6 +13,7 @@ encoding_rs = "0.8"
 gst = { package = "gstreamer", version = "0.24", features = ["v1_20"] }
 gst-app = { package = "gstreamer-app", version = "0.24", features = ["v1_20"] }
 gst-video = { package = "gstreamer-video", version = "0.24", features = ["v1_20"] }
+mundy = { version = "0.2.3", default-features = false, features = ["async-io", "callback", "color-scheme"] }
 pangocairo = "0.21"
 rand = "0.9"
 raw-window-handle = "0.6"

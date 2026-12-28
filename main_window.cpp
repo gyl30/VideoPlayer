@@ -57,6 +57,7 @@
 #include "style_loader.h"
 #include "subtitle_overlay.h"
 #include "text_format.h"
+#include "system_appearance.h"
 #include "theme.h"
 #include "video_widget.h"
 #include "thumbnail_reader.h"
@@ -267,6 +268,9 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     install_event_filters();
 
     restore_persistent_state();
+    auto *appearance = new system_appearance(this);
+    connect(appearance, &system_appearance::changed, this, &main_window::follow_system_theme);
+    appearance->start();
     update_volume_icon(volume_meter_->value());
     update_playback_rate_button();
     update_fullscreen_action();
@@ -681,10 +685,11 @@ void main_window::create_menus()
     on_top_action_->setCheckable(true);
     connect(on_top_action_, &QAction::toggled, this, &main_window::set_always_on_top);
     auto *theme_menu = playback_menu_->addMenu("界面风格");
-    auto *theme_group = new QActionGroup(theme_menu);
+    theme_group_ = new QActionGroup(theme_menu);
     for (const theme &item : available_themes())
     {
-        QAction *action = add_choice(theme_menu, theme_group, item.name, item.id == current_theme().id);
+        QAction *action = add_choice(theme_menu, theme_group_, item.name, item.id == current_theme().id);
+        action->setData(item.id);
         connect(action, &QAction::triggered, this, [this, id = item.id]() { change_theme(id); });
     }
     playback_menu_->addSeparator();
@@ -735,11 +740,47 @@ void main_window::create_picture_menu()
             });
 }
 
+void main_window::follow_system_theme(bool dark)
+{
+    auto settings = open_settings();
+    const auto previous = settings.value("appearance/system_dark");
+    if (previous.isValid() && previous.toBool() == dark)
+    {
+        return;
+    }
+    settings.setValue("appearance/system_dark", dark);
+    if (dark == (current_theme().id == "dark"))
+    {
+        return;
+    }
+    if (dark)
+    {
+        change_theme("dark");
+        return;
+    }
+    const QString light = settings.value("appearance/light_theme").toString();
+    change_theme(light == "xp" || light == "macos" ? light : QStringLiteral("light"));
+}
+
 void main_window::change_theme(const QString &id)
 {
     LOG_INFO("changing theme to {}", id.toStdString());
+    auto settings = open_settings();
+    const QString light = id == "dark" ? current_theme().id : id;
+    if (light != "dark")
+    {
+        settings.setValue("appearance/light_theme", light);
+    }
     set_current_theme(id);
-    open_settings().setValue("appearance/theme", id);
+    settings.setValue("appearance/theme", current_theme().id);
+    for (auto *action : theme_group_->actions())
+    {
+        if (action->data().toString() == current_theme().id)
+        {
+            action->setChecked(true);
+            break;
+        }
+    }
     apply_theme();
     refresh_playlist_view();
     update_media_info_overlay();

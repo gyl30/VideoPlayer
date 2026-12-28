@@ -332,6 +332,8 @@ pub struct Library {
     pub history: History,
     pub order: Order,
     pub theme: String,
+    light_theme: String,
+    pub(crate) system_dark: Option<bool>,
     pub volume: u32,
     pub playlist_width: u32,
     #[cfg(target_os = "linux")]
@@ -355,6 +357,8 @@ impl Default for Library {
             history: History::default(),
             order: Order::Once,
             theme: "dark".into(),
+            light_theme: "light".into(),
+            system_dark: None,
             volume: DEFAULT_VOLUME,
             playlist_width: 260,
             #[cfg(target_os = "linux")]
@@ -371,6 +375,28 @@ impl Default for Library {
     }
 }
 impl Library {
+    pub(crate) fn choose_theme(&mut self, theme: &str) {
+        let light = if theme == "dark" { &self.theme } else { theme };
+        if matches!(light, "light" | "xp" | "macos") {
+            light.clone_into(&mut self.light_theme);
+        }
+        theme.clone_into(&mut self.theme);
+    }
+
+    // 仅在系统明暗变化时跟随，重复通知和同一模式下的重启保留手动选择。
+    pub(crate) fn follow_system_theme(&mut self, dark: bool) -> bool {
+        if self.system_dark == Some(dark) {
+            return false;
+        }
+        self.system_dark = Some(dark);
+        if dark {
+            self.choose_theme("dark");
+        } else if self.theme == "dark" {
+            self.theme.clone_from(&self.light_theme);
+        }
+        true
+    }
+
     pub fn rate(&self) -> f64 {
         self.rate
     }
@@ -399,6 +425,12 @@ impl Library {
         };
         if lib.lists.is_empty() {
             return Self::default();
+        }
+        if !matches!(lib.theme.as_str(), "dark" | "light" | "xp" | "macos") {
+            lib.theme = "dark".into();
+        }
+        if !matches!(lib.light_theme.as_str(), "light" | "xp" | "macos") {
+            lib.light_theme = "light".into();
         }
         lib.active = lib.active.min(lib.lists.len() - 1);
         lib.volume = lib.volume.min(100);
@@ -431,6 +463,48 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_theme_round_trip_survives_restart_and_duplicate_notifications() {
+        for theme in ["light", "xp", "macos"] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            fs::write(
+                dir.join("library.json"),
+                serde_json::json!({"theme": theme}).to_string(),
+            )
+            .unwrap();
+            let mut lib = Library::load(dir);
+            assert!(lib.follow_system_theme(true));
+            assert_eq!(lib.theme, "dark");
+            lib.save(dir).unwrap();
+            let mut lib = Library::load(dir);
+            assert!(!lib.follow_system_theme(true));
+            assert_eq!(lib.theme, "dark");
+            assert!(lib.follow_system_theme(false));
+            assert_eq!(lib.theme, theme);
+        }
+    }
+
+    #[test]
+    fn manual_theme_survives_until_the_next_system_change() {
+        let mut lib = Library::default();
+        lib.follow_system_theme(false);
+        assert_eq!(lib.theme, "light");
+        lib.choose_theme("xp");
+        lib.choose_theme("dark");
+        assert!(!lib.follow_system_theme(false));
+        assert_eq!(lib.theme, "dark");
+        lib.follow_system_theme(true);
+        lib.follow_system_theme(false);
+        assert_eq!(lib.theme, "xp");
+        lib.follow_system_theme(true);
+        lib.choose_theme("macos");
+        assert!(!lib.follow_system_theme(true));
+        assert_eq!(lib.theme, "macos");
+        lib.follow_system_theme(false);
+        assert_eq!(lib.theme, "macos");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn invalid_geometry_preserves_playlists_and_history() {

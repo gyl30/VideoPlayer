@@ -1,6 +1,7 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::{Path, PathBuf};
 
+mod appearance;
 mod inhibit;
 
 pub fn is_wayland(window: &(impl HasWindowHandle + ?Sized)) -> bool {
@@ -117,6 +118,7 @@ impl crate::Player {
 }
 
 pub struct Desktop {
+    pub(crate) appearance: Option<appearance::Appearance>,
     pub(crate) inhibitor: inhibit::Inhibitor,
     #[cfg(target_os = "linux")]
     window_id: Option<u32>,
@@ -130,6 +132,10 @@ pub struct Desktop {
     instance: Instance,
 }
 impl Desktop {
+    pub(crate) fn watch_appearance(&mut self) {
+        self.appearance = Some(appearance::Appearance::subscribe());
+    }
+
     pub fn new(_id: &str, dir: &Path, paths: &[PathBuf]) -> Self {
         // 转发进程必须先退出，不能接管已运行窗口的总线名。
         #[cfg(any(unix, windows))]
@@ -138,6 +144,7 @@ impl Desktop {
             std::process::exit(1)
         });
         Self {
+            appearance: None,
             inhibitor: Default::default(),
             #[cfg(any(unix, windows))]
             instance,

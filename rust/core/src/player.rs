@@ -86,7 +86,9 @@ impl Player {
             .skip(1)
             .filter_map(|p| library::argument(p.to_str()?))
             .collect();
-        Self::create(id, dir, paths)
+        let mut player = Self::create(id, dir, paths);
+        player.desktop.watch_appearance();
+        player
     }
     pub(crate) fn create(id: &str, dir: PathBuf, paths: Vec<PathBuf>) -> Self {
         let desktop = Desktop::new(id, &dir, &paths);
@@ -583,6 +585,16 @@ impl Player {
         }
     }
     pub fn tick(&mut self) {
+        // 菜单和模态窗口关闭后再切换，避免移动正在点击的控件。
+        if matches!(self.menu.panel, Panel::Closed | Panel::List)
+            && self.browser.is_none()
+            && self.dialog.is_none()
+            && let Some(appearance) = &self.desktop.appearance
+            && appearance.poll(&mut self.lib)
+        {
+            self.dirty = true;
+            self.persist();
+        }
         #[cfg(target_os = "linux")]
         if self.menu.panel == Panel::Help {
             self.poll_help_window();

@@ -214,6 +214,8 @@ pub(super) fn import(dir: &Path) -> Option<Library> {
     if matches!(theme.as_str(), "dark" | "light" | "xp" | "macos") {
         lib.theme = theme.to_string();
     }
+    lib.light_theme = get("appearance", "light_theme").to_string();
+    lib.system_dark = get("appearance", "system_dark").parse().ok();
     Some(lib)
 }
 
@@ -229,7 +231,11 @@ mod tests {
         std::fs::create_dir(&qt).unwrap();
         std::fs::write(
             qt.join("VideoPlayer.conf"),
-            r#"[playlists]
+            r#"[appearance]
+theme=dark
+light_theme=macos
+system_dark=true
+[playlists]
 order=a, b
 active=b
 a\name=甲
@@ -248,6 +254,10 @@ items\%252Fa.webm\playlist_id=b
         )
         .unwrap();
         let mut lib = Library::load(&dir);
+        assert_eq!(lib.theme, "dark");
+        assert!(!lib.follow_system_theme(true));
+        assert!(lib.follow_system_theme(false));
+        assert_eq!(lib.theme, "macos");
         assert_eq!(lib.order, Order::One);
         assert_eq!(lib.list().name, "乙");
         assert_eq!(
