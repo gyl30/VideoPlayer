@@ -190,6 +190,7 @@ add_executable(VideoPlayer
     playback_session.cpp
     play_order.cpp
     seek_slider.cpp
+    bounded_dialog.cpp
     shortcuts_help_dialog.cpp
     sleep_inhibitor.cpp
     main_window.cpp

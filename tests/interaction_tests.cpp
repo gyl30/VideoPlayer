@@ -1,9 +1,14 @@
 #include <QtTest>
 #include <QContextMenuEvent>
+#include <QDialog>
 #include <QHelpEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSlider>
 #include <QSplitter>
@@ -13,6 +18,7 @@
 #include "media_fixture.h"
 #include "main_window.h"
 #include "playlist_store.h"
+#include "shortcuts_help_dialog.h"
 #include "theme.h"
 
 class interaction_tests : public QObject
@@ -41,6 +47,8 @@ class interaction_tests : public QObject
     void playback_context_menu();
     void playback_menu_lists_actions();
     void playback_menu_toggles_match_shortcuts();
+    void shortcuts_help_search_and_navigation();
+    void shortcuts_help_stays_within_window();
     void media_info_tracks_playback();
     void starts_without_focused_button();
     void seek_focus_is_visible();
@@ -545,6 +553,92 @@ void interaction_tests::playback_menu_lists_actions()
     QCOMPARE(names, expected);
     QVERIFY(!menu->actions().at(1)->isEnabled());
     menu->close();
+}
+
+void interaction_tests::shortcuts_help_search_and_navigation()
+{
+    bool closed = false;
+    QTimer::singleShot(80, window_.get(), [&]()
+    {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto cleanup = qScopeGuard([dialog]() { dialog->reject(); });
+        auto *search = dialog->findChild<QLineEdit *>("shortcutSearch");
+        auto *list = dialog->findChild<QScrollArea *>("shortcutList");
+        auto *count = dialog->findChild<QLabel *>("shortcutCount");
+        auto *empty = dialog->findChild<QLabel *>("shortcutEmpty");
+        QVERIFY(search && list && count && empty);
+        QTRY_VERIFY(search->hasFocus());
+        QCOMPARE(count->text(), QString("19 项"));
+        const int width = search->width();
+        QTest::keyClick(search, Qt::Key_PageDown);
+        QTRY_VERIFY(list->verticalScrollBar()->value() > 0);
+        QTest::keyClick(search, Qt::Key_PageUp);
+        QTRY_COMPARE(list->verticalScrollBar()->value(), 0);
+        QTest::keyClick(search, Qt::Key_Tab);
+        QTRY_VERIFY(list->hasFocus());
+        QTest::keyClick(list, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(search->hasFocus());
+        for (const auto &query : {"Space", "ctrl + shift + s", "字幕提前", "F11", "右键菜单"})
+        {
+            search->setText(query);
+            QCOMPARE(count->text(), QString("1 项"));
+            QCOMPARE(search->width(), width);
+            QVERIFY(list->isVisible());
+            QCOMPARE(list->verticalScrollBar()->value(), 0);
+        }
+        search->setText("T");
+        QCOMPARE(count->text(), QString("2 项"));
+        search->setText("不存在的功能");
+        QVERIFY(empty->isVisible() && !list->isVisible());
+        search->clear();
+        QTRY_VERIFY(list->isVisible() && !empty->isVisible());
+        QCOMPARE(count->text(), QString("19 项"));
+        QTest::keyClick(search, Qt::Key_Escape);
+        closed = !dialog->isVisible();
+    });
+    show_shortcuts_help_dialog(window_.get());
+    QVERIFY(closed);
+}
+
+void interaction_tests::shortcuts_help_stays_within_window()
+{
+    window_->resize(1000, 650);
+    QTimer::singleShot(80, window_.get(), [&]()
+    {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto cleanup = qScopeGuard([dialog]() { dialog->reject(); });
+        auto *title = dialog->findChild<QWidget *>("dialogTitleBar");
+        auto *search = dialog->findChild<QLineEdit *>("shortcutSearch");
+        auto *list = dialog->findChild<QScrollArea *>("shortcutList");
+        QVERIFY(title && search && list);
+        const auto bounds = [this]() { return QRect(window_->mapToGlobal(QPoint()), window_->size()); };
+        QTRY_VERIFY(search->hasFocus());
+        const QRect initial = dialog->geometry();
+        QCOMPARE(initial.size(), QSize(640, 560));
+        QCOMPARE(initial.center(), bounds().center());
+        QTest::keyClick(search, Qt::Key_Minus, Qt::ControlModifier);
+        QTRY_VERIFY(dialog->width() < initial.width());
+        QTest::keyClick(search, Qt::Key_Equal, Qt::ControlModifier);
+        QTRY_COMPARE(dialog->geometry(), initial);
+        QTest::mouseDClick(title, Qt::LeftButton);
+        QTRY_COMPARE(dialog->geometry(), bounds());
+        QTRY_COMPARE(list->verticalScrollBar()->maximum(), 0);
+        QTest::mouseDClick(title, Qt::LeftButton);
+        QTRY_COMPARE(dialog->geometry(), initial);
+        dialog->resize(1, 1);
+        QTRY_COMPARE(dialog->size(), QSize(400, 280));
+        QTRY_VERIFY(list->verticalScrollBar()->maximum() > 0);
+        QCOMPARE(list->horizontalScrollBar()->maximum(), 0);
+        QTest::keyClick(search, Qt::Key_0, Qt::ControlModifier);
+        QTRY_COMPARE(dialog->geometry(), initial);
+        window_->resize(window_->minimumSize());
+        QTRY_VERIFY(bounds().contains(dialog->geometry()));
+        window_->move(window_->pos() + QPoint(100, 60));
+        QTRY_VERIFY(bounds().contains(dialog->geometry()));
+    });
+    show_shortcuts_help_dialog(window_.get());
 }
 
 void interaction_tests::media_info_tracks_playback()

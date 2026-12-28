@@ -147,13 +147,19 @@ def check_panels(name, win, props, snap):
     def dialog_visible(image):
         return max(image.getpixel((555, 300))) < 55 and min(image.getpixel((875, 470))) > 120
 
+    # Qt 的搜索框固定在分组列表上方，Rust 前端仍使用原来的表格。
+    if name == "cpp":
+        bar_x, track, start, after_wheel, length = 810, range(140, 590), 143, 175, 248
+    else:
+        bar_x, track, start, after_wheel, length = 755, range(160, 532), 163, 225, 224
+
     def check_thumb(image, top):
-        rows = [y for y in range(160, 532) if min(image.getpixel((755, y))) > 55]
-        check(rows and abs(rows[0] - top) <= 1 and abs(len(rows) - 224) <= 1,
+        rows = [y for y in track if min(image.getpixel((bar_x, y))) > 55]
+        check(rows and abs(rows[0] - top) <= 1 and abs(len(rows) - length) <= 1,
               f"{name} 帮助滚动条起点或长度错误 {rows[:1]} {len(rows)}")
 
     help_open = wait(lambda: snap("help"), dialog_visible)
-    check_thumb(help_open, 163)
+    check_thumb(help_open, start)
     xdo("mousemove", "--window", win.id, 540, 334, "sleep", ".15", "click", 5)
     table = (260, 165, 730, 515)
 
@@ -161,7 +167,7 @@ def check_panels(name, win, props, snap):
         changed = ImageChops.difference(help_open.crop(table), image.crop(table)).convert("L")
         return dialog_visible(image) and sum(changed.histogram()[30:]) > 500
 
-    check_thumb(wait(lambda: snap("help-scroll"), scrolled), 225)
+    check_thumb(wait(lambda: snap("help-scroll"), scrolled), after_wheel)
     xdo("mousemove", "--window", win.id, 500, 615, "sleep", ".2", "click", 1)
     check(dialog_visible(snap("help-modal")) and props.Get(interface, "PlaybackStatus") == "Paused",
           f"{name} 帮助窗口未拦截底栏播放按钮")
@@ -219,14 +225,16 @@ def check_tree_scroll(name, win, props, status, clips, snap):
 def check_help_window(name, win, props, snap):
     open_help(win)
     wait(lambda: snap("help-center"), lambda im: max(im.getpixel((550, 300))) < 55)
-    xdo("mousemove", "--window", win.id, 403, 139, "sleep", ".2", "mousedown", 1, "sleep", ".25")
+    title_y = 67 if name == "cpp" else 139
+    xdo("mousemove", "--window", win.id, 403, title_y, "sleep", ".2", "mousedown", 1, "sleep", ".25")
     for x in [433, 473, 523]:
-        xdo("mousemove", "--window", win.id, x, 139, "sleep", ".13")
+        xdo("mousemove", "--window", win.id, x, title_y, "sleep", ".13")
     xdo("mouseup", 1)
     moved = wait(lambda: snap("help-moved"),
                  lambda im: min(im.getpixel((290, 360))) > 100 and max(im.getpixel((840, 360))) < 60)
     edges = [x for x in range(1000) if max(moved.getpixel((x, 360))) < 60]
-    check(edges and abs(edges[0] - 360) <= 2 and abs(edges[-1] - 879) <= 2,
+    left, right = (300, 939) if name == "cpp" else (360, 879)
+    check(edges and abs(edges[0] - left) <= 2 and abs(edges[-1] - right) <= 2,
           f"{name} 拖动帮助窗口后边界错误 {edges[:1]} {edges[-1:]}")
     xdo("key", "alt+F4")
     sleep(.5)
@@ -398,8 +406,11 @@ def check_interaction(name, win, player, props, status, snap):
     xdo("key", "Next")
     after = snap("help-next")
     table = (260, 170, 735, 500)
-    check(not ImageChops.difference(before.crop(table), after.crop(table)).getbbox(),
-          f"{name} PageDown 改变了无焦点帮助表")
+    changed = ImageChops.difference(before.crop(table), after.crop(table)).getbbox()
+    if name == "cpp":
+        check(changed, "搜索框聚焦时 PageDown 未滚动快捷键列表")
+    else:
+        check(not changed, f"{name} PageDown 改变了无焦点帮助表")
     player.Next()
     sleep(.25)
     paused()

@@ -430,10 +430,25 @@ QDialog QListWidget::item:selected {
     color: #ffffff;
 }
 
-QDialog QTableWidget {
-    background: #ffffff;
+QDialog QScrollArea#shortcutList:focus {
+    border-left-color: #316ac5;
+}
+
+QDialog QScrollArea#shortcutList QLabel,
+QDialog QLabel#shortcutCount,
+QDialog QLabel#shortcutEmpty {
     color: #000000;
-    gridline-color: #d8d5c5;
+}
+
+QDialog QScrollArea#shortcutList QLabel#shortcutHeading {
+    color: #003c9a;
+    border-bottom-color: #c9c5b5;
+}
+
+QDialog QScrollArea#shortcutList QLabel#shortcutKey {
+    background: #fffef9;
+    border-color: #8b98a6;
+    border-radius: 2px;
 }
 
 /* 菜单 */

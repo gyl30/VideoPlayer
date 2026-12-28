@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""将帮助框拖出主窗口，并在所有前端复用 Qt 的菜单与帮助框操作坐标。"""
+"""检查帮助框拖动和缩放边界，以及各前端的菜单和帮助框操作。"""
 import argparse
 import os
 from pathlib import Path
@@ -72,15 +72,31 @@ def verify(name, folder, screen, bus, sample):
 
         help_win = wait(dialog)
         pos = lambda: root.translate_coords(help_win, 0, 0)
-        wait(pos, lambda p: abs(p.x - 270) <= 2 and abs(p.y - 155) <= 2)
+        width, height = (640, 560) if name == "cpp" else (520, 420)
+        cx, cy = 30 + (1000 - width) // 2, 40 + (650 - height) // 2
+        wait(pos, lambda p: abs(p.x - cx) <= 2 and abs(p.y - cy) <= 2)
         box = help_win.get_geometry()
-        check((box.width, box.height) == (520, 420), f"{name} 帮助尺寸错误")
-        xdo("mousemove", 420, 176, "sleep", ".25", "mousedown", 1, "sleep", ".25")
+        check((box.width, box.height) == (width, height), f"{name} 帮助尺寸错误")
+        xdo("mousemove", 420, cy + 21, "sleep", ".25", "mousedown", 1, "sleep", ".25")
         for x in range(470, 921, 50):
-            xdo("mousemove", x, 176, "sleep", ".065")
+            xdo("mousemove", x, cy + 21, "sleep", ".065")
         xdo("mouseup", 1)
-        moved = wait(pos, lambda p: abs(p.x - 770) <= 2 and abs(p.y - 155) <= 2)
+        right = 1030 - width if name == "cpp" else cx + 500
+        moved = wait(pos, lambda p: abs(p.x - right) <= 2 and abs(p.y - cy) <= 2)
         wait(lambda: root.translate_coords(win, 0, 0), lambda p: p.x == 30 and p.y == 40)
+        if name == "cpp":
+            def resize_corner(x, y, expected):
+                box = help_win.get_geometry()
+                xdo("mousemove", moved.x + box.width - 3, moved.y + box.height - 3,
+                    "sleep", ".1", "mousedown", 1, "sleep", ".1",
+                    "mousemove", x, y, "sleep", ".15", "mouseup", 1)
+                wait(help_win.get_geometry, lambda b: (b.width, b.height) == expected)
+                origin = pos()
+                check((origin.x, origin.y) == (moved.x, moved.y), "拖动右下角时左上角移动")
+
+            resize_corner(1300, 850, (1030 - moved.x, 690 - moved.y))
+            # 缩回 Rust 帮助框尺寸，再比较两张截图。
+            resize_corner(moved.x + 517, moved.y + 417, (520, 420))
         xdo("mousemove", 1330, 850)
         sleep(.35)
         pixels = root.get_image(moved.x, moved.y, 520, 420, X.ZPixmap, 0xffffff)
@@ -96,7 +112,8 @@ def verify(name, folder, screen, bus, sample):
         xdo("mousemove", moved.x + 498, moved.y + 22, "sleep", ".2", "click", 1)
         wait(lambda: dialog() is None)
         check(status() == "Paused", f"{name} 关闭弹窗后暂停状态丢失")
-        print(name, "帮助框右边界超出主窗口 260 像素，关闭后保持暂停", flush=True)
+        result = "帮助框移动和缩放均在主窗口内" if name == "cpp" else "帮助框右边界超出主窗口 260 像素"
+        print(name, result, "关闭后保持暂停", flush=True)
 
         def snap(tag):
             sleep(.3)

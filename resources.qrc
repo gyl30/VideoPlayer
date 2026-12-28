@@ -1,6 +1,7 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource prefix="/">
     <file alias="icons/computer.svg">icons/computer.svg</file>
+    <file alias="icons/search.svg">icons/search.svg</file>
     <file alias="icons/view-details.svg">icons/view-details.svg</file>
     <file alias="icons/view-list.svg">icons/view-list.svg</file>
     <file alias="icons/folder-add.svg">icons/folder-add.svg</file>

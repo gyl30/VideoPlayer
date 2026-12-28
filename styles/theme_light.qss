@@ -281,10 +281,25 @@ QDialog QListWidget::item:selected {
     color: #1a1a1a;
 }
 
-QDialog QTableWidget {
-    background: #ffffff;
+QDialog QScrollArea#shortcutList:focus {
+    border-left-color: #07843f;
+}
+
+QDialog QScrollArea#shortcutList QLabel,
+QDialog QLabel#shortcutCount,
+QDialog QLabel#shortcutEmpty {
     color: #1a1a1a;
-    gridline-color: #e1e4e7;
+}
+
+QDialog QScrollArea#shortcutList QLabel#shortcutHeading {
+    color: #076938;
+    border-bottom-color: #dce2e6;
+}
+
+QDialog QScrollArea#shortcutList QLabel#shortcutKey {
+    background: #f1f4f6;
+    border-color: #bbc4cc;
+    border-radius: 5px;
 }
 
 QDialog QPushButton,

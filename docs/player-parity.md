@@ -10,7 +10,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 窗口恢复 | X11 下对照 Qt 和 11 个前端，检查首次居中、移动缩放后重启、最大化重启并还原 | `python3 scripts/check-window-chrome.py --restore` |
 | 窗口与控制栏 | Qt 和 11 个 Rust 前端，检查文件名、指针预览、A–B 标记、全屏控制栏悬停和移开、拖动中及释放后的播放位置 | `python3 scripts/check-player-ui.py` |
 | 倍速和历史菜单 | Qt 和 11 个 Rust 前端，单击第 5 档后回读 1.5 倍速，悬停历史路径时核对清空操作仍可见 | `python3 scripts/check-player-ui.py --menus` |
-| 快捷键说明和子菜单 | 在 1000×650 主窗口上把帮助框向右拖动 500 像素，右边界超出主窗口 260 像素。关闭后仍为暂停。所有前端使用 Qt 的坐标检查滚动、底栏拦截、列表循环和菜单末行 | `python3 scripts/check-qt-panels.py` |
+| 快捷键说明和子菜单 | 在 1000×650 主窗口上向右拖动 500 像素。Qt 帮助框停在主窗口右侧，拖动右下角也不能越界。Rust 帮助框右边界超出主窗口 260 像素。检查关闭后保持暂停、滚动、底栏拦截、列表循环和菜单末行 | `python3 scripts/check-qt-panels.py` |
 | Floem 原生 Wayland 光标 | 在 Cage 下检查静止隐藏、移动恢复、再次隐藏和退出全屏恢复的协议请求 | `bash scripts/check-floem-wayland-cursor.sh` |
 | 移动和关闭帮助窗口 | 将帮助窗口向右拖动 120 像素，检查左右边界，按 Alt+F4 后确认播放器仍保持暂停 | `python3 scripts/check-player-ui.py --help-window` |
 | 长列表滚动 | 在 40 个文件的列表内滚动三行、拖到末尾，检查滚动前后的曲目和暂停状态，再双击末项并回读播放路径 | `python3 scripts/check-player-ui.py --tree-scroll` |
