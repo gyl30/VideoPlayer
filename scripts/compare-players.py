@@ -79,7 +79,7 @@ def check(ok, detail):
         raise RuntimeError(detail)
 
 
-def window_for(pid, screen):
+def window_for(pid, screen, size=(1000, 650)):
     def windows():
         result = sp.run(
             ["xdotool", "search", "--onlyvisible", "--pid", str(pid)],
@@ -87,7 +87,7 @@ def window_for(pid, screen):
         )
         return result.stdout.split()
     window = screen.create_resource_object("window", int(await_value(windows)[-1]))
-    window.configure(width=1000, height=650)
+    window.configure(width=size[0], height=size[1])
     screen.sync()
     return window
 

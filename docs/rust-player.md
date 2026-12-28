@@ -191,6 +191,28 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 - 后退一帧优先使用局部时间轴上的上一帧。无法建立时间轴时先尝试跳到当前画面起点前 2 毫秒，缺少画面时间戳时才按标称帧率估算。
 - 原生 Wayland 上不支持的置顶请求会回滚并显示提示。Makepad 需要 X11 或 XWayland。X11 下，10 个前端在全屏时按 Alt+F4 都会返回普通窗口，桌面播放器接口的退出命令会关闭应用。输入法、读屏和桌面集成能力随框架而异。
 
+## 实际窗口的播放基准
+
+在 Linux 仓库根目录运行。需要 Xvfb、Compiz、xdotool、python3-dbus、python3-xlib 和 GStreamer 的 VP8 编码插件。基准脚本使用隔离的 X11 桌面和 D-Bus 会话。以下命令测量 GTK4 发布版。
+
+```sh
+cargo build --release --locked -p player-gtk4
+python3 scripts/benchmark-playback.py --fps 60 target/release/player-gtk4
+python3 scripts/benchmark-playback.py --fps 24 target/release/player-gtk4
+```
+
+比较两版时，把旧版本的可执行文件放在单独目录中，保留文件名 `player-gtk4`。将两个路径按旧版、新版的顺序传给脚本。每版先预热一次，默认交替测量五轮，每轮输出一行 JSON。脚本在标准错误流打印样片和窗口日志所在的临时目录。
+
+- 样片为无音轨的 1080p VP8，黑白竖条记录帧号。脚本在 1080×680 窗口中采样三秒。`visible_fps` 是每秒观察到的帧号变化次数。`advanced` 是这段时间内源视频推进的帧数。脚本检查推进速度和采样频率，采样间隔内的短暂画面仍可能漏计。
+- `cpu_pct` 统计播放进程的 CPU 时间，单核满载记为 100%。`paused_pct` 测量暂停后两秒内的占用。`rss_mib` 读取播放结束前的进程常驻内存。这些数据不包括桌面合成器。
+- `startup_ms` 从启动进程计到检测出样片标记，包含窗口创建和调整尺寸。`seek_ms` 从暂停时发出 MPRIS 跳转计到画面显示第七秒的目标帧。脚本也会核对播放位置。
+
+万条列表的保存开销可单独测量。测试覆盖临时文件写入、刷新缓冲区和替换原文件，计时后回读全部路径、选中项和进度。
+
+```sh
+cargo test --locked -p player-core library::tests::save_large_playlist -- --ignored --exact --nocapture
+```
+
 ## 离线解码与渲染基准
 
 下列命令生成 180 帧无音轨的 1080p VP8 测试视频。需要安装 GStreamer 工具和 VP8 编码插件。
