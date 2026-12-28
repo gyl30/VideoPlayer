@@ -27,6 +27,7 @@ class interaction_tests : public QObject
     void fullscreen_controls_hide_when_idle();
     void fullscreen_controls_stay_while_focused();
     void fullscreen_returns_controls();
+    void fullscreen_keeps_window_and_layout();
     void fullscreen_playlist_slides_in();
     void playlist_width_is_remembered();
     void edge_cursor_is_restored();
@@ -59,7 +60,6 @@ class interaction_tests : public QObject
     QTemporaryDir directory_;
     QString video_path_;
     std::unique_ptr<main_window> window_;
-    // 全屏时控制栏不再属于主窗口，提前记下。
     QWidget *panel_ = nullptr;
     QWidget *video_ = nullptr;
 };
@@ -124,8 +124,8 @@ void interaction_tests::enter_fullscreen()
 {
     play();
     QTest::keyClick(window_.get(), Qt::Key_F);
-    QVERIFY(!window_->isVisible());
-    QVERIFY(video_->window() != window_.get());
+    QVERIFY(window_->isFullScreen());
+    QCOMPARE(video_->window(), window_.get());
 }
 
 void interaction_tests::empty_state_follows_playback()
@@ -147,10 +147,10 @@ void interaction_tests::double_click_toggles_fullscreen()
 {
     play();
     double_click_video();
-    QTRY_VERIFY(!window_->isVisible());
+    QTRY_VERIFY(window_->isFullScreen());
     QVERIFY(video_->isVisible());
     double_click_video();
-    QTRY_VERIFY(window_->isVisible());
+    QTRY_VERIFY(!window_->isFullScreen());
     QCOMPARE(video_->window(), window_.get());
 }
 
@@ -158,7 +158,7 @@ void interaction_tests::double_click_without_video_is_ignored()
 {
     double_click_video();
     QTest::qWait(100);
-    QVERIFY(window_->isVisible());
+    QVERIFY(window_->isVisible() && !window_->isFullScreen());
 }
 
 void interaction_tests::fullscreen_controls_hide_when_idle()
@@ -203,10 +203,47 @@ void interaction_tests::fullscreen_returns_controls()
     QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 5000);
 
     QTest::keyClick(video_->window(), Qt::Key_F);
-    QVERIFY(window_->isVisible());
+    QVERIFY(window_->isVisible() && !window_->isFullScreen());
     QCOMPARE(panel_->window(), window_.get());
     QVERIFY(panel_->isVisible());
     QTRY_COMPARE(panel_->geometry(), geometry);
+}
+
+void interaction_tests::fullscreen_keeps_window_and_layout()
+{
+    play();
+    window_->resize(740, 480);
+    QCoreApplication::processEvents();
+    const QRect normal = window_->geometry();
+    const WId id = window_->winId();
+    const QWidget *parent = video_->parentWidget();
+    const auto *title = child("titleBar");
+    QVERIFY(title);
+    for (const bool maximized : {false, true})
+    {
+        if (maximized)
+        {
+            window_->showMaximized();
+            QTRY_VERIFY(window_->isMaximized());
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            QTest::keyClick(window_.get(), Qt::Key_F11);
+            QVERIFY(window_->isFullScreen());
+            QVERIFY(window_->isVisible() && !title->isVisible());
+            QCOMPARE(window_->winId(), id);
+            QCOMPARE(video_->window(), window_.get());
+            QCOMPARE(video_->parentWidget(), parent);
+            QTRY_COMPARE(video_->size(), window_->size());
+            QTest::keyClick(window_.get(), Qt::Key_Escape);
+            QVERIFY(!window_->isFullScreen());
+            QCOMPARE(window_->isMaximized(), maximized);
+            QCOMPARE(window_->winId(), id);
+            QVERIFY(title->isVisible() && panel_->isVisible());
+        }
+        window_->showNormal();
+        QTRY_COMPARE(window_->geometry(), normal);
+    }
 }
 
 void interaction_tests::fullscreen_playlist_slides_in()
@@ -345,12 +382,12 @@ void interaction_tests::playback_context_menu()
     QVERIFY(fullscreen->isEnabled());
     QTest::keyClick(menu, Qt::Key_Down);
     QTest::keyClick(menu, Qt::Key_Return);
-    QTRY_VERIFY(!window_->isVisible());
+    QTRY_VERIFY(window_->isFullScreen());
     QCOMPARE(open_context_menu(video_), menu);
     QCOMPARE(fullscreen->text(), QString("退出全屏\tF11"));
     QTest::keyClick(menu, Qt::Key_Down);
     QTest::keyClick(menu, Qt::Key_Return);
-    QTRY_VERIFY(window_->isVisible());
+    QTRY_VERIFY(!window_->isFullScreen());
     QCOMPARE(fullscreen->text(), QString("全屏\tF11"));
 }
 
@@ -453,7 +490,8 @@ void interaction_tests::seek_shows_hovered_time()
     QVERIFY(!tip->isVisible());
 
     QTest::keyClick(window_.get(), Qt::Key_F);
-    QVERIFY(slider->window() != window_.get());
+    QVERIFY(window_->isFullScreen());
+    QCOMPARE(slider->window(), window_.get());
     QLabel *fullscreen_tip = hover(0.25);
     QVERIFY(fullscreen_tip != nullptr && fullscreen_tip->isVisible());
     QCOMPARE(fullscreen_tip->text(), QString("00:00:15"));
@@ -565,7 +603,7 @@ void interaction_tests::window_stays_on_top()
     // 进出全屏后仍然置顶，且没有重建窗口。
     enter_fullscreen();
     double_click_video();
-    QTRY_VERIFY(window_->isVisible());
+    QTRY_VERIFY(!window_->isFullScreen());
     QVERIFY(window_->windowHandle()->flags().testFlag(Qt::WindowStaysOnTopHint));
     QCOMPARE(window_->winId(), id);
 }

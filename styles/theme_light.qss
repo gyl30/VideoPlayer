@@ -60,7 +60,7 @@ QFrame#playlistPanel {
     background: #f7f8f9;
 }
 
-QWidget#videoFullscreenWindow QFrame#playlistPanel {
+QWidget#rootWidget > QFrame#playlistPanel {
     border-left: 1px solid #e1e4e7;
 }
 

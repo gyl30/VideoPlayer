@@ -509,10 +509,16 @@ void player_tests::window_interaction()
     const QString screenshot = directory_.filePath("frame.png");
     QVERIFY(surface->capture_frame().save(screenshot));
     QCOMPARE(QImage(screenshot).size(), QSize(64, 48));
-    QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_fullscreen", Qt::DirectConnection));
-    QVERIFY(surface->window() != &window);
-    QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_fullscreen", Qt::DirectConnection));
-    QCOMPARE(surface->window(), &window);
+    const QPointer<QOpenGLContext> context = surface->context();
+    for (bool fullscreen : {true, false, true, false})
+    {
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_fullscreen", Qt::DirectConnection));
+        QCoreApplication::processEvents();
+        QCOMPARE(window.isFullScreen(), fullscreen);
+        QCOMPARE(surface->window(), &window);
+        QVERIFY(context && context->isValid());
+        QCOMPARE(surface->context(), context.data());
+    }
     QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_playlist", Qt::DirectConnection));
     QVERIFY(window.findChild<QWidget *>("playlistPanel")->isVisible());
     window.resize(960, 480);

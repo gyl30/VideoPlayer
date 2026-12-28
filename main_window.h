@@ -71,6 +71,7 @@ class main_window : public QMainWindow
     void subtitle_delay_changed(int delay_ms);
 
    protected:
+    void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
@@ -111,10 +112,10 @@ class main_window : public QMainWindow
     void apply_theme();
     // 按主题排列窗口按钮和标题。
     void arrange_title_bar();
-    // 主题的窗口边框，最大化时不显示。
+    // 最大化和全屏时隐藏主题边框。
     void update_window_frame();
     void create_timers();
-    void install_playback_shortcuts(QWidget *target);
+    void install_playback_shortcuts();
     void setup_accessibility();
     void install_event_filters();
 
@@ -127,12 +128,7 @@ class main_window : public QMainWindow
     static Qt::CursorShape cursor_shape_for_edges(Qt::Edges edges);
     void set_resize_cursor(QWidget *widget, Qt::CursorShape shape);
     void clear_resize_cursor();
-    bool is_video_fullscreen() const;
-    // 对话框、提示和菜单应附着的窗口，全屏时为全屏窗口。
-    QWidget *current_window();
-    void create_fullscreen_window();
-    void enter_video_fullscreen();
-    void leave_fullscreen_window();
+    void update_fullscreen_layout(bool fullscreen);
     void exit_video_fullscreen();
     void restore_persistent_state();
     void save_persistent_state();
@@ -254,8 +250,7 @@ class main_window : public QMainWindow
     empty_state *empty_state_ = nullptr;
     audio_placeholder *audio_placeholder_ = nullptr;
 
-    // 首次全屏时创建。
-    QWidget *video_fullscreen_window_ = nullptr;
+    // 仅在全屏期间管理浮动控制栏和播放列表。
     std::unique_ptr<fullscreen_controls> fullscreen_controls_;
 
     QFrame *playlist_panel_ = nullptr;
@@ -305,12 +300,10 @@ class main_window : public QMainWindow
     QTimer *title_scroll_timer_ = nullptr;
     QTimer *playlist_scrollbar_hide_timer_ = nullptr;
 
-    bool closing_ = false;
     bool dragging_title_bar_ = false;
     QPoint drag_start_global_pos_;
     QPoint drag_start_window_pos_;
     int drag_press_window_x_ = 0;
-    QRect fullscreen_restore_geometry_;
     bool fullscreen_restore_maximized_ = false;
     bool fullscreen_restore_playlist_ = false;
     // 光标靠近窗口边缘时临时改过光标的控件，以及它原来自带的光标。

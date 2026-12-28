@@ -31,8 +31,8 @@ fullscreen_controls::fullscreen_controls(QWidget *window, QWidget *panel, QWidge
             });
     connect(&drawer_animation_, &QVariantAnimation::finished, this, [this]() { drawer_->setVisible(drawer_open_ && panel_->isVisible()); });
 
-    drawer_->setParent(window_);
-    panel_->setParent(window_);
+    drawer_->setParent(panel_->parentWidget());
+    panel_->raise();
     place_controls();
     show_controls();
     // 鼠标可能位于任意子控件上，在应用层统一观察。

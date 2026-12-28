@@ -1,6 +1,5 @@
 QMainWindow,
-QWidget#rootWidget,
-QWidget#videoFullscreenWindow {
+QWidget#rootWidget {
     background: #111111;
     color: #f2f2f2;
     font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -122,6 +121,10 @@ QSplitter#contentWidget::handle:hover {
 
 QFrame#playlistPanel {
     background: #191c21;
+}
+
+QWidget#rootWidget > QFrame#playlistPanel {
+    border-left: 1px solid #2a3038;
 }
 
 QWidget#playlistHeaderGroup {

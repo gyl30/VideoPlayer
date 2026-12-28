@@ -607,7 +607,7 @@ void playlist_ui_tests::fullscreen_requires_video()
     for (const Qt::Key key : {Qt::Key_F, Qt::Key_F11})
     {
         QTest::keyClick(window_.get(), key);
-        QVERIFY(window_->isVisible());
+        QVERIFY(window_->isVisible() && !window_->isFullScreen());
     }
 }
 
@@ -617,17 +617,17 @@ void playlist_ui_tests::fullscreen_can_always_exit()
     open_window();
     play_selected();
     QTest::keyClick(window_.get(), Qt::Key_F);
-    QVERIFY(!window_->isVisible());
+    QVERIFY(window_->isFullScreen());
 
     action("仅音频")->trigger();
     trigger("on_stop_pressed");
     QTRY_VERIFY(QApplication::activeWindow() != nullptr);
     QWidget *fullscreen = QApplication::activeWindow();
-    QVERIFY(fullscreen != window_.get());
+    QCOMPARE(fullscreen, window_.get());
     auto *exit = action("退出全屏\tF11");
     QVERIFY(exit && exit->isEnabled());
     QTest::keyClick(fullscreen, Qt::Key_F);
-    QVERIFY(window_->isVisible());
+    QVERIFY(window_->isVisible() && !window_->isFullScreen());
 }
 
 void playlist_ui_tests::audio_shows_placeholder()

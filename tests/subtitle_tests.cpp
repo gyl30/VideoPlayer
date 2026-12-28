@@ -524,7 +524,7 @@ void subtitle_tests::fullscreen_controls_do_not_cover_subtitle()
     QTRY_COMPARE(shown_text(), QString("second"));
     const QPointer<QWidget> panel = window_->findChild<QWidget *>("controlPanel");
     QTest::keyClick(window_.get(), Qt::Key_F);
-    QVERIFY(!window_->isVisible());
+    QVERIFY(window_->isFullScreen());
     QVERIFY(panel->isVisible());
     const auto bottom = [this]() { return overlay()->mapTo(overlay()->window(), overlay()->rect().bottomLeft()).y(); };
     QTRY_VERIFY(bottom() < panel->geometry().top());

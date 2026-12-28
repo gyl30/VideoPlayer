@@ -16,6 +16,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 长列表滚动 | 在 40 个文件的列表内滚动三行、拖到末尾，检查滚动前后的曲目和暂停状态，再双击末项并回读播放路径 | `python3 scripts/check-player-ui.py --tree-scroll` |
 | 列表操作 | Qt 和 11 个 Rust 前端在同一坐标双击列表名折叠、展开，单击第二项保持暂停，停止重播仍为第一项，再双击第二项并核对播放路径 | `python3 scripts/check-player-ui.py --playlist` |
 | 纯音频 | Qt 和 11 个 Rust 前端播放静音 Opus 样片，检查音乐图标、标题和提示的垂直位置及水平居中 | `python3 scripts/check-player-ui.py --audio` |
+| Qt 全屏切换 | 原窗口切换全屏，检查视频控件所属窗口和 OpenGL 上下文不变，退出后恢复普通或最大化状态 | `xvfb-run -a env QT_QPA_PLATFORM=xcb SDL_AUDIODRIVER=dummy build/tests/player_tests window_interaction`、`fullscreen_keeps_window_and_layout` |
 | 全屏关闭 | X11 下检查 Qt 和 11 个 Rust 前端通过 Alt+F4 返回 1000×650 可见窗口，保持暂停在第 12 秒，用 F 再次进入全屏后通过 MPRIS 退出 | `python3 scripts/check-player-ui.py --close-fullscreen` |
 | 桌面打开文件 | 检查桌面文件标识、打开本地文件时从最小化恢复、同一文件的曲目标识，以及帮助窗口关闭后处理 MPRIS 和第二实例的打开请求 | `python3 scripts/check-player-ui.py --launch` |
 | MPRIS 桌面控制 | Qt 和 11 个 Rust 前端，核对倍速、音量、循环与随机、跳转、全屏和暂停的回读值与变更通知 | `python3 scripts/check-player-ui.py --mpris` |

@@ -186,7 +186,8 @@ void preview_tests::hover_shows_picture()
     QVERIFY(!preview()->isVisible());
 
     QTest::keyClick(window_.get(), Qt::Key_F);
-    QVERIFY(slider_->window() != window_.get());
+    QVERIFY(window_->isFullScreen());
+    QCOMPARE(slider_->window(), window_.get());
     hover(0.2);
     QTRY_VERIFY(preview()->isVisible() && color().red() > 200);
     QVERIFY(QMetaObject::invokeMethod(window_.get(), "on_stop_pressed", Qt::DirectConnection));
