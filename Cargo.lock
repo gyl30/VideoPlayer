@@ -10047,6 +10047,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "dioxus",
+ "glib 0.18.5",
  "player-core",
  "player-x11",
  "serde",

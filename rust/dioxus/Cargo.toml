@@ -8,8 +8,11 @@ publish = false
 base64 = "0.22"
 player-core = { path = "../core" }
 dioxus = { version = "0.7", default-features = false, features = ["desktop", "minimal", "document"] }
-tokio = { version = "1", features = ["time"] }
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.18"
 player-x11 = { path = "../x11" }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tokio = { version = "1", features = ["time"] }

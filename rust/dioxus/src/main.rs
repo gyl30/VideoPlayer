@@ -20,6 +20,18 @@ fn main() {
         .launch(app);
 }
 
+#[cfg(target_os = "linux")]
+fn use_player_loop<F: Future<Output = ()> + 'static>(start: impl FnOnce() -> F) {
+    // 最小化后 WebKit 可能暂停确认 DOM 更新，媒体命令仍须由桌面事件循环处理。
+    dioxus::core::use_hook_with_cleanup(
+        || std::rc::Rc::new(glib::MainContext::default().spawn_local(start())),
+        |task| task.abort(),
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+use dioxus::prelude::use_future as use_player_loop;
+
 fn app() -> Element {
     let mut player = use_signal(|| Player::new("dioxus"));
     let mut state = use_signal(|| player.peek().state().clone());
@@ -49,7 +61,7 @@ fn app() -> Element {
         responder.respond(response);
     });
 
-    use_future(move || {
+    use_player_loop(move || {
         let window = window.clone();
         async move {
             window.set_title(&state.peek().window_title());
@@ -59,9 +71,17 @@ fn app() -> Element {
                     .map_err(|e| eprintln!("初始化拖放失败 {e}"))
                     .ok()
             });
-            let mut timer = tokio::time::interval(Duration::from_millis(33));
-            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let period = Duration::from_millis(33);
+            #[cfg(not(target_os = "linux"))]
+            let mut timer = {
+                let mut timer = tokio::time::interval(period);
+                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                timer
+            };
             loop {
+                #[cfg(target_os = "linux")]
+                glib::timeout_future(period).await;
+                #[cfg(not(target_os = "linux"))]
                 timer.tick().await;
                 let snapshot = {
                     let mut session = player.write();
