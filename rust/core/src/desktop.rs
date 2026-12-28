@@ -76,6 +76,20 @@ pub fn x11_id(window: &(impl HasWindowHandle + ?Sized)) -> Option<u32> {
 }
 
 impl crate::Player {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn help_parent(&self) -> Option<u32> {
+        self.desktop
+            .window_id
+            .filter(|_| !self.desktop.frontend_help)
+    }
+
+    pub fn use_frontend_help(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.desktop.frontend_help = true;
+        }
+    }
+
     pub fn attach_winit_window(&mut self, id: Option<u32>) {
         #[cfg(target_os = "linux")]
         if self.desktop.window_id == id {
@@ -141,6 +155,8 @@ pub struct Desktop {
     #[cfg(target_os = "linux")]
     window_id: Option<u32>,
     #[cfg(target_os = "linux")]
+    frontend_help: bool,
+    #[cfg(target_os = "linux")]
     tracker: Option<player_x11::WindowTracker>,
     #[cfg(target_os = "linux")]
     pub service: Option<crate::mpris::Service>,
@@ -160,6 +176,8 @@ impl Desktop {
             instance,
             #[cfg(target_os = "linux")]
             window_id: None,
+            #[cfg(target_os = "linux")]
+            frontend_help: false,
             #[cfg(target_os = "linux")]
             tracker: None,
             #[cfg(target_os = "linux")]

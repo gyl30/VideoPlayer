@@ -51,6 +51,7 @@ pub struct Layout {
     surface_width: f64,
     surface_height: f64,
     rows_top: f64,
+    separators: [Option<usize>; 2],
     row: f64,
     top: f64,
     offset: f64,
@@ -73,17 +74,14 @@ impl Layout {
             return Self::help_dialog(p, width, height);
         }
         let split = menu.panel.is_playlist() && !p.state.fullscreen;
-        let popup = matches!(
-            menu.panel,
-            Panel::Main | Panel::OpenMedia | Panel::Speed | Panel::History
-        ) || menu.panel.is_submenu();
+        let popup = menu.panel.is_popup();
         let side = menu
             .main
             .as_deref()
             .filter(|_| Self::side_fits(width, menu.panel));
         let rows_top = match menu.panel {
             Panel::List => 52.,
-            _ if popup && (!menu.nested() || side.is_some()) => 8.,
+            _ if popup && (!menu.nested() || side.is_some()) => Self::PADDING,
             _ => 44.,
         };
         let w = width.min(match menu.panel {
@@ -91,18 +89,25 @@ impl Layout {
             panel if panel.is_playlist() => p.lib.playlist_width as f64,
             Panel::Main => Self::MAIN_WIDTH,
             Panel::Speed | Panel::OpenMedia => 174.,
-            Panel::History => 340.,
+            Panel::History => menu.history_width.max(174.),
             _ if popup => Self::submenu_width(menu.panel),
             _ => 340.,
         });
         let row = match (popup, height) {
             _ if menu.panel == Panel::List => 34.,
-            (true, h) if h >= 440. => 34.,
+            (true, h) if h >= 440. && menu.panel == Panel::Main => 29.,
+            (true, h) if h >= 440. => 32.,
             (false, h) if h >= 540. => 32.,
             _ => 27.,
         };
         let count = menu.rows_cache.as_ref().map_or(1, |rows| rows.len().max(1));
-        let needed = rows_top + count as f64 * row + 8.;
+        let mut separators = if popup {
+            Self::menu_separators(menu)
+        } else {
+            [None; 2]
+        };
+        let gaps = separators.iter().flatten().count() as f64 * Self::SEPARATOR;
+        let needed = rows_top + count as f64 * row + gaps + Self::PADDING;
         let capacity = if menu.panel == Panel::List {
             ((height - rows_top - Self::LIST_MARGIN) / row)
                 .floor()
@@ -110,6 +115,7 @@ impl Layout {
         } else if popup && needed <= height {
             count
         } else {
+            separators = [None; 2];
             ((height - rows_top - 42.) / row).floor().max(1.) as usize
         };
         let x = match menu.panel {
@@ -118,8 +124,8 @@ impl Layout {
                     + player_ui::Control::Stop.width()
                     + player_ui::layout::GAP,
             ),
-            Panel::History => (width - w) / 2.,
-            _ if side.is_some() => width - w - Self::MAIN_WIDTH - Self::GAP,
+            Panel::History => ((width - w) / 2.).floor(),
+            _ if side.is_some() => width - w - Self::MAIN_WIDTH - Self::GAP + Self::PADDING,
             _ if popup => width - w - Self::GAP,
             _ => width - w,
         }
@@ -129,7 +135,9 @@ impl Layout {
         } else if let Some(parent) = side {
             let root = Self::for_menu(p, parent);
             let line = parent.focus.unwrap_or(0).saturating_sub(parent.scroll);
-            let top = (root.top + root.row * line as f64).min(height - needed);
+            let top = (root.top + root.row_top(line) - Self::PADDING
+                + ((row - root.row) / 2.).round())
+            .min(height - needed);
             (top, top + needed)
         } else if menu.panel == Panel::History {
             let top = (height - needed).min(8.);
@@ -150,6 +158,7 @@ impl Layout {
             h: bottom,
             surface_width: width,
             rows_top,
+            separators,
             surface_height: p.size.1 as f64,
             row,
             top,
@@ -192,11 +201,22 @@ impl Layout {
         {
             return None;
         }
-        if y >= self.rows_top + self.row * self.capacity as f64 && y >= self.h - self.top - 40. {
+        if self.h - self.top - self.row_top(self.capacity) >= 40. && y >= self.h - self.top - 40. {
             let x = x * self.surface_width - left;
             return Some(self.capacity + (3. * x / self.w) as usize);
         }
-        let i = ((y - self.rows_top) / self.row) as usize;
+        let mut distance = y - self.rows_top;
+        for &i in self.separators.iter().flatten() {
+            let start = self.row * i as f64;
+            if distance < start {
+                break;
+            }
+            distance -= Self::SEPARATOR;
+            if distance < start {
+                return None;
+            }
+        }
+        let i = (distance / self.row) as usize;
         (i < self.capacity).then_some(i)
     }
 }

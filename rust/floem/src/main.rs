@@ -754,8 +754,10 @@ fn main() {
     // SAFETY: 此时仍处在单线程入口，尚未启动 GStreamer、桌面服务和 UI 线程。
     unsafe { std::env::set_var("FLOEM_FORCE_TINY_SKIA", "1") };
 
+    let mut player = Player::new("floem");
+    player.use_frontend_help();
     let session = Session {
-        player: Player::new("floem"),
+        player,
         #[cfg(target_os = "linux")]
         drop_target: None,
         access: Bridge::default(),

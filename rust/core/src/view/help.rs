@@ -4,11 +4,28 @@ use player_ui::{SurfaceEvent, layout::BAR_HEIGHT, title};
 
 #[derive(Default)]
 pub(crate) struct HelpWindow {
-    pub(super) detached: bool,
+    pub(crate) detached: bool,
+    #[cfg(target_os = "linux")]
+    window: Option<player_x11::dialog::Dialog>,
+    #[cfg(target_os = "linux")]
+    inline_fallback: bool,
     position: Option<(f64, f64)>,
     drag: Option<Drag>,
     close_hover: bool,
     track_pointer: Option<f64>,
+}
+
+impl HelpWindow {
+    pub(crate) fn has_native_window(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.window.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
 }
 
 enum Drag {
@@ -24,6 +41,11 @@ const HEIGHT: u32 = 420;
 
 impl Player {
     pub fn detached_help_frame(&mut self) -> Result<crate::Frame> {
+        let mut surface = self.help_surface()?;
+        Ok(super::frame(WIDTH, HEIGHT, &surface.data()?))
+    }
+
+    fn help_surface(&mut self) -> Result<cairo::ImageSurface> {
         anyhow::ensure!(
             self.menu.panel == crate::menu::Panel::Help,
             "快捷键说明尚未打开"
@@ -32,10 +54,84 @@ impl Player {
         self.cache_rows();
         let layout = Layout::new(self);
         self.menu.fit(layout.capacity);
-        let mut surface =
+        let surface =
             cairo::ImageSurface::create(cairo::Format::Rgb24, WIDTH as i32, HEIGHT as i32)?;
         Canvas::new(&surface)?.help_dialog(self, &self.menu, &layout)?;
-        Ok(super::frame(WIDTH, HEIGHT, &surface.data()?))
+        Ok(surface)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Player {
+    pub(crate) fn poll_help_window(&mut self) {
+        if !self.menu.help.inline_fallback
+            && let Some(parent) = self.help_parent()
+            && let Err(error) = self.update_help_window(parent)
+        {
+            eprintln!("无法显示独立快捷键说明，改用播放器内的帮助框 {error}");
+            self.menu.help = HelpWindow {
+                inline_fallback: true,
+                ..Default::default()
+            };
+            self.dirty = true;
+        }
+    }
+
+    fn update_help_window(&mut self, parent: u32) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::Action;
+        use player_x11::dialog::{Dialog, Input};
+        let Some(mut window) = self.menu.help.window.take() else {
+            let window = Dialog::open(parent, "快捷键说明", WIDTH as u16, HEIGHT as u16)?;
+            window.paint(&self.help_surface()?.data()?)?;
+            window.show()?;
+            self.menu.help.window = Some(window);
+            self.dirty = true;
+            return Ok(());
+        };
+        let height = title::Layout::for_theme(&self.lib.theme).height as i16;
+        let events = window.poll(height, CLOSE as i16)?;
+        let appearance = |menu: &Menu| {
+            (
+                menu.scroll,
+                menu.help.close_hover,
+                menu.help.track_pointer,
+                matches!(menu.help.drag, Some(Drag::Scrollbar(_))),
+            )
+        };
+        let before = appearance(&self.menu);
+        for event in events {
+            let local = |x: i16, y: i16| {
+                (
+                    f64::from(x) / f64::from(WIDTH),
+                    f64::from(y) / f64::from(HEIGHT),
+                )
+            };
+            let pointer = |kind, x, y| {
+                let (x, y) = local(x, y);
+                Action::Surface(kind, x, y)
+            };
+            let action = match event {
+                Input::Key(key) => Action::Key(key.into()),
+                Input::Scroll(n) => Action::Scroll(n),
+                Input::Press(x, y) => {
+                    self.handle_action(pointer(SurfaceEvent::Down, x, y));
+                    let (x, y) = local(x, y);
+                    Action::Pointer(x, y)
+                }
+                Input::Release(x, y) => pointer(SurfaceEvent::Up, x, y),
+                Input::Move(x, y) => pointer(SurfaceEvent::Move, x, y),
+                Input::Leave => Action::Surface(SurfaceEvent::Leave, 0., 0.),
+            };
+            self.handle_action(action);
+            if self.menu.panel != crate::menu::Panel::Help {
+                return Ok(());
+            }
+        }
+        if before != appearance(&self.menu) {
+            window.paint(&self.help_surface()?.data()?)?;
+        }
+        self.menu.help.window = Some(window);
+        Ok(())
     }
 }
 
@@ -69,6 +165,7 @@ impl Layout {
             surface_width: width,
             surface_height,
             rows_top: title,
+            separators: [None; 2],
             row: ROW,
             top,
             offset: 0.,
@@ -212,23 +309,27 @@ impl Canvas {
         } else {
             colors.text
         };
-        self.block(l.x + column, table, 1., l.h - table, grid);
+        self.block(l.x, table - 1., l.w, 1., grid);
+        self.block(l.x + column - 1., table, 1., l.h - table, grid);
         let rows = menu.rows_cache.as_ref().unwrap();
         for (i, row) in rows.iter().skip(menu.scroll).take(l.capacity).enumerate() {
             let y = table + ROW * i as f64;
-            self.block(l.x, y, l.w - 10., 1., grid);
+            self.block(l.x, y + ROW - 1., l.w - 10., 1., grid);
             let (description, keys) = row.label.split_once("   ").unwrap_or((&row.label, ""));
             self.layout.set_alignment(pango::Alignment::Center);
-            self.text(keys, l.x + 6., y + ROW / 2., column - 12., 13., text);
+            let mid = y + (ROW - 1.) / 2.;
+            self.text(keys, l.x + 6., mid, column - 13., 12., text);
             self.layout.set_alignment(pango::Alignment::Left);
+            self.bold(true);
             self.text(
                 description,
                 l.x + column + 13.,
-                y + ROW / 2.,
-                column - 25.,
-                13.,
+                mid,
+                column - 27.,
+                12.,
                 text,
             );
+            self.bold(false);
         }
         if let Some(bar) = l.scrollbar(menu) {
             let hot = menu

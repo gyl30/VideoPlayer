@@ -414,8 +414,8 @@ impl Player {
         match panel {
             Closed => {}
             OpenMedia => {
-                add("打开文件…   Ctrl+O", Do(Action::Open));
-                add("打开文件夹…   Ctrl+Shift+O", Do(Action::Folder));
+                add("打开文件", Do(Action::Open));
+                add("打开文件夹", Do(Action::Folder));
             }
             ConfirmClear => {
                 add("取消", Back);
@@ -558,7 +558,7 @@ impl Player {
                     add(&title, Recent(i));
                 }
                 if any {
-                    add("清空播放历史…", Show(ConfirmClear))
+                    add("清空播放历史", Show(ConfirmClear))
                 } else {
                     add("暂无播放历史", Note)
                 }

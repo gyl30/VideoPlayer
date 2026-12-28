@@ -747,7 +747,7 @@ fn hovering_disabled_chapters_does_not_activate_previous_item() {
     p.dispatch(Action::Surface(
         player_ui::SurfaceEvent::Move,
         0.90,
-        145. / 510.,
+        190. / 510.,
     ));
     p.dispatch(Action::Key("Enter".into()));
     assert_eq!(p.menu.panel, Panel::Main);
@@ -760,15 +760,15 @@ fn more_menu_hover_keeps_the_parent_visible_and_selects_the_child() {
     let mut p = Player::create("menu_hover", dir.path().into(), vec![]);
     p.resize(1000, 510);
     p.dispatch(Action::Menu);
-    p.dispatch(Action::Surface(Move, 0.90, 111. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 161. / 510.));
     p.poll_submenu(Instant::now() + Duration::from_secs(1));
     let frame = p.frame().unwrap();
-    for x in [546, 749] {
-        let i = (100 * 1000 + x) * 4;
+    for x in [557, 751] {
+        let i = (152 * 1000 + x) * 4;
         assert_eq!(&frame.rgba[i..i + 3], &[31, 31, 31]);
     }
-    p.dispatch(Action::Surface(Move, 0.6, 179. / 510.));
-    p.dispatch(Action::Pointer(0.6, 179. / 510.));
+    p.dispatch(Action::Surface(Move, 0.6, 226. / 510.));
+    p.dispatch(Action::Pointer(0.6, 226. / 510.));
     assert_eq!(p.lib.order, Order::All);
     assert!(!p.state().menu_open);
 }
@@ -781,14 +781,14 @@ fn submenu_switching_respects_pointer_leave_and_keyboard_navigation() {
     let settle = |p: &mut Player| p.poll_submenu(Instant::now() + Duration::from_secs(1));
     p.resize(1000, 510);
     p.dispatch(Action::Menu);
-    p.dispatch(Action::Surface(Move, 0.90, 111. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 161. / 510.));
     p.dispatch(Action::Surface(Leave, 0., 0.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Main);
-    p.dispatch(Action::Surface(Move, 0.90, 145. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 190. / 510.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Main);
-    p.dispatch(Action::Surface(Move, 0.90, 111. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 161. / 510.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Order);
     p.dispatch(Action::Surface(Move, 0.90, 417. / 510.));
@@ -797,7 +797,7 @@ fn submenu_switching_respects_pointer_leave_and_keyboard_navigation() {
     p.dispatch(Action::Key("Left".into()));
     assert_eq!(p.state().accessible_text, "界面风格");
     p.dispatch(Action::Key("Right".into()));
-    p.dispatch(Action::Pointer(0.90, 247. / 510.));
+    p.dispatch(Action::Pointer(0.90, 273. / 510.));
     assert!(p.lib.hardware);
     assert!(!p.state().menu_open);
 }
@@ -811,11 +811,11 @@ fn narrow_more_menu_opens_only_on_explicit_selection() {
     p.dispatch(Action::Surface(
         player_ui::SurfaceEvent::Move,
         0.90,
-        111. / 510.,
+        161. / 510.,
     ));
     p.poll_submenu(Instant::now() + Duration::from_secs(1));
     assert_eq!(p.menu.panel, Panel::Main);
-    p.dispatch(Action::Pointer(0.90, 111. / 510.));
+    p.dispatch(Action::Pointer(0.90, 161. / 510.));
     assert_eq!(p.menu.panel, Panel::Order);
     p.dispatch(Action::Key("Escape".into()));
     assert_eq!(p.state().accessible_text, "播放顺序");
@@ -832,7 +832,7 @@ fn more_menu_explains_hardware_decode_and_can_preselect_media_info() {
     p.dispatch(Action::Surface(
         player_ui::SurfaceEvent::Move,
         0.90,
-        247. / 510.,
+        273. / 510.,
     ));
     let frame = p.frame().unwrap();
     let hint = frame
@@ -840,11 +840,11 @@ fn more_menu_explains_hardware_decode_and_can_preselect_media_info() {
         .as_chunks::<4000>()
         .0
         .iter()
-        .skip(230)
+        .skip(257)
         .take(30)
         .flat_map(|line| line[600 * 4..735 * 4].as_chunks::<4>().0.iter());
     assert!(hint.filter(|pixel| pixel[0] > 100).count() > 100);
-    p.dispatch(Action::Pointer(0.90, 179. / 510.));
+    p.dispatch(Action::Pointer(0.90, 214. / 510.));
     assert!(!p.state().menu_open);
     p.dispatch(Action::Menu);
     assert!(

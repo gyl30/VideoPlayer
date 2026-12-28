@@ -9,6 +9,8 @@ pub(crate) struct Menu {
     pub scroll: usize,
     pub(crate) list_bar: crate::view::ListBarState,
     pub hovered: Option<usize>,
+    pub(crate) keyboard_focus: bool,
+    pub(crate) history_width: f64,
     pub(crate) help: crate::view::HelpWindow,
     pub(crate) main: Option<Box<Menu>>,
     pub(super) pending: Option<(usize, std::time::Instant)>,
@@ -116,6 +118,7 @@ impl Player {
         self.menu.cancel_hover();
         self.menu.hovered = None;
         self.menu.help = Default::default();
+        self.menu.keyboard_focus = false;
         self.menu.list_bar = Default::default();
         self.menu.panel = panel;
         self.menu.rows_cache = None;
@@ -139,6 +142,9 @@ impl Player {
         if panel != Panel::Closed {
             self.hint = None;
             let rows = self.rows();
+            if panel == Panel::History {
+                self.menu.history_width = Layout::history_width(&rows);
+            }
             let index = rows
                 .iter()
                 .position(|r| {
@@ -344,6 +350,7 @@ impl Player {
         self.cache_rows();
         let cap = Layout::new(self).capacity;
         self.menu.hovered = None;
+        self.menu.keyboard_focus = true;
         if self.playlist_key(key) {
             return true;
         }

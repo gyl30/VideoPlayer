@@ -3,6 +3,13 @@ use crate::{Player, view::Layout};
 use std::time::{Duration, Instant};
 
 impl Panel {
+    pub(crate) fn is_popup(self) -> bool {
+        matches!(
+            self,
+            Self::Main | Self::OpenMedia | Self::Speed | Self::History
+        ) || self.is_submenu()
+    }
+
     pub(crate) fn is_submenu(self) -> bool {
         matches!(
             self,
@@ -36,6 +43,9 @@ impl Player {
         if !Layout::side_fits(self.size.0 as f64, self.menu.panel) {
             return None;
         }
+        if Layout::new(self).hit(x, y).is_some() {
+            return None;
+        }
         let root = Layout::for_menu(self, main);
         root.hit(x, y)
             .filter(|&i| i < root.capacity)
@@ -43,7 +53,8 @@ impl Player {
     }
 
     pub(crate) fn hover_menu(&mut self, index: Option<usize>, x: f64, y: f64) {
-        self.dirty |= self.menu.hovered != index;
+        self.dirty |= self.menu.hovered != index || self.menu.keyboard_focus;
+        self.menu.keyboard_focus = false;
         self.menu.hovered = index;
         if let Some(target) = self.parent_row(x, y) {
             let anchor = self.menu.main.as_ref().and_then(|main| main.focus);

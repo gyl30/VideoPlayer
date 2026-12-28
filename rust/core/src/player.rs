@@ -497,6 +497,10 @@ impl Player {
     }
     pub fn tick(&mut self) {
         #[cfg(target_os = "linux")]
+        if self.menu.panel == Panel::Help {
+            self.poll_help_window();
+        }
+        #[cfg(target_os = "linux")]
         if self.track_window() {
             self.persist();
         }
@@ -700,6 +704,10 @@ impl Player {
     }
     pub fn dispatch(&mut self, a: Action) {
         use Action::*;
+        if self.menu.help.has_native_window() && matches!(a, Surface(..) | Pointer(..) | Scroll(_))
+        {
+            return;
+        }
         if self.menu.panel == Panel::Help
             && !matches!(
                 a,
