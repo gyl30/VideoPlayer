@@ -8,17 +8,25 @@ namespace
 {
 constexpr double k_groove_height = 4.0;
 constexpr double k_handle_radius = 5.0;
+constexpr double k_hover_radius = 6.5;
 }    // namespace
 
 volume_meter::volume_meter(QWidget *parent) : QProgressBar(parent)
 {
-    setMouseTracking(true);
+    setAttribute(Qt::WA_Hover);
     setAutoFillBackground(false);
 }
 
 void volume_meter::mousePressEvent(QMouseEvent *event)
 {
-    setValueFromPosition(event->pos());
+    if (event->button() == Qt::LeftButton)
+    {
+        setValueFromPosition(event->pos());
+    }
+    else
+    {
+        event->ignore();
+    }
 }
 
 void volume_meter::mouseMoveEvent(QMouseEvent *event)
@@ -31,7 +39,9 @@ void volume_meter::mouseMoveEvent(QMouseEvent *event)
 
 QRectF volume_meter::groove_rect() const
 {
-    return {k_handle_radius, (height() - k_groove_height) / 2.0, qMax(1.0, width() - 2 * k_handle_radius), k_groove_height};
+    // 放大滑块时保留两端的余量，悬停和拖动共用同一条刻度。
+    constexpr double inset = k_hover_radius + 0.5;
+    return {inset, (height() - k_groove_height) / 2.0, qMax(1.0, width() - 2 * inset), k_groove_height};
 }
 
 void volume_meter::paintEvent(QPaintEvent * /*event*/)
@@ -52,18 +62,16 @@ void volume_meter::paintEvent(QPaintEvent * /*event*/)
     const double level = qMin(1.0, static_cast<double>(value()) / k_full_volume);
     QRectF filled = groove;
     filled.setWidth(groove.width() * level);
-    painter.setBrush(colors.slider_fill);
-    painter.drawRoundedRect(filled, k_groove_height / 2, k_groove_height / 2);
-    if (value() > k_full_volume)
+    const bool boosted = value() > k_full_volume;
+    if (value() > 0)
     {
-        QRectF boosted = groove;
-        boosted.setWidth(groove.width() * (value() - k_full_volume) / (maximum() - k_full_volume));
-        painter.setBrush(colors.warning);
-        painter.drawRoundedRect(boosted, k_groove_height / 2, k_groove_height / 2);
+        painter.setBrush(boosted ? colors.warning : colors.slider_fill);
+        painter.drawRoundedRect(filled, k_groove_height / 2, k_groove_height / 2);
     }
 
-    painter.setBrush(colors.slider_handle);
-    painter.drawEllipse(QPointF(filled.right(), groove.center().y()), k_handle_radius, k_handle_radius);
+    const double radius = underMouse() ? k_hover_radius : k_handle_radius;
+    painter.setBrush(boosted ? colors.warning : colors.slider_handle);
+    painter.drawEllipse(QPointF(filled.right(), groove.center().y()), radius, radius);
 }
 
 void volume_meter::wheelEvent(QWheelEvent *event)

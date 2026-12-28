@@ -180,6 +180,11 @@ QLabel#volumePercent {
     font-weight: 500;
 }
 
+QLabel#volumePercent[boosted="true"] {
+    color: #884800;
+    font-weight: 600;
+}
+
 QLabel#timeLabel,
 QLabel#durationLabel {
     color: #000000;

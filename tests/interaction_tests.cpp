@@ -30,6 +30,7 @@ class interaction_tests : public QObject
     void fullscreen_controls_ignore_edge_jitter();
     void fullscreen_controls_keep_visible_between_widgets();
     void fullscreen_button_tip_stays_above_controls();
+    void fullscreen_volume_feedback();
     void fullscreen_seek_drag_keeps_controls();
     void fullscreen_returns_controls();
     void fullscreen_keeps_window_and_layout();
@@ -274,6 +275,40 @@ void interaction_tests::fullscreen_button_tip_stays_above_controls()
     }
     QTest::mouseMove(window_.get(), window_->rect().center());
     QTRY_VERIFY(!tip->isVisible() && !panel_->isVisible());
+}
+
+void interaction_tests::fullscreen_volume_feedback()
+{
+    enter_fullscreen();
+    QTest::mouseMove(window_.get(), QPoint(40, 40));
+    QTRY_VERIFY(!panel_->isVisible());
+    QPointer<QWidget> hint = child("fullscreenVolumeHint");
+    QVERIFY(hint && !hint->isVisible());
+    QVERIFY(hint->testAttribute(Qt::WA_TransparentForMouseEvents));
+    window_->set_volume(80);
+    QTest::keyClick(window_.get(), Qt::Key_Up);
+    QTRY_COMPARE(hint->accessibleName(), QString("音量 85%"));
+    QVERIFY(hint->isVisible() && !panel_->isVisible());
+    QVERIFY(hint->x() < window_->width() / 2);
+    QTest::keyClick(window_.get(), Qt::Key_I, Qt::ControlModifier);
+    auto *info = child("mediaInfoOverlay");
+    QTRY_VERIFY(info->isVisible());
+    window_->set_volume(125);
+    QCOMPARE(hint->accessibleName(), QString("音量放大 125%"));
+    QVERIFY(hint->x() > info->mapTo(window_.get(), info->rect().topRight()).x());
+    window_->set_volume(0);
+    QCOMPARE(hint->accessibleName(), QString("已静音"));
+    QTRY_VERIFY_WITH_TIMEOUT(!hint->isVisible(), 1800);
+    QVERIFY(!panel_->isVisible());
+
+    window_->set_volume(35);
+    QVERIFY(hint->isVisible());
+    hover_fullscreen_controls();
+    QVERIFY(!hint->isVisible());
+    window_->set_volume(115);
+    QVERIFY(!hint->isVisible());
+    QTest::keyClick(window_.get(), Qt::Key_Escape);
+    QTRY_VERIFY(hint.isNull());
 }
 
 void interaction_tests::fullscreen_seek_drag_keeps_controls()

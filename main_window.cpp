@@ -26,6 +26,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTimer>
 #include <QToolTip>
 #include <QTreeWidget>
@@ -183,16 +184,6 @@ QHBoxLayout *add_control_group(QHBoxLayout *row, const QString &name, int stretc
     return layout;
 }
 
-void add_control_cluster(QHBoxLayout *row, const QString &name, std::initializer_list<QWidget *> controls)
-{
-    auto *layout = add_control_group(row, name, 0);
-    layout->setSpacing(4);
-    for (QWidget *control : controls)
-    {
-        layout->addWidget(control);
-    }
-}
-
 bool intersects_available_screen(const QRect &rect)
 {
     const QList<QScreen *> screens = QGuiApplication::screens();
@@ -212,6 +203,15 @@ QRect default_main_window_geometry(const QSize &window_size)
     const QSize bounded_size(std::min(window_size.width(), available.width()), std::min(window_size.height(), available.height()));
     const QPoint top_left(available.center().x() - bounded_size.width() / 2, available.center().y() - bounded_size.height() / 2);
     return QRect(top_left, bounded_size);
+}
+
+QString volume_icon_name(int value)
+{
+    if (value <= 0)
+    {
+        return "volume-mute.svg";
+    }
+    return value < k_low_volume_limit ? "volume-down.svg" : "volume-up.svg";
 }
 
 QString popup_menu_stylesheet() { return load_stylesheet_resource(":/styles/popup_menu.qss"); }
@@ -515,7 +515,8 @@ QWidget *main_window::create_control_bar()
     bar_layout->addLayout(row);
 
     // 两翼等宽，保持播放键居中。
-    auto *left = add_control_group(row, "声音", 1);
+    auto *left = add_control_group(row, "音量", 1);
+    left->setSpacing(4);
     btn_mute_ = create_icon_button(this, "volumeIcon", QIcon(), k_control_icon_size, "静音");
     btn_mute_->setFixedSize(34, 36);
     volume_meter_ = new volume_meter(this);
@@ -529,14 +530,27 @@ QWidget *main_window::create_control_bar()
     volume_meter_->setCursor(Qt::PointingHandCursor);
     volume_meter_->setOrientation(Qt::Horizontal);
     volume_meter_->setToolTip(QString("音量，用滚轮或上下键可放大到 %1%").arg(k_max_volume));
+    volume_meter_->setToolTipDuration(3000);
     auto *percent = new QLabel(this);
     percent->setObjectName("volumePercent");
     percent->setFixedWidth(42);
     percent->setAlignment(Qt::AlignCenter);
-    const auto show_volume = [percent](int value) { percent->setText(QString("%1%").arg(value)); };
+    const auto show_volume = [percent](int value)
+    {
+        percent->setText(QString("%1%").arg(value));
+        const bool boosted = value > volume_meter::k_full_volume;
+        if (percent->property("boosted").toBool() != boosted)
+        {
+            percent->setProperty("boosted", boosted);
+            percent->style()->unpolish(percent);
+            percent->style()->polish(percent);
+        }
+    };
     connect(volume_meter_, &QProgressBar::valueChanged, percent, show_volume);
     show_volume(volume_meter_->value());
-    add_control_cluster(left, "音量", {btn_mute_, volume_meter_, percent});
+    left->addWidget(btn_mute_);
+    left->addWidget(volume_meter_);
+    left->addWidget(percent);
     left->addStretch();
 
     auto *transport = add_control_group(row, "播放控制", 2);
@@ -1035,7 +1049,7 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
     {
         return true;
     }
-    if (auto *button = qobject_cast<QAbstractButton *>(watched); button && handle_button_tool_tip(button, event))
+    if (handle_control_tool_tip(watched, event))
     {
         return true;
     }
@@ -1068,30 +1082,32 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
-bool main_window::handle_button_tool_tip(QAbstractButton *button, const QEvent *event)
+bool main_window::handle_control_tool_tip(QObject *watched, const QEvent *event)
 {
-    if (event->type() == QEvent::ToolTipChange && button->text().isEmpty())
+    auto *button = qobject_cast<QAbstractButton *>(watched);
+    if (button && event->type() == QEvent::ToolTipChange && button->text().isEmpty())
     {
         button->setAccessibleName(button->toolTip());
     }
-    if (fullscreen_controls_ && control_panel_->isAncestorOf(button))
+    if (fullscreen_controls_ && (watched == volume_meter_ || (button && control_panel_->isAncestorOf(button))))
     {
-        if (event->type() == QEvent::Enter && !button->toolTip().isEmpty())
+        // 按钮进入时立即提示，音量条停留后再提示，拖动时不遮挡画面。
+        const bool show = button ? event->type() == QEvent::Enter : event->type() == QEvent::ToolTip;
+        if (show && QApplication::mouseButtons() == Qt::NoButton)
         {
-            fullscreen_controls_->show_button_tip(button);
+            fullscreen_controls_->show_control_tip(static_cast<QWidget *>(watched));
         }
-        else if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress)
+        else if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Wheel)
         {
-            fullscreen_controls_->hide_button_tip();
+            fullscreen_controls_->hide_control_tip();
         }
-        // 拦截 Qt 延迟投递的原生提示，避免同一按钮出现两个提示框。
         return event->type() == QEvent::ToolTip;
     }
-    if (event->type() == QEvent::Enter && !button->toolTip().isEmpty())
+    if (button && event->type() == QEvent::Enter && !button->toolTip().isEmpty())
     {
         QToolTip::showText(button->mapToGlobal(QPoint(button->width() / 2, button->height())), button->toolTip(), button);
     }
-    else if (event->type() == QEvent::Leave)
+    else if (button && event->type() == QEvent::Leave)
     {
         QToolTip::hideText();
     }
@@ -1918,16 +1934,7 @@ void main_window::on_title_scroll_tick()
 
 void main_window::update_volume_icon(int value)
 {
-    const char *icon = "volume-up.svg";
-    if (value <= 0)
-    {
-        icon = "volume-mute.svg";
-    }
-    else if (value < k_low_volume_limit)
-    {
-        icon = "volume-down.svg";
-    }
-    btn_mute_->setIcon(load_icon(icon));
+    btn_mute_->setIcon(load_icon(volume_icon_name(value)));
     btn_mute_->setToolTip(value <= 0 ? "取消静音" : "静音");
 }
 
@@ -2574,9 +2581,12 @@ void main_window::on_video_frame_ready(std::shared_ptr<media_frame> frame)
 void main_window::on_volume_changed(int value)
 {
     update_volume_icon(value);
-    if (value > volume_meter::k_full_volume)
+    if (fullscreen_controls_)
     {
-        show_hint(QString("音量放大到 %1%").arg(value));
+        const QString text = value == 0 ? tr("已静音") :
+                             value > volume_meter::k_full_volume ? tr("音量放大 %1%").arg(value) : tr("音量 %1%").arg(value);
+        // 视频上方始终使用深色半透明底和浅色图标，避开左上角的媒体信息。
+        fullscreen_controls_->show_volume_hint(QIcon(":/icons/" + volume_icon_name(value)), text, media_info_overlay_->isVisible());
     }
     volume_save_timer_->start();
     status_timer_->start();

@@ -7,7 +7,7 @@
 #include <QTimer>
 #include <QVariantAnimation>
 
-class QAbstractButton;
+class QIcon;
 
 // 全屏时仅在鼠标移到底部时浮出控制栏。光标的空闲计时独立于控制栏。
 class fullscreen_controls : public QObject
@@ -19,8 +19,9 @@ class fullscreen_controls : public QObject
     ~fullscreen_controls() override;
 
     bool eventFilter(QObject *watched, QEvent *event) override;
-    void show_button_tip(const QAbstractButton *button);
-    void hide_button_tip();
+    void show_control_tip(const QWidget *control);
+    void hide_control_tip();
+    void show_volume_hint(const QIcon &icon, const QString &text, bool align_right);
 
     // 侧栏随控制栏一起暂时隐藏时仍算打开。
     [[nodiscard]] bool drawer_open() const { return drawer_open_; }
@@ -43,8 +44,12 @@ class fullscreen_controls : public QObject
     QTimer idle_timer_;
     QTimer hide_timer_;
     QPoint cursor_position_;
-    QLabel button_tip_;
+    QLabel control_tip_;
     QTimer tip_timer_;
+    QFrame volume_hint_;
+    QLabel volume_icon_;
+    QLabel volume_text_;
+    QTimer volume_timer_;
 };
 
 #endif

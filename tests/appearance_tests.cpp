@@ -31,6 +31,8 @@ class appearance_tests : public QObject
     void mute_button_restores_volume();
     void low_volume_is_visible();
     void click_sets_volume();
+    void boosted_volume_follows_theme_data();
+    void boosted_volume_follows_theme();
     void disabled_button_is_dimmed();
     void play_button_emphasis_data();
     void play_button_emphasis();
@@ -165,12 +167,42 @@ void appearance_tests::click_sets_volume()
     volume()->change_value(130);
     QCOMPARE(volume()->value(), 130);
     QVERIFY(volume()->grab().toImage() != full);
+    QTest::mouseClick(volume(), Qt::RightButton, {}, QPoint(5, middle));
+    QCOMPARE(volume()->value(), 130);
     QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() - 1, middle));
     QCOMPARE(volume()->value(), 100);
     QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(volume()->width() / 2, middle));
     QVERIFY2(std::abs(volume()->value() - 50) <= 1, qPrintable(QString::number(volume()->value())));
     QTest::mouseClick(volume(), Qt::LeftButton, {}, QPoint(0, middle));
     QCOMPARE(volume()->value(), 0);
+}
+
+void appearance_tests::boosted_volume_follows_theme_data() { volume_handle_is_visible_data(); }
+
+void appearance_tests::boosted_volume_follows_theme()
+{
+    QFETCH(QString, theme_name);
+    auto *percent = window_->findChild<QLabel *>("volumePercent");
+    QVERIFY(percent);
+    volume()->change_value(105);
+    choose_theme(theme_name);
+    const auto geometry = volume()->geometry();
+    const QColor boosted_text = percent->palette().color(QPalette::WindowText);
+    for (int level : {105, 125, 150})
+    {
+        volume()->change_value(level);
+        const auto image = volume()->grab().toImage();
+        for (int x : {image.width() / 4, 3 * image.width() / 4})
+        {
+            QCOMPARE(image.pixelColor(x, image.height() / 2), current_theme().colors.warning);
+        }
+        QCOMPARE(percent->text(), QString("%1%").arg(level));
+    }
+    volume()->change_value(100);
+    QVERIFY(percent->palette().color(QPalette::WindowText) != boosted_text);
+    QCOMPARE(volume()->geometry(), geometry);
+    const auto image = volume()->grab().toImage();
+    QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2), current_theme().colors.slider_fill);
 }
 
 void appearance_tests::disabled_button_is_dimmed()

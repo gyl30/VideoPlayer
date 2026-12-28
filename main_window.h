@@ -18,7 +18,6 @@
 #include "player_status.h"
 #include "playlist_store.h"
 
-class QAbstractButton;
 class QAction;
 class QActionGroup;
 class QFrame;
@@ -134,7 +133,7 @@ class main_window : public QMainWindow
 
     // 控件状态
     bool handle_focused_button_key(QObject *watched, QEvent *event);
-    bool handle_button_tool_tip(QAbstractButton *button, const QEvent *event);
+    bool handle_control_tool_tip(QObject *watched, const QEvent *event);
     void update_fullscreen_action();
     void update_play_button();
     void update_placeholders();

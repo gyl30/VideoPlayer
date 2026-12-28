@@ -1,6 +1,7 @@
-#include <QAbstractButton>
 #include <QApplication>
 #include <QCursor>
+#include <QHBoxLayout>
+#include <QIcon>
 #include <QMouseEvent>
 #include <QWidget>
 #include <algorithm>
@@ -16,14 +17,27 @@ constexpr int k_drawer_animation_ms = 160;
 }    // namespace
 
 fullscreen_controls::fullscreen_controls(QWidget *window, QWidget *panel, QWidget *drawer, int drawer_width)
-    : window_(window), panel_(panel), drawer_(drawer), drawer_width_(drawer_width), cursor_position_(QCursor::pos()), button_tip_(window)
+    : window_(window), panel_(panel), drawer_(drawer), drawer_width_(drawer_width), cursor_position_(QCursor::pos()),
+      control_tip_(window), volume_hint_(window)
 {
-    button_tip_.setObjectName("fullscreenButtonTip");
-    button_tip_.setAttribute(Qt::WA_TransparentForMouseEvents);
-    button_tip_.setTextFormat(Qt::PlainText);
-    button_tip_.hide();
+    control_tip_.setObjectName("fullscreenButtonTip");
+    control_tip_.setAttribute(Qt::WA_TransparentForMouseEvents);
+    control_tip_.setTextFormat(Qt::PlainText);
+    control_tip_.hide();
     tip_timer_.setSingleShot(true);
-    connect(&tip_timer_, &QTimer::timeout, &button_tip_, &QWidget::hide);
+    connect(&tip_timer_, &QTimer::timeout, &control_tip_, &QWidget::hide);
+
+    volume_hint_.setObjectName("fullscreenVolumeHint");
+    volume_hint_.setAttribute(Qt::WA_TransparentForMouseEvents);
+    volume_hint_.hide();
+    auto *layout = new QHBoxLayout(&volume_hint_);
+    layout->setContentsMargins(13, 8, 13, 8);
+    layout->setSpacing(8);
+    layout->addWidget(&volume_icon_);
+    layout->addWidget(&volume_text_);
+    volume_timer_.setSingleShot(true);
+    volume_timer_.setInterval(1100);
+    connect(&volume_timer_, &QTimer::timeout, &volume_hint_, &QWidget::hide);
 
     idle_timer_.setSingleShot(true);
     idle_timer_.setInterval(k_idle_timeout_ms);
@@ -113,7 +127,7 @@ bool fullscreen_controls::eventFilter(QObject *watched, QEvent *event)
         {
             if (watched == panel_)
             {
-                hide_button_tip();
+                hide_control_tip();
             }
             const auto *widget = qobject_cast<QWidget *>(watched);
             if (widget && (widget->windowType() == Qt::Popup || widget->isModal()))
@@ -128,25 +142,46 @@ bool fullscreen_controls::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
-void fullscreen_controls::show_button_tip(const QAbstractButton *button)
+void fullscreen_controls::show_control_tip(const QWidget *control)
 {
+    if (control->toolTip().isEmpty())
+    {
+        return;
+    }
     // 屏幕下沿的原生提示框可能反向覆盖按钮，循环触发进入和离开事件。
-    button_tip_.setText(button->toolTip());
-    button_tip_.adjustSize();
+    control_tip_.setText(control->toolTip());
+    control_tip_.adjustSize();
     constexpr int gap = 6;
-    const int center = button->mapTo(window_, button->rect().center()).x();
-    const int x = std::clamp(center - button_tip_.width() / 2, gap, std::max(gap, window_->width() - button_tip_.width() - gap));
-    const int y = panel_->mapTo(window_, QPoint()).y() - button_tip_.height() - gap;
-    button_tip_.move(x, std::max(0, y));
-    button_tip_.show();
-    button_tip_.raise();
-    tip_timer_.start(button->toolTipDuration());
+    const int center = control->mapTo(window_, control->rect().center()).x();
+    const int x = std::clamp(center - control_tip_.width() / 2, gap, std::max(gap, window_->width() - control_tip_.width() - gap));
+    const int y = panel_->mapTo(window_, QPoint()).y() - control_tip_.height() - gap;
+    control_tip_.move(x, std::max(0, y));
+    control_tip_.show();
+    control_tip_.raise();
+    tip_timer_.start(control->toolTipDuration());
 }
 
-void fullscreen_controls::hide_button_tip()
+void fullscreen_controls::hide_control_tip()
 {
     tip_timer_.stop();
-    button_tip_.hide();
+    control_tip_.hide();
+}
+
+void fullscreen_controls::show_volume_hint(const QIcon &icon, const QString &text, bool align_right)
+{
+    if (panel_->isVisible())
+    {
+        return;
+    }
+    constexpr int margin = 16;
+    volume_icon_.setPixmap(icon.pixmap(QSize(22, 22), window_->devicePixelRatioF()));
+    volume_text_.setText(text);
+    volume_hint_.setAccessibleName(text);
+    volume_hint_.adjustSize();
+    volume_hint_.move(align_right ? window_->width() - volume_hint_.width() - margin : margin, margin);
+    volume_hint_.show();
+    volume_hint_.raise();
+    volume_timer_.start();
 }
 
 void fullscreen_controls::place_controls()
@@ -193,6 +228,7 @@ void fullscreen_controls::update_hover(bool allow_delay)
     hide_timer_.stop();
     if (bottom && panel_->isHidden())
     {
+        volume_hint_.hide();
         panel_->show();
         panel_->raise();
     }
