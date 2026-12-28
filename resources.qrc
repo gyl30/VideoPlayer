@@ -3,11 +3,6 @@
     <file alias="icons/app_icon.svg">icons/app_icon.svg</file>
     <file alias="icons/chevron.svg">icons/chevron.svg</file>
     <file alias="icons/error.svg">icons/error.svg</file>
-    <file alias="icons/fullscreen-enter.svg">icons/fullscreen-enter.svg</file>
-    <file alias="icons/fullscreen-exit.svg">icons/fullscreen-exit.svg</file>
-    <file alias="icons/macos/fullscreen-enter.svg">icons/macos/fullscreen-enter.svg</file>
-    <file alias="icons/macos/fullscreen-exit.svg">icons/macos/fullscreen-exit.svg</file>
-    <file alias="icons/macos/more.svg">icons/macos/more.svg</file>
     <file alias="icons/macos/music.svg">icons/macos/music.svg</file>
     <file alias="icons/macos/next.svg">icons/macos/next.svg</file>
     <file alias="icons/macos/open-media.svg">icons/macos/open-media.svg</file>
@@ -28,7 +23,14 @@
     <file alias="icons/macos/volume-down.svg">icons/macos/volume-down.svg</file>
     <file alias="icons/macos/volume-mute.svg">icons/macos/volume-mute.svg</file>
     <file alias="icons/macos/volume-up.svg">icons/macos/volume-up.svg</file>
-    <file alias="icons/more.svg">icons/more.svg</file>
+    <file alias="icons/dark/media-stack.svg">icons/media-stack.svg</file>
+    <file alias="icons/light/media-stack.svg">icons/light/media-stack.svg</file>
+    <file alias="icons/xp/media-stack.svg">icons/xp/media-stack.svg</file>
+    <file alias="icons/macos/media-stack.svg">icons/macos/media-stack.svg</file>
+    <file alias="icons/copy-entries.svg">icons/copy-entries.svg</file>
+    <file alias="icons/transfer.svg">icons/transfer.svg</file>
+    <file alias="icons/remove-entry.svg">icons/remove-entry.svg</file>
+    <file alias="icons/chevron-dark.svg">icons/chevron-dark.svg</file>
     <file alias="icons/music.svg">icons/music.svg</file>
     <file alias="icons/next.svg">icons/next.svg</file>
     <file alias="icons/open-media.svg">icons/open-media.svg</file>
@@ -53,9 +55,6 @@
     <file alias="icons/volume-up.svg">icons/volume-up.svg</file>
     <file alias="icons/warning.svg">icons/warning.svg</file>
     <file alias="icons/xp/error.svg">icons/xp/error.svg</file>
-    <file alias="icons/xp/fullscreen-enter.svg">icons/xp/fullscreen-enter.svg</file>
-    <file alias="icons/xp/fullscreen-exit.svg">icons/xp/fullscreen-exit.svg</file>
-    <file alias="icons/xp/more.svg">icons/xp/more.svg</file>
     <file alias="icons/xp/music.svg">icons/xp/music.svg</file>
     <file alias="icons/xp/next.svg">icons/xp/next.svg</file>
     <file alias="icons/xp/open-media.svg">icons/xp/open-media.svg</file>

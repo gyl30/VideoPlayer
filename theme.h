@@ -16,7 +16,7 @@ struct theme_colors
     QColor selected_icon;
     QColor title_icon;
     QColor checked_icon;
-    QColor play_icon;
+    QColor primary_icon;
     QColor accent;
     QColor slider_groove;
     QColor slider_fill;
@@ -25,8 +25,6 @@ struct theme_colors
     QColor slider_handle = QColor(0xff, 0xff, 0xff);
     QColor error;
     QColor warning;
-    // 画面区在各主题下都是黑底，提示图标不随主题变化。
-    QColor placeholder = QColor(0x8a, 0x8a, 0x8a);
 };
 
 struct theme

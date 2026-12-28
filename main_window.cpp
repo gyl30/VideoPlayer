@@ -2,6 +2,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDateTime>
 #include <QDir>
@@ -91,7 +92,8 @@ constexpr int k_low_volume_limit = 50;
 constexpr int k_minimum_video_width = 320;
 constexpr int k_minimum_playlist_width = 220;
 // 图标按 20 像素网格绘制，以此尺寸显示时线条最清晰。
-constexpr int k_control_icon_size = 20;
+constexpr int k_playlist_icon_size = 20;
+constexpr int k_control_icon_size = 22;
 constexpr int k_default_playlist_width = 260;
 constexpr int k_maximum_playlist_width = 480;
 constexpr int k_playlist_item_type_role = Qt::UserRole;
@@ -167,15 +169,25 @@ QPushButton *create_icon_button(QWidget *parent, const char *name, const QIcon &
     return button;
 }
 
-// 控制栏左右两组等宽，中间一组才能始终位于正中。
-QHBoxLayout *add_control_group(QHBoxLayout *row, int stretch)
+QHBoxLayout *add_control_group(QHBoxLayout *row, const QString &name, int stretch)
 {
     auto *group = new QWidget(row->parentWidget());
+    group->setAccessibleName(name);
     auto *layout = new QHBoxLayout(group);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
+    layout->setSpacing(0);
     row->addWidget(group, stretch);
     return layout;
+}
+
+void add_control_cluster(QHBoxLayout *row, const QString &name, std::initializer_list<QWidget *> controls)
+{
+    auto *layout = add_control_group(row, name, 0);
+    layout->setSpacing(4);
+    for (QWidget *control : controls)
+    {
+        layout->addWidget(control);
+    }
 }
 
 bool intersects_available_screen(const QRect &rect)
@@ -254,7 +266,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
     restore_persistent_state();
     update_volume_icon(volume_meter_->value());
     update_playback_rate_button();
-    update_fullscreen_button();
+    update_fullscreen_action();
     update_playlist_buttons();
     set_playlist_scrollbar_visible(false);
     update_placeholders();
@@ -278,7 +290,7 @@ main_window::main_window(QWidget *parent) : QMainWindow(parent)
 void main_window::create_title_bar()
 {
     title_bar_ = new QWidget(this);
-    auto *title_layout = setup_container<QHBoxLayout>(title_bar_, "titleBar", QColor("#1f1f1f"));
+    auto *title_layout = setup_container<QHBoxLayout>(title_bar_, "titleBar", QColor("#191c21"));
 
     title_drag_area_ = new QWidget(title_bar_);
     title_drag_area_->setObjectName("titleDragArea");
@@ -365,7 +377,6 @@ void main_window::create_video_area()
     video_widget_ = new video_widget(video_frame_);
     video_widget_->setObjectName("videoSurface");
     video_widget_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    video_widget_->setContextMenuPolicy(Qt::NoContextMenu);
     frame_layout->addWidget(video_widget_, 1);
 
     audio_placeholder_ = new audio_placeholder(video_frame_);
@@ -382,21 +393,25 @@ void main_window::create_playlist_panel()
     playlist_panel_ = new QFrame(this);
     playlist_panel_->setMinimumWidth(k_minimum_playlist_width);
     playlist_panel_->setMaximumWidth(k_maximum_playlist_width);
-    auto *playlist_layout = setup_container<QVBoxLayout>(playlist_panel_, "playlistPanel", QColor("#1f1f1f"));
+    auto *playlist_layout = setup_container<QVBoxLayout>(playlist_panel_, "playlistPanel", QColor("#191c21"));
     playlist_layout->setContentsMargins(8, 12, 12, 12);
     playlist_layout->setSpacing(8);
 
     auto *title = new QLabel("播放列表", this);
     title->setObjectName("playlistTitle");
-    auto *btn_create = create_icon_button(this, "playlistHeaderButton", load_icon("playlist-add.svg"), k_control_icon_size, "新建播放列表");
-    auto *btn_manage = create_icon_button(this, "playlistHeaderButton", load_icon("playlist-manage.svg"), k_control_icon_size, "管理播放列表");
+    auto *btn_create = create_icon_button(this, "playlistHeaderButton", load_icon("playlist-add.svg"), k_playlist_icon_size, "新建播放列表");
+    auto *btn_manage = create_icon_button(this, "playlistHeaderButton", load_icon("playlist-manage.svg"), k_playlist_icon_size, "管理播放列表");
 
+    btn_manage->setText("管理");
+    btn_manage->setAccessibleName(btn_manage->toolTip());
+    btn_manage->setIconSize(QSize(18, 18));
+    btn_manage->setProperty("manage", true);
     auto *header_group = new QWidget(this);
     header_group->setObjectName("playlistHeaderGroup");
     header_group->setAttribute(Qt::WA_StyledBackground, true);
     auto *header_group_layout = new QHBoxLayout(header_group);
     header_group_layout->setContentsMargins(0, 0, 0, 0);
-    header_group_layout->setSpacing(2);
+    header_group_layout->setSpacing(6);
     header_group_layout->addWidget(btn_create);
     header_group_layout->addWidget(btn_manage);
 
@@ -409,8 +424,10 @@ void main_window::create_playlist_panel()
     playlist_view_ = new QTreeWidget(this);
     playlist_view_->setObjectName("playlistView");
     playlist_view_->setHeaderHidden(true);
-    playlist_view_->setIndentation(0);
-    playlist_view_->setIconSize(QSize(k_control_icon_size, k_control_icon_size));
+    playlist_view_->setRootIsDecorated(false);
+    playlist_view_->setIndentation(16);
+    playlist_view_->setTextElideMode(Qt::ElideMiddle);
+    playlist_view_->setIconSize(QSize(k_playlist_icon_size, k_playlist_icon_size));
     playlist_view_->setExpandsOnDoubleClick(false);
     playlist_view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     playlist_view_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -436,7 +453,7 @@ void main_window::create_control_panel()
 {
     control_panel_ = new QWidget(this);
     control_panel_->setFixedHeight(96);
-    auto *control_layout = setup_container<QVBoxLayout>(control_panel_, "controlPanel", QColor("#1f1f1f"));
+    auto *control_layout = setup_container<QVBoxLayout>(control_panel_, "controlPanel", QColor("#191c21"));
     control_layout->addWidget(create_seek_row());
     control_layout->addWidget(create_control_bar(), 1);
 }
@@ -445,7 +462,7 @@ QWidget *main_window::create_seek_row()
 {
     auto *seek_row = new QWidget(this);
     seek_row->setFixedHeight(28);
-    auto *seek_layout = setup_container<QHBoxLayout>(seek_row, "seekRow", QColor("#171717"));
+    auto *seek_layout = setup_container<QHBoxLayout>(seek_row, "seekRow", QColor("#191c21"));
     seek_layout->setContentsMargins(14, 0, 14, 0);
     seek_layout->setSpacing(8);
 
@@ -489,89 +506,99 @@ QWidget *main_window::create_seek_row()
 QWidget *main_window::create_control_bar()
 {
     auto *control_bar = new QWidget(this);
-    auto *bar_layout = setup_container<QVBoxLayout>(control_bar, "controlBar", QColor("#1f1f1f"));
-    // 两端按钮内的图标与上方的时间对齐。
-    bar_layout->setContentsMargins(4, 6, 4, 8);
+    auto *bar_layout = setup_container<QVBoxLayout>(control_bar, "controlBar", QColor("#191c21"));
+    bar_layout->setContentsMargins(10, 6, 10, 8);
+    auto *row = new QHBoxLayout();
+    row->setSpacing(4);
+    bar_layout->addLayout(row);
 
-    auto *btn_stop = create_icon_button(this, "controlButton", load_icon("stop.svg"), k_control_icon_size, "停止");
-    btn_playback_rate_ = create_icon_button(this, "controlButtonWide", load_icon("chevron.svg"), 10, "播放速度");
-    // 箭头放在文字右侧，表示点击后弹出菜单。
-    btn_playback_rate_->setLayoutDirection(Qt::RightToLeft);
-    btn_playback_rate_->setFixedSize(QSize(58, 36));
+    // 两翼等宽，保持播放键居中。
+    auto *left = add_control_group(row, "声音", 1);
     btn_mute_ = create_icon_button(this, "volumeIcon", QIcon(), k_control_icon_size, "静音");
+    btn_mute_->setFixedSize(34, 36);
     volume_meter_ = new volume_meter(this);
     volume_meter_->setObjectName("volumeMeter");
     volume_meter_->setRange(0, k_max_volume);
     volume_meter_->setValue(k_default_volume);
-    volume_meter_->setFixedSize(72, 20);
+    volume_meter_->setFixedHeight(32);
+    volume_meter_->setMinimumWidth(70);
+    volume_meter_->setMaximumWidth(108);
+    volume_meter_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     volume_meter_->setCursor(Qt::PointingHandCursor);
     volume_meter_->setOrientation(Qt::Horizontal);
     volume_meter_->setToolTip(QString("音量，用滚轮或上下键可放大到 %1%").arg(k_max_volume));
+    auto *percent = new QLabel(this);
+    percent->setObjectName("volumePercent");
+    percent->setFixedWidth(42);
+    percent->setAlignment(Qt::AlignCenter);
+    const auto show_volume = [percent](int value) { percent->setText(QString("%1%").arg(value)); };
+    connect(volume_meter_, &QProgressBar::valueChanged, percent, show_volume);
+    show_volume(volume_meter_->value());
+    add_control_cluster(left, "音量", {btn_mute_, volume_meter_, percent});
+    left->addStretch();
 
+    auto *transport = add_control_group(row, "播放控制", 2);
+    transport->parentWidget()->setMaximumWidth(396);
+    auto *stop = create_icon_button(this, "controlButton", load_icon("stop.svg"), k_control_icon_size, "停止");
     btn_backward_ = create_icon_button(this, "controlButton", load_icon("previous.svg"), k_control_icon_size, "播放上一个");
-    auto *btn_seek_back = create_icon_button(this, "controlButton", load_icon("seek-backward-15.svg"), 24, "快退 15 秒");
-    btn_play_pause_ = create_icon_button(this, "playButton", QIcon(), 24, QString());
-    auto *btn_seek_forward = create_icon_button(this, "controlButton", load_icon("seek-forward-15.svg"), 24, "快进 15 秒");
+    auto *seek_back = create_icon_button(this, "controlButton", load_icon("seek-backward-15.svg"), 26, "快退 15 秒");
+    btn_play_pause_ = create_icon_button(this, "playButton", QIcon(), 30, QString());
+    auto *seek_forward = create_icon_button(this, "controlButton", load_icon("seek-forward-15.svg"), 26, "快进 15 秒");
     btn_forward_ = create_icon_button(this, "controlButton", load_icon("next.svg"), k_control_icon_size, "播放下一个");
-    for (QPushButton *button : {btn_stop, btn_backward_, btn_seek_back, btn_seek_forward, btn_forward_})
+    btn_playback_rate_ = create_icon_button(this, "controlButtonWide", load_icon("chevron.svg"), 14, "播放速度");
+    btn_playback_rate_->setLayoutDirection(Qt::RightToLeft);
+    btn_play_pause_->setFixedSize(48, 48);
+    btn_playback_rate_->setFixedSize(58, 38);
+    for (auto *button : {stop, btn_backward_, seek_back, seek_forward, btn_forward_})
     {
-        button->setFixedSize(QSize(38, 38));
+        button->setFixedSize(38, 38);
     }
     update_play_button();
 
+    // 两端占用相同宽度，停止键的点击区域与其他次级按钮一致。
+    const int stop_margin = (btn_playback_rate_->width() - stop->width()) / 2;
+    transport->addSpacing(stop_margin);
+    transport->addWidget(stop);
+    transport->addSpacing(stop_margin);
+    transport->addStretch(3);
+    transport->addWidget(btn_backward_);
+    for (auto *button : {seek_back, btn_play_pause_, seek_forward, btn_forward_})
+    {
+        transport->addStretch(2);
+        transport->addWidget(button);
+    }
+    transport->addStretch(3);
+    transport->addWidget(btn_playback_rate_);
+
+    auto *right = add_control_group(row, "媒体与列表", 1);
+    right->setSpacing(6);
+    right->addStretch();
     btn_open_media_ = create_icon_button(this, "toolBlockButton", load_icon("open-media.svg"), k_control_icon_size, "打开媒体");
     btn_playlist_ = create_icon_button(this, "toolBlockButton", load_checkable_icon("playlist.svg"), k_control_icon_size, "显示播放列表");
     btn_playlist_->setCheckable(true);
-    btn_more_ = create_icon_button(this, "toolBlockButton", load_icon("more.svg"), k_control_icon_size, "更多");
-    btn_video_fullscreen_ = create_icon_button(this, "toolBlockButton", load_icon("fullscreen-enter.svg"), k_control_icon_size, "全屏");
-    for (QPushButton *button : {btn_open_media_, btn_playlist_, btn_more_, btn_video_fullscreen_})
+    for (auto *button : {btn_open_media_, btn_playlist_})
     {
-        button->setFixedSize(QSize(40, 36));
+        button->setFixedSize(38, 38);
+        right->addWidget(button);
     }
-
-    // 按从左到右的顺序创建和排列，焦点切换也依此顺序。
-    auto *control_row = new QWidget(control_bar);
-    auto *row_layout = new QHBoxLayout(control_row);
-    row_layout->setContentsMargins(0, 0, 0, 0);
-    row_layout->setSpacing(8);
-    QHBoxLayout *left_group = add_control_group(row_layout, 1);
-    for (QWidget *widget : std::initializer_list<QWidget *>{btn_stop, btn_playback_rate_, btn_mute_, volume_meter_})
-    {
-        left_group->addWidget(widget);
-    }
-    left_group->addStretch(1);
-    QHBoxLayout *center_group = add_control_group(row_layout, 0);
-    for (QPushButton *button : {btn_backward_, btn_seek_back, btn_play_pause_, btn_seek_forward, btn_forward_})
-    {
-        center_group->addWidget(button);
-    }
-    QHBoxLayout *right_group = add_control_group(row_layout, 1);
-    right_group->addStretch(1);
-    for (QPushButton *button : {btn_open_media_, btn_playlist_, btn_more_, btn_video_fullscreen_})
-    {
-        right_group->addWidget(button);
-    }
-    bar_layout->addWidget(control_row);
 
     connect(btn_playback_rate_, &QPushButton::clicked, this, [this]() { popup_above(playback_rate_menu_, btn_playback_rate_); });
     connect(btn_mute_, &QPushButton::clicked, this, &main_window::toggle_mute);
     connect(volume_meter_, &volume_meter::value_changed, this, &main_window::on_volume_changed);
-    connect(btn_stop, &QPushButton::clicked, this, &main_window::on_stop_pressed);
+    connect(stop, &QPushButton::clicked, this, &main_window::on_stop_pressed);
     connect(btn_backward_, &QPushButton::clicked, this, &main_window::on_play_previous);
-    connect(btn_seek_back, &QPushButton::clicked, this, [this]() { do_seek_relative(-k_seek_step_seconds); });
+    connect(seek_back, &QPushButton::clicked, this, [this]() { do_seek_relative(-k_seek_step_seconds); });
     connect(btn_play_pause_, &QPushButton::clicked, this, &main_window::on_toggle_pause);
-    connect(btn_seek_forward, &QPushButton::clicked, this, [this]() { do_seek_relative(k_seek_step_seconds); });
+    connect(seek_forward, &QPushButton::clicked, this, [this]() { do_seek_relative(k_seek_step_seconds); });
     connect(btn_forward_, &QPushButton::clicked, this, &main_window::on_play_next);
     connect(btn_open_media_, &QPushButton::clicked, this, [this]() { popup_above(open_media_menu_, btn_open_media_); });
-    connect(btn_video_fullscreen_, &QPushButton::clicked, this, &main_window::on_toggle_fullscreen);
     connect(btn_playlist_, &QPushButton::clicked, this, &main_window::on_toggle_playlist);
-    connect(btn_more_, &QPushButton::clicked, this, &main_window::show_more_menu);
     return control_bar;
 }
 
 void main_window::create_menus()
 {
-    for (QMenu **menu : {&open_media_menu_, &playback_rate_menu_, &recent_history_menu_, &more_menu_})
+    for (QMenu **menu : {&open_media_menu_, &playback_rate_menu_, &recent_history_menu_, &playback_menu_})
     {
         *menu = new QMenu(this);
     }
@@ -588,8 +615,14 @@ void main_window::create_menus()
     }
 
     // 按键由窗口快捷键处理，这里只显示说明，避免重复注册造成冲突。
-    screenshot_action_ = more_menu_->addAction("截图\tCtrl+Shift+S");
-    auto *order_menu = more_menu_->addMenu("播放顺序");
+    playback_menu_->setToolTipsVisible(true);
+    fullscreen_action_ = playback_menu_->addAction(QString());
+    connect(fullscreen_action_, &QAction::triggered, this, &main_window::on_toggle_fullscreen);
+    screenshot_action_ = playback_menu_->addAction("截图\tCtrl+Shift+S");
+    connect(playback_menu_, &QMenu::aboutToShow, this, [this]() { screenshot_action_->setEnabled(can_take_screenshot()); });
+
+    playback_menu_->addSeparator();
+    auto *order_menu = playback_menu_->addMenu("播放顺序");
     play_order_group_ = new QActionGroup(order_menu);
     for (const play_order order : k_play_orders)
     {
@@ -601,7 +634,7 @@ void main_window::create_menus()
     loop_action_ = order_menu->addAction(QString());
     connect(loop_action_, &QAction::triggered, this, &main_window::advance_loop_mark);
     set_loop(std::nullopt, std::nullopt);
-    chapter_menu_ = more_menu_->addMenu("章节");
+    chapter_menu_ = playback_menu_->addMenu("章节");
     chapter_group_ = new QActionGroup(this);
     connect(chapter_menu_,
             &QMenu::aboutToShow,
@@ -614,35 +647,36 @@ void main_window::create_menus()
                 }
             });
     update_chapter_menu();
-    media_info_action_ = more_menu_->addAction("媒体信息\tCtrl+I");
-    media_info_action_->setCheckable(true);
-    QAction *audio_only_action = more_menu_->addAction("仅音频");
-    audio_only_action->setCheckable(true);
-    audio_only_action->setToolTip("隐藏视频画面，仅播放音频");
-    hardware_decode_action_ = more_menu_->addAction("硬件解码");
-    hardware_decode_action_->setCheckable(true);
-    hardware_decode_action_->setToolTip("开启后新打开的文件优先使用硬件解码，失败时回退软解");
-    on_top_action_ = more_menu_->addAction("窗口置顶\tT");
-    on_top_action_->setCheckable(true);
-    connect(on_top_action_, &QAction::toggled, this, &main_window::set_always_on_top);
-    more_menu_->setToolTipsVisible(true);
-    audio_menu_ = more_menu_->addMenu("音轨");
+    audio_menu_ = playback_menu_->addMenu("音轨");
     audio_group_ = new QActionGroup(this);
     update_audio_menu();
-    subtitle_menu_ = more_menu_->addMenu("字幕");
+    subtitle_menu_ = playback_menu_->addMenu("字幕");
     subtitle_group_ = new QActionGroup(this);
     update_subtitle_menu();
     create_picture_menu();
-    auto *theme_menu = more_menu_->addMenu("界面风格");
+
+    playback_menu_->addSeparator();
+    media_info_action_ = playback_menu_->addAction("媒体信息\tCtrl+I");
+    media_info_action_->setCheckable(true);
+    QAction *audio_only_action = playback_menu_->addAction("仅音频");
+    audio_only_action->setCheckable(true);
+    audio_only_action->setToolTip("隐藏视频画面，仅播放音频");
+    hardware_decode_action_ = playback_menu_->addAction("硬件解码");
+    hardware_decode_action_->setCheckable(true);
+    hardware_decode_action_->setToolTip("开启后新打开的文件优先使用硬件解码，失败时回退软解");
+    on_top_action_ = playback_menu_->addAction("窗口置顶\tT");
+    on_top_action_->setCheckable(true);
+    connect(on_top_action_, &QAction::toggled, this, &main_window::set_always_on_top);
+    auto *theme_menu = playback_menu_->addMenu("界面风格");
     auto *theme_group = new QActionGroup(theme_menu);
     for (const theme &item : available_themes())
     {
         QAction *action = add_choice(theme_menu, theme_group, item.name, item.id == current_theme().id);
         connect(action, &QAction::triggered, this, [this, id = item.id]() { change_theme(id); });
     }
-    more_menu_->addSeparator();
-    connect(more_menu_->addAction("最近播放\tCtrl+H"), &QAction::triggered, this, &main_window::show_recent_history_menu);
-    connect(more_menu_->addAction("快捷键说明\t?"), &QAction::triggered, this, &main_window::show_shortcuts_help);
+    playback_menu_->addSeparator();
+    connect(playback_menu_->addAction("最近播放\tCtrl+H"), &QAction::triggered, this, &main_window::show_recent_history_menu);
+    connect(playback_menu_->addAction("快捷键说明\t?"), &QAction::triggered, this, &main_window::show_shortcuts_help);
     connect(screenshot_action_, &QAction::triggered, this, &main_window::on_save_screenshot);
     connect(media_info_action_, &QAction::toggled, this, &main_window::update_media_info_overlay);
     connect(audio_only_action, &QAction::toggled, this, &main_window::on_audio_only_toggled);
@@ -651,7 +685,7 @@ void main_window::create_menus()
 
 void main_window::create_picture_menu()
 {
-    picture_menu_ = more_menu_->addMenu("画面");
+    picture_menu_ = playback_menu_->addMenu("画面");
     auto *fit_group = new QActionGroup(picture_menu_);
     const std::pair<const char *, picture_fit> fits[] = {{"原始比例", picture_fit::original},
                                                          {"4:3", picture_fit::ratio_4_3},
@@ -702,12 +736,14 @@ void main_window::apply_theme()
 {
     const QString stylesheet = load_stylesheet_resource(":/styles/main_window.qss");
     setStyleSheet(stylesheet);
+    empty_state_->apply_theme();
+    audio_placeholder_->apply_theme();
     if (video_fullscreen_window_ != nullptr)
     {
         // 控制栏会移入此窗口，需要与主窗口相同的样式。
         video_fullscreen_window_->setStyleSheet(stylesheet + load_stylesheet_resource(":/styles/video_fullscreen_window.qss"));
     }
-    for (QMenu *menu : {open_media_menu_, playback_rate_menu_, recent_history_menu_, more_menu_})
+    for (QMenu *menu : {open_media_menu_, playback_rate_menu_, recent_history_menu_, playback_menu_})
     {
         menu->setStyleSheet(popup_menu_stylesheet());
     }
@@ -1005,8 +1041,18 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
         update_playlist_scrollbar(event);
     }
 
+    if (event->type() == QEvent::ContextMenu)
+    {
+        const auto *request = static_cast<QContextMenuEvent *>(event);
+        const bool keyboard = request->reason() == QContextMenuEvent::Keyboard;
+        if (watched == video_frame_ || watched == control_panel_ || (keyboard && watched == current_window()))
+        {
+            playback_menu_->popup(keyboard ? video_frame_->mapToGlobal(video_frame_->rect().center()) : request->globalPos());
+            return true;
+        }
+    }
     if (watched == video_widget_ && event->type() == QEvent::MouseButtonDblClick && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton &&
-        btn_video_fullscreen_->isEnabled())
+        fullscreen_action_->isEnabled())
     {
         // 切换全屏会更换画面控件的父窗口，等当前事件处理完再执行。
         QMetaObject::invokeMethod(this, &main_window::on_toggle_fullscreen, Qt::QueuedConnection);
@@ -1139,6 +1185,19 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(QKeySequence::Open, &main_window::on_open_file);
     install_shortcut(Qt::Key_F, &main_window::on_toggle_fullscreen);
     install_shortcut(Qt::Key_F11, &main_window::on_toggle_fullscreen);
+    install_shortcut(Qt::SHIFT | Qt::Key_F10,
+                     [this]()
+                     {
+                         if (playlist_view_->hasFocus())
+                         {
+                             if (auto *item = playlist_view_->currentItem())
+                             {
+                                 show_playlist_context_menu(playlist_view_->visualItemRect(item).center());
+                             }
+                             return;
+                         }
+                         playback_menu_->popup(video_frame_->mapToGlobal(video_frame_->rect().center()));
+                     });
     install_shortcut(Qt::Key_Escape,
                      [this]()
                      {
@@ -1197,7 +1256,7 @@ void main_window::install_playback_shortcuts(QWidget *target)
     install_shortcut(QKeySequence(QStringLiteral("?")), &main_window::show_shortcuts_help);
 }
 
-void main_window::update_fullscreen_button()
+void main_window::update_fullscreen_action()
 {
     const bool fullscreen = is_video_fullscreen();
     QString tool_tip = fullscreen ? "退出全屏" : "全屏";
@@ -1212,21 +1271,15 @@ void main_window::update_fullscreen_button()
         enabled = false;
         tool_tip = "当前媒体没有视频画面";
     }
-    btn_video_fullscreen_->setIcon(load_icon(fullscreen ? "fullscreen-exit.svg" : "fullscreen-enter.svg"));
-    btn_video_fullscreen_->setEnabled(enabled);
-    btn_video_fullscreen_->setToolTip(tool_tip);
+    fullscreen_action_->setText(fullscreen ? "退出全屏\tF11" : "全屏\tF11");
+    fullscreen_action_->setEnabled(enabled);
+    fullscreen_action_->setToolTip(tool_tip);
     status_timer_->start();
 }
 
 bool main_window::has_video() const { return session_ != nullptr && session_->has_video(); }
 
 bool main_window::can_take_screenshot() const { return !audio_only_mode_ && video_widget_->has_frame(); }
-
-void main_window::show_more_menu()
-{
-    screenshot_action_->setEnabled(can_take_screenshot());
-    popup_above(more_menu_, btn_more_);
-}
 
 void main_window::update_placeholders()
 {
@@ -1237,6 +1290,7 @@ void main_window::update_placeholders()
 
 void main_window::setup_accessibility()
 {
+    video_frame_->setAccessibleDescription("右键或 Shift+F10 打开播放菜单");
     slider_seek_->setAccessibleName("播放进度");
     lbl_time_->setAccessibleDescription("已播放时间");
     lbl_duration_->setAccessibleDescription("总时长");
@@ -1760,7 +1814,7 @@ void main_window::execute(player_command command)
             on_play_previous();
             break;
         case player_command::toggle_fullscreen:
-            if (btn_video_fullscreen_->isEnabled())
+            if (fullscreen_action_->isEnabled())
             {
                 on_toggle_fullscreen();
             }
@@ -1902,6 +1956,7 @@ void main_window::refresh_playlist_view()
     {
         auto *playlist_item = new QTreeWidgetItem(playlist_view_);
         playlist_item->setText(0, entry.name);
+        playlist_item->setToolTip(0, QString("%1 · %2 个文件").arg(entry.name).arg(entry.paths.size()));
         playlist_item->setData(0, k_playlist_item_type_role, k_playlist_type);
         playlist_item->setData(0, k_playlist_id_role, entry.id);
         QFont playlist_font = playlist_item->font(0);
@@ -2221,7 +2276,7 @@ void main_window::enter_video_fullscreen()
     video_fullscreen_window_->activateWindow();
     video_fullscreen_window_->raise();
     video_fullscreen_window_->setFocus();
-    update_fullscreen_button();
+    update_fullscreen_action();
     update_playlist_buttons();
 }
 
@@ -2251,7 +2306,7 @@ void main_window::exit_video_fullscreen()
         showNormal();
     }
     update_title_maximize_button();
-    update_fullscreen_button();
+    update_fullscreen_action();
     update_playlist_buttons();
     activateWindow();
     raise();
@@ -2369,7 +2424,7 @@ void main_window::on_toggle_pause()
 void main_window::update_play_button()
 {
     const bool running = session_ != nullptr && !paused_;
-    btn_play_pause_->setIcon(load_icon(running ? "pause.svg" : "play.svg", &theme_colors::play_icon));
+    btn_play_pause_->setIcon(load_icon(running ? "pause.svg" : "play.svg"));
     btn_play_pause_->setToolTip(session_ == nullptr ? "播放/暂停" : (running ? "暂停" : "播放"));
     status_timer_->start();
 }
@@ -2385,10 +2440,10 @@ void main_window::on_stop_pressed()
 void main_window::on_toggle_fullscreen()
 {
     LOG_INFO("toggle fullscreen");
-    // 按钮在全屏期间始终可用，因此这里只会拦下进入全屏，不影响退出。
-    if (!btn_video_fullscreen_->isEnabled())
+    // 即使播放已停止或切到仅音频模式，仍可退出全屏。
+    if (!fullscreen_action_->isEnabled())
     {
-        QToolTip::showText(QCursor::pos(), btn_video_fullscreen_->toolTip(), this);
+        QToolTip::showText(QCursor::pos(), fullscreen_action_->toolTip(), this);
         return;
     }
     is_video_fullscreen() ? exit_video_fullscreen() : enter_video_fullscreen();
@@ -2536,7 +2591,7 @@ void main_window::on_audio_only_toggled(bool checked)
         video_widget_->clear();
     }
     update_placeholders();
-    update_fullscreen_button();
+    update_fullscreen_action();
     update_media_info_overlay();
 }
 
@@ -2960,7 +3015,7 @@ void main_window::stop_play()
     update_placeholders();
     refresh_playlist_view();
     update_playlist_buttons();
-    update_fullscreen_button();
+    update_fullscreen_action();
     update_media_info_overlay();
 }
 
@@ -3007,7 +3062,7 @@ bool main_window::start_play(const QString &path)
     update_seek_display(0.0);
     update_play_button();
     update_placeholders();
-    update_fullscreen_button();
+    update_fullscreen_action();
     ui_timer_->start();
     // 用键盘触发播放时保留按钮焦点。
     if (qobject_cast<QAbstractButton *>(QApplication::focusWidget()) == nullptr)

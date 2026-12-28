@@ -1,5 +1,5 @@
 QMessageBox {
-    background: #1f1f1f;
+    background: #191c21;
     border: 1px solid #3a3a3a;
     dialogbuttonbox-buttons-have-icons: 0;
 }
@@ -16,7 +16,7 @@ QMessageBox QLabel#qt_msgbox_label {
 }
 
 QPushButton {
-    background: #2a2a2a;
+    background: #2a3038;
     color: #f2f2f2;
     border: 2px solid transparent;
     border-radius: 6px;
@@ -26,7 +26,7 @@ QPushButton {
 }
 
 QPushButton:hover {
-    background: #303030;
+    background: #383f49;
 }
 
 QPushButton:pressed {
@@ -34,16 +34,16 @@ QPushButton:pressed {
 }
 
 QPushButton[role="primary"] {
-    background: #07c160;
+    background: #41da98;
     color: #111111;
 }
 
 QPushButton[role="primary"]:hover {
-    background: #06ad56;
+    background: #65e7ad;
 }
 
 QPushButton[role="primary"]:pressed {
-    background: #05964b;
+    background: #28bd80;
 }
 
 QPushButton:focus {
@@ -52,8 +52,8 @@ QPushButton:focus {
 }
 
 QWidget#dialogTitleBar {
-    background: #1f1f1f;
-    border-bottom: 1px solid #2a2a2a;
+    background: #191c21;
+    border-bottom: 1px solid #2a3038;
 }
 
 QMessageBox QLabel#dialogTitleLabel {

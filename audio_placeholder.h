@@ -12,6 +12,7 @@ class audio_placeholder : public QWidget
    public:
     explicit audio_placeholder(QWidget *parent = nullptr);
 
+    void apply_theme();
     void set_title(const QString &title);
     void set_hint(const QString &hint);
 
@@ -23,6 +24,7 @@ class audio_placeholder : public QWidget
 
    private:
     QString full_title_;
+    QLabel *artwork_ = nullptr;
     QLabel *title_ = nullptr;
     QLabel *hint_ = nullptr;
 };

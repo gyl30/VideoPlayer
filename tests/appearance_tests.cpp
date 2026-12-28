@@ -6,6 +6,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <algorithm>
+#include <cmath>
 #include "icon_loader.h"
 #include "log.h"
 #include "media_fixture.h"
@@ -26,12 +28,14 @@ class appearance_tests : public QObject
     void low_volume_is_visible();
     void click_sets_volume();
     void disabled_button_is_dimmed();
-    void play_button_is_largest();
+    void play_button_emphasis_data();
+    void play_button_emphasis();
     void menus_open_above_control_bar_data();
     void menus_open_above_control_bar();
     void error_dialog_matches_theme();
     void confirm_dialog_shows_full_text();
     void theme_switches_immediately();
+    void placeholders_follow_theme();
     void theme_is_remembered();
     void selected_icon_is_readable();
     void xp_frame_hides_when_maximized();
@@ -56,6 +60,19 @@ class appearance_tests : public QObject
 
 namespace
 {
+double relative_luminance(const QColor &color)
+{
+    const auto linear = [](double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
+}
+
+double contrast_ratio(const QColor &foreground, const QColor &background)
+{
+    const auto fg = relative_luminance(foreground);
+    const auto bg = relative_luminance(background);
+    return (std::max(fg, bg) + 0.05) / (std::min(fg, bg) + 0.05);
+}
+
 int brightest_pixel(QWidget *widget)
 {
     const QImage image = widget->grab().toImage();
@@ -101,19 +118,24 @@ QPushButton *appearance_tests::button(const QString &tool_tip) const
 
 void appearance_tests::mute_button_restores_volume()
 {
+    auto *percent = window_->findChild<QLabel *>("volumePercent");
+    QVERIFY(percent != nullptr);
     volume()->change_value(35);
+    QCOMPARE(percent->text(), QString("35%"));
     QPushButton *mute = button("静音");
     QVERIFY(mute != nullptr);
     const QImage audible = mute->grab().toImage();
     mute->click();
     QCOMPARE(volume()->value(), 0);
     QCOMPARE(mute->toolTip(), QString("取消静音"));
+    QCOMPARE(percent->text(), QString("0%"));
     QVERIFY(mute->grab().toImage() != audible);
     mute->click();
     QCOMPARE(volume()->value(), 35);
     for (int level = 1; level <= 150; ++level)
     {
         volume()->change_value(level);
+        QCOMPARE(percent->text(), QString("%1%").arg(level));
         mute->click();
         QCOMPARE(volume()->value(), 0);
         mute->click();
@@ -157,12 +179,31 @@ void appearance_tests::disabled_button_is_dimmed()
     QVERIFY2(brightest_pixel(next) < enabled / 2, qPrintable(QString("可用 %1 禁用 %2").arg(enabled).arg(brightest_pixel(next))));
 }
 
-void appearance_tests::play_button_is_largest()
+void appearance_tests::play_button_emphasis_data() { volume_handle_is_visible_data(); }
+
+void appearance_tests::play_button_emphasis()
 {
-    const QPushButton *play = button("播放/暂停");
+    QFETCH(QString, theme_name);
+    choose_theme(theme_name);
+    QTest::mouseMove(window_.get(), QPoint(8, 8));
+    QPushButton *play = button("播放/暂停");
     const QPushButton *stop = button("停止");
     QVERIFY(play != nullptr && stop != nullptr);
     QVERIFY(play->width() > stop->width() && play->height() > stop->height());
+    QCOMPARE(play->width(), play->height());
+
+    QVERIFY(play->iconSize().width() > stop->iconSize().width());
+
+    // 在同一高度取样，渐变主题下也应透出底栏原色。
+    auto *panel = window_->findChild<QWidget *>("controlPanel");
+    QVERIFY(panel);
+    const QImage image = panel->grab().toImage();
+    const auto center = play->mapTo(panel, play->rect().center());
+    const auto sample = [&](int dx) { return image.pixelColor((center + QPoint(dx, 0)) * image.devicePixelRatio()); };
+    const auto background = sample(-play->width() / 2 - 1);
+    QCOMPARE(sample(-14), background);
+    QCOMPARE(sample(14), background);
+    QVERIFY(contrast_ratio(sample(0), background) >= 3.0);
 }
 
 void appearance_tests::menus_open_above_control_bar_data()
@@ -212,7 +253,7 @@ void appearance_tests::error_dialog_matches_theme()
     window_->open_media({QUrl::fromLocalFile(directory_.filePath("missing.mp4"))});
     QCOMPARE(text, QString("确定"));
     QVERIFY(background < 64);
-    QCOMPARE(accept_color, QColor("#07c160"));
+    QCOMPARE(accept_color, QColor("#41da98"));
 }
 
 void appearance_tests::confirm_dialog_shows_full_text()
@@ -250,21 +291,50 @@ void appearance_tests::theme_switches_immediately()
     auto *panel = window_->findChild<QWidget *>("controlPanel");
     const auto background = [panel]() { return panel->grab().toImage().pixelColor(4, 60); };
     const QImage dark = window_->grab().toImage();
-    const QImage more = button("更多")->grab().toImage();
-    QCOMPARE(background(), QColor("#1f1f1f"));
+    const QImage open = button("打开媒体")->grab().toImage();
+    QCOMPARE(background(), QColor("#191c21"));
 
     choose_theme("Windows XP");
     QCOMPARE(background(), QColor("#ece9d8"));
     // 图标已创建，也应换成新主题的颜色。
-    QVERIFY(button("更多")->grab().toImage() != more);
+    QVERIFY(button("打开媒体")->grab().toImage() != open);
 
     choose_theme("普通模式");
     QCOMPARE(background(), QColor("#ffffff"));
-    QVERIFY(button("更多")->grab().toImage() != more);
+    QVERIFY(button("打开媒体")->grab().toImage() != open);
 
     choose_theme("夜间模式");
     QCoreApplication::processEvents();
     QCOMPARE(window_->grab().toImage(), dark);
+}
+
+void appearance_tests::placeholders_follow_theme()
+{
+    // 在同一窗口连续切换，包含当前隐藏的纯音频页。
+    for (const auto *name : {"emptyState", "audioPlaceholder"})
+    {
+        auto *page = window_->findChild<QWidget *>(name);
+        QVERIFY(page);
+        auto *artwork = page->findChild<QLabel *>("placeholderArtwork");
+        QVERIFY(artwork);
+        QList<QImage> seen;
+        for (const theme &style : available_themes())
+        {
+            choose_theme(style.name);
+            const auto image = artwork->pixmap().toImage();
+            QVERIFY2(!image.isNull() && !seen.contains(image), qPrintable(style.name));
+            seen.append(image);
+            const QImage surface = page->grab().toImage();
+            for (const auto *id : {"placeholderTitle", "placeholderHint"})
+            {
+                const auto *label = page->findChild<QLabel *>(id);
+                QVERIFY(label);
+                const auto background = surface.pixelColor(4, qRound(label->geometry().center().y() * surface.devicePixelRatio()));
+                const double ratio = contrast_ratio(label->palette().windowText().color(), background);
+                QVERIFY2(ratio >= 4.5, qPrintable(style.name + " " + id + " " + QString::number(ratio)));
+            }
+        }
+    }
 }
 
 void appearance_tests::theme_is_remembered()
@@ -428,11 +498,6 @@ void appearance_tests::icons_follow_theme()
     QVERIFY(is_colored(xp));
     QVERIFY(!is_colored(macos));
     QVERIFY(macos != dark);
-
-    // 占位图标不随主题变化。
-    const QImage placeholder = load_icon("open-media.svg", &theme_colors::placeholder).pixmap(QSize(20, 20), 1.0).toImage();
-    choose_theme("Windows XP");
-    QCOMPARE(load_icon("open-media.svg", &theme_colors::placeholder).pixmap(QSize(20, 20), 1.0).toImage(), placeholder);
 }
 
 void appearance_tests::control_bar_is_stable_data() { volume_handle_is_visible_data(); }

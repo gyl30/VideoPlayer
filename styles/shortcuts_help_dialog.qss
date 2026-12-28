@@ -1,12 +1,12 @@
 QDialog#shortcutsHelpDialog {
-    background: #1f1f1f;
+    background: #191c21;
     color: #f2f2f2;
-    border: 1px solid #2a2a2a;
+    border: 1px solid #2a3038;
 }
 
 QWidget#dialogTitleBar {
-    background: #1f1f1f;
-    border-bottom: 1px solid #2a2a2a;
+    background: #191c21;
+    border-bottom: 1px solid #2a3038;
 }
 
 QLabel#dialogTitleLabel {
@@ -25,18 +25,18 @@ QPushButton#dialogCloseButton {
 }
 
 QPushButton#dialogCloseButton:hover {
-    background: #2a2a2a;
+    background: #2a3038;
 }
 
 QPushButton#dialogCloseButton:pressed {
-    background: #303030;
+    background: #383f49;
 }
 
 QTableWidget {
-    background: #171717;
+    background: #191c21;
     color: #d8d8d8;
     border: none;
-    gridline-color: #2a2a2a;
+    gridline-color: #2a3038;
     outline: none;
 }
 

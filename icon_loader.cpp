@@ -18,14 +18,13 @@ struct themed_icon
     bool colored = false;
 };
 
-// 占位图标只在创建时绘制一次，始终使用公共图标，不随主题变化。
-themed_icon find_icon(const QString &name, icon_color color)
+themed_icon find_icon(const QString &name)
 {
     static std::map<QString, std::unique_ptr<QSvgRenderer>> renderers;
     const theme &active = current_theme();
     QString path = ":/icons/" + name;
     bool colored = false;
-    if (!active.icon_directory.isEmpty() && color != &theme_colors::placeholder)
+    if (!active.icon_directory.isEmpty())
     {
         const QString themed_path = ":/icons/" + active.icon_directory + "/" + name;
         if (QFile::exists(themed_path))
@@ -68,7 +67,7 @@ class themed_icon_engine : public QIconEngine
     // 绘制时才读取当前主题，已创建的图标在切换主题后随之改变。
     QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
     {
-        const auto [renderer, colored] = find_icon(name_, color_);
+        const auto [renderer, colored] = find_icon(name_);
         QPixmap shape(size);
         shape.fill(Qt::transparent);
         {

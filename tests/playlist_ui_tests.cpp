@@ -6,6 +6,8 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
@@ -22,6 +24,8 @@
 #include "log.h"
 #include "media_fixture.h"
 #include "main_window.h"
+#include "playlist_management_dialog.h"
+#include "playlist_name_dialog.h"
 #include "playlist_store.h"
 
 class playlist_ui_tests : public QObject
@@ -55,6 +59,8 @@ class playlist_ui_tests : public QObject
     void fullscreen_can_always_exit();
     void audio_shows_placeholder();
     void audio_has_own_icon();
+    void manage_transfers_and_save();
+    void manage_single_playlist_and_cancel();
     void legacy_progress_data();
     void legacy_progress();
     void finishing_clears_legacy_progress();
@@ -596,6 +602,8 @@ void playlist_ui_tests::fullscreen_requires_video()
         play_selected();
         QVERIFY(is_playing(path));
     }
+    auto *fullscreen = action("全屏\tF11");
+    QVERIFY(fullscreen && !fullscreen->isEnabled());
     for (const Qt::Key key : {Qt::Key_F, Qt::Key_F11})
     {
         QTest::keyClick(window_.get(), key);
@@ -616,6 +624,8 @@ void playlist_ui_tests::fullscreen_can_always_exit()
     QTRY_VERIFY(QApplication::activeWindow() != nullptr);
     QWidget *fullscreen = QApplication::activeWindow();
     QVERIFY(fullscreen != window_.get());
+    auto *exit = action("退出全屏\tF11");
+    QVERIFY(exit && exit->isEnabled());
     QTest::keyClick(fullscreen, Qt::Key_F);
     QVERIFY(window_->isVisible());
 }
@@ -707,6 +717,97 @@ void playlist_ui_tests::finishing_clears_legacy_progress()
     QVERIFY(is_playing(long_path_));
     QCOMPARE(slider()->value(), 0);
     QCOMPARE(QSettings("gyl30", "VideoPlayer").value(legacy_key(long_path_), 0).toInt(), 0);
+}
+
+void playlist_ui_tests::manage_transfers_and_save()
+{
+    playlist_store store;
+    const QString target = store.create_playlist("收藏");
+    const QString source = store.create_playlist("旅行");
+    store.set_active_playlist(source);
+    store.add_paths(source, {short_path_, video_path_});
+    store.add_paths(target, {video_path_});
+    playlist_management_dialog dialog(store);
+    const auto find_button = [&dialog](const QString &text) -> QPushButton *
+    {
+        for (auto *button : dialog.findChildren<QPushButton *>())
+        {
+            if (button->text() == text)
+            {
+                return button;
+            }
+        }
+        return nullptr;
+    };
+    auto *copy = find_button("复制");
+    auto *move = find_button("移动");
+    auto *save = find_button("保存更改");
+    auto *all = find_button("全选");
+    QVERIFY(copy && move && save && all);
+    QVERIFY(!copy->isEnabled() && !move->isEnabled());
+    all->click();
+    QVERIFY(copy->isEnabled() && move->isEnabled());
+    copy->click();
+    const auto &draft = dialog.result_store();
+    QCOMPARE(draft.playlist_by_id(source)->paths.size(), 2);
+    QCOMPARE(draft.playlist_by_id(target)->paths, QStringList({video_path_, short_path_}));
+    copy->click();
+    QCOMPARE(draft.playlist_by_id(target)->paths.size(), 2);
+    move->click();
+    QVERIFY(draft.playlist_by_id(source)->paths.isEmpty());
+    QCOMPARE(draft.playlist_by_id(target)->paths.size(), 2);
+    QVERIFY(!move->isEnabled() && !copy->isEnabled());
+    QCOMPARE(store.playlist_by_id(source)->paths.size(), 2);
+    save->click();
+    QCOMPARE(dialog.result(), QDialog::Accepted);
+}
+
+void playlist_ui_tests::manage_single_playlist_and_cancel()
+{
+    playlist_store store;
+    const QString source = store.create_playlist("默认");
+    store.add_paths(source, {short_path_});
+    playlist_management_dialog dialog(store);
+    dialog.show();
+    auto *files = dialog.findChild<QListWidget *>();
+    QVERIFY(files);
+    files->selectAll();
+    QPushButton *remove = nullptr;
+    QPushButton *create = nullptr;
+    for (auto *action : dialog.findChildren<QPushButton *>())
+    {
+        if (action->text() == "从列表移除")
+        {
+            remove = action;
+        }
+        if (action->text() == "新建列表")
+        {
+            create = action;
+        }
+        if (action->text() == "复制" || action->text() == "移动")
+        {
+            QVERIFY(!action->isEnabled());
+        }
+    }
+    QVERIFY(remove && create && remove->isEnabled());
+    QTimer::singleShot(0, &dialog, []() {
+        auto *name = qobject_cast<playlist_name_dialog *>(QApplication::activeModalWidget());
+        if (name != nullptr)
+        {
+            name->findChild<QLineEdit *>()->setText("新目标");
+            name->accept();
+        }
+    });
+    create->click();
+    QCOMPARE(dialog.result_store().playlist_count(), 2);
+    QVERIFY(remove->isEnabled());
+    remove->click();
+    QVERIFY(dialog.result_store().playlist_by_id(source)->paths.isEmpty());
+    QTest::keyClick(&dialog, Qt::Key_Escape);
+    QCOMPARE(dialog.result(), QDialog::Rejected);
+    QCOMPARE(store.playlist_count(), 1);
+    QCOMPARE(store.playlist_by_id(source)->paths, QStringList({short_path_}));
+    QVERIFY(QFile::exists(short_path_));
 }
 
 QTEST_MAIN(playlist_ui_tests)

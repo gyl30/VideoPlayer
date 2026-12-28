@@ -1,8 +1,21 @@
-/* 普通模式（浅色）主题，追加在各样式表之后，只写与默认主题不同的部分。画面区仍为黑底，其中的内容不在此覆盖。 */
+/* 普通模式（浅色）主题，追加在各样式表之后，只写与默认主题不同的部分。 */
 QMainWindow,
 QWidget#rootWidget {
     background: #c4c8cc;
     color: #1a1a1a;
+}
+
+QWidget#emptyState,
+QWidget#audioPlaceholder {
+    background: qradialgradient(cx:0.5, cy:0.42, radius:0.76, fx:0.5, fy:0.42, stop:0 #ffffff, stop:1 #eaf3f1);
+}
+
+QLabel#placeholderTitle {
+    color: #162922;
+}
+
+QLabel#placeholderHint {
+    color: #52635e;
 }
 
 QWidget#titleBar {
@@ -43,8 +56,7 @@ QSplitter#contentWidget::handle:hover {
     background: #dfe2e5;
 }
 
-QFrame#playlistPanel,
-QWidget#seekRow {
+QFrame#playlistPanel {
     background: #f7f8f9;
 }
 
@@ -57,6 +69,7 @@ QWidget#controlPanel {
     border-top: 1px solid #e1e4e7;
 }
 
+QWidget#seekRow,
 QWidget#controlBar {
     background: #ffffff;
 }
@@ -66,7 +79,7 @@ QTreeWidget#playlistView {
 }
 
 QTreeWidget#playlistView::item:hover {
-    background: #e9ebee;
+    background: #dce4e9;
     color: #1a1a1a;
 }
 
@@ -85,60 +98,86 @@ QDialog QScrollBar::handle:vertical:hover {
     background: rgba(0, 0, 0, 0.44);
 }
 
+QLabel#volumePercent {
+    color: #303b45;
+    font-size: 12px;
+    font-weight: 500;
+}
+
 QLabel#timeLabel,
 QLabel#durationLabel {
     color: #3c4043;
 }
 
-QPushButton#controlButton,
-QPushButton#controlButtonWide,
-QPushButton#toolBlockButton {
+QPushButton#emptyStatePrimary {
+    background: #067437;
+    color: #ffffff;
+}
+
+QPushButton#emptyStatePrimary:hover {
+    background: #07843f;
+}
+
+QPushButton#emptyStatePrimary:pressed {
+    background: #05632f;
+}
+
+QPushButton#emptyStateSecondary {
+    background: #ffffff;
+    color: #192d25;
+    border: 1px solid #93aca2;
+    margin: 1px;
+}
+
+QPushButton#emptyStateSecondary:hover {
+    background: #e5f4eb;
+    border-color: #067437;
+}
+
+QPushButton#emptyStateSecondary:pressed {
+    background: #cce8d9;
+}
+
+QPushButton#emptyStatePrimary:focus,
+QPushButton#emptyStateSecondary:focus {
+    border: 2px solid #122a22;
+    margin: 0;
+}
+
+QPushButton#playlistHeaderButton {
+    background: #e9edf1;
+    color: #1a1a1a;
+}
+
+QWidget#controlBar QPushButton {
     color: #1a1a1a;
 }
 
 QPushButton#windowButton:hover,
 QPushButton#playlistHeaderButton:hover,
-QPushButton#controlButton:hover,
-QPushButton#controlButtonWide:hover,
-QPushButton#volumeIcon:hover,
-QPushButton#toolBlockButton:hover,
+QWidget#controlBar QPushButton:hover,
 QDialog QPushButton#dialogCloseButton:hover {
     background: #e9ebee;
     color: #1a1a1a;
 }
 
-QPushButton#toolBlockButton:disabled {
+QWidget#controlBar QPushButton:disabled {
     background: transparent;
 }
 
-QPushButton#toolBlockButton:checked {
+QWidget#controlBar QPushButton:checked {
     background: #d3ecdd;
 }
 
-QPushButton#toolBlockButton:checked:hover {
+QWidget#controlBar QPushButton:checked:hover {
     background: #c2e4cf;
 }
 
 QPushButton#windowButton:pressed,
 QPushButton#playlistHeaderButton:pressed,
-QPushButton#controlButton:pressed,
-QPushButton#controlButtonWide:pressed,
-QPushButton#volumeIcon:pressed,
-QPushButton#toolBlockButton:pressed,
+QWidget#controlBar QPushButton:pressed,
 QDialog QPushButton#dialogCloseButton:pressed {
     background: #dcdfe3;
-}
-
-QPushButton#playButton {
-    background: #07843f;
-}
-
-QPushButton#playButton:hover {
-    background: #067437;
-}
-
-QPushButton#playButton:pressed {
-    background: #05632f;
 }
 
 QSlider::groove:horizontal,
@@ -175,11 +214,7 @@ QLabel#mediaInfoOverlayLabel {
 QPushButton#windowButton:focus,
 QPushButton#closeButton:focus,
 QPushButton#playlistHeaderButton:focus,
-QPushButton#controlButton:focus,
-QPushButton#controlButtonWide:focus,
-QPushButton#volumeIcon:focus,
-QPushButton#toolBlockButton:focus,
-QPushButton#playButton:focus {
+QWidget#controlBar QPushButton:focus {
     border-color: #1a1a1a;
 }
 
@@ -202,7 +237,6 @@ QMessageBox {
 
 QMessageBox QLabel,
 QDialog QLabel#dialogLabel,
-QDialog QLabel#actionTitle,
 QDialog QLabel[sectionTitle="true"] {
     color: #1a1a1a;
 }
@@ -219,10 +253,20 @@ QDialog QLineEdit:focus {
     border-color: #07843f;
 }
 
-QDialog QWidget#playlistSection,
-QDialog QWidget#playlistActionPanel {
-    background: #f7f8f9;
-    border: 1px solid #e1e4e7;
+QDialog QComboBox:hover {
+    border-color: #677481;
+}
+
+QDialog QComboBox,
+QDialog QComboBox QAbstractItemView {
+    border-color: #a7b3bb;
+    selection-background-color: #d3ecdd;
+    selection-color: #1a1a1a;
+}
+
+QDialog QComboBox:focus,
+QDialog QListWidget:focus {
+    border: 2px solid #056b36;
 }
 
 QDialog QWidget#playlistActionFooter {
@@ -232,7 +276,7 @@ QDialog QWidget#playlistActionFooter {
 QDialog QListWidget {
     background: #ffffff;
     color: #3c4043;
-    border: 1px solid #d5d8dc;
+    border: 2px solid #d5d8dc;
 }
 
 QDialog QListWidget::item:hover {
@@ -329,4 +373,15 @@ QMenu::separator {
 
 QMenu::indicator:checked {
     background: #07843f;
+}
+
+QDialog QPushButton[role="link"]:enabled {
+    color: #056b36;
+    background: transparent;
+    border-color: transparent;
+}
+
+QDialog QPushButton[role="link"]:focus:enabled,
+QDialog QPushButton[role="remove"]:focus:enabled {
+    border-color: #056b36;
 }

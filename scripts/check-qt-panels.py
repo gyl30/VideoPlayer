@@ -107,10 +107,10 @@ def verify(name, folder, screen, bus, sample):
             return image
 
         print(name, "执行 Qt 坐标回归", flush=True)
-        ui["check_panels"]("cpp", win, props, snap)
-        xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
-        wait(lambda: snap("bottom"), lambda im: max(im.getpixel((945, 300))) < 60)
-        xdo("mousemove", "--window", win.id, 835, 570, "sleep", ".2", "click", 1)
+        ui["check_panels"](name, win, props, snap)
+        ui["open_playback_menu"](name, win)
+        wait(lambda: snap("bottom"), lambda im: ui["playback_menu_visible"](name, im))
+        xdo("mousemove", "--window", win.id, 835, 581 if name == "cpp" else 570, "sleep", ".2", "click", 1)
         wait(dialog)
         xdo("key", "Escape")
         wait(lambda: dialog() is None)

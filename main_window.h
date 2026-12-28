@@ -140,13 +140,12 @@ class main_window : public QMainWindow
     // 控件状态
     bool handle_focused_button_key(QObject *watched, QEvent *event);
     static void update_button_tool_tip(QAbstractButton *button, const QEvent *event);
-    void update_fullscreen_button();
+    void update_fullscreen_action();
     void update_play_button();
     void update_placeholders();
     void update_volume_icon(int value);
     void toggle_mute();
     void update_playback_rate_button();
-    void show_more_menu();
     void show_shortcuts_help();
     [[nodiscard]] bool can_take_screenshot() const;
     void set_media_title(const QString &title);
@@ -273,14 +272,13 @@ class main_window : public QMainWindow
     QPushButton *btn_play_pause_ = nullptr;
     QPushButton *btn_forward_ = nullptr;
     QPushButton *btn_open_media_ = nullptr;
-    QPushButton *btn_video_fullscreen_ = nullptr;
     QPushButton *btn_playlist_ = nullptr;
-    QPushButton *btn_more_ = nullptr;
 
     QMenu *open_media_menu_ = nullptr;
     QMenu *playback_rate_menu_ = nullptr;
     QMenu *recent_history_menu_ = nullptr;
-    QMenu *more_menu_ = nullptr;
+    QMenu *playback_menu_ = nullptr;
+    QAction *fullscreen_action_ = nullptr;
     QMenu *picture_menu_ = nullptr;
     QMenu *chapter_menu_ = nullptr;
     QActionGroup *chapter_group_ = nullptr;

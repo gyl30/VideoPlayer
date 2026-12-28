@@ -26,7 +26,7 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 窗口焦点 | X11 下在播放器和另一个窗口之间切换，比较四种主题激活、失焦、恢复时的背景、边框和三个按钮 | `python3 scripts/check-title-focus.py` |
 | 四种主题 | X11 下对照 Qt 和 11 个 Rust 前端，检查长标题滚动、切换短标题后停止滚动、空标题外观、最大化、还原和关闭 | `python3 scripts/check-title-themes.py` |
 | Linux 读屏接口 | 通过 AT-SPI 读取 11 个前端的标题按钮和播放按钮并关闭窗口。另对 iced、Floem、Makepad 设置音量并读回，激活菜单行并读取、关闭帮助表 | `python3 scripts/check-accessibility.py` |
-| 交互 | 在 Qt 与 Rust 上使用相同坐标、按键和桌面命令检查菜单外点击、滚轮、帮助框、倍速首项和片尾跳转 | `python3 scripts/check-player-ui.py --interaction` |
+| 交互 | 在 Qt 与 Rust 上按各自底栏布局点击对应按钮，使用相同按键和桌面命令检查菜单外点击、滚轮、帮助框、倍速首项和片尾跳转 | `python3 scripts/check-player-ui.py --interaction` |
 | 原生 Wayland | 除 Makepad 外的 10 个前端均移除 `DISPLAY`，检查建立窗口、播放、暂停、前后跳转、全屏往返、置顶失败提示和新列表落盘 | `scripts/test-wayland.sh` |
 | 实际音量 | C++ 和 GTK4 播放半幅测试音，分别采集静音、5%、80%、100%、125% 和 150% 的输出峰值 | `VP_COMPARE_GAIN=1 python3 scripts/compare-players.py` |
 | 声音延迟 | 连按两次 Ctrl+]，对照虚拟声卡和窗口的四次切换。改为 `-200` 时用 Ctrl+[ 检查提前 | `VP_COMPARE_DELAY_MS=200 python3 scripts/compare-players.py` |
@@ -71,9 +71,11 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 
 ## 渲染与可访问性边界
 
+- Qt 的空白引导页和纯音频页随主题切换背景、插图和文字颜色，视频画面仍保留黑边。空白页插图按主题标识从 Qt 资源加载，未纳入 Rust 的图标缓存。
+- Qt 底栏左侧显示静音、音量条和百分比，中间为停止、播放导航和倍速，右侧保留打开媒体和播放列表。右键单击画面或控制栏，或按 Shift+F10，可直接选择全屏、截图、播放顺序、音轨、字幕等功能。Rust 保留原来的底栏顺序。两版共用基础 SVG，修改图标后运行 `scripts/export-icons.sh` 同步缓存。
 - 播放列表按来源展示文件。列表标题栏提供新建和管理入口。长列表按行滚动，支持拖动滚动条。菜单层级、管理面板、文件对话框和文字渲染仍与 Qt 有差异。
 - 在 1 倍缩放的 24 位 X11 桌面上，11 个 Rust 前端均使用可拖出主窗口的独立帮助框。Floem 自行创建窗口，其他前端通过共享的 X11 代码关联主窗口。原生 Wayland 下 GTK4 和 Floem 使用独立帮助窗口。没有可用的 X11 父窗口或创建失败时，其余前端在播放器内显示帮助框。
-- X11 的更多、打开媒体和倍速菜单可覆盖进度条。普通窗口过矮时，菜单可延伸至主窗口以外。原生 Wayland 和外部菜单创建失败时使用画面内菜单。`--panels` 和 `check-qt-panels.py` 对两版使用相同的菜单坐标。
+- X11 的播放操作、打开媒体和倍速菜单可覆盖进度条。普通窗口过矮时，菜单可延伸至主窗口以外。原生 Wayland 和外部菜单创建失败时使用画面内菜单。`--panels` 和 `check-qt-panels.py` 根据前端打开播放菜单，再验证子菜单和末行操作。
 - 标题栏和常用图标的栅格缓存由 `scripts/export-icons.sh` 从仓库 SVG 生成。用 `bash scripts/export-icons.sh --check` 校验，需要 Qt 6 的 qmake、Gui 和 Svg 开发文件。Cargo 构建直接读取缓存，源文件变化或尺寸未命中时由 resvg 绘制。直接渲染 SVG 的前端仍使用各自的渲染器。字体回退、字重、菜单圆角及工具栏间距仍有像素差异。
 - Floem 另开全屏窗口，退出后复用原窗口。原生 Wayland 下普通窗口可能仍在全屏窗口后方，暂停接收操作。测试会检查全屏窗口销毁后键盘焦点回到原来的 Wayland 表面。Makepad 在没有 XWayland 的环境下只验证启动报错。
 - 普通文本、可识别的底部 ASS、SSA 对白和带完整定位信息的 PGS、VobSub 字幕会避让全屏控制栏。PGS 显示组可跨多个数据包，按合成段的时间戳显示。显式定位或移动的对白、缺少定位信息的图形字幕仍可能与控制栏重叠。截图使用随显示帧保留的字幕合成前画面。插件未传递原帧时保存显示帧，可能带字幕。原帧转换失败时显示保存错误。

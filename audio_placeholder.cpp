@@ -11,9 +11,8 @@ audio_placeholder::audio_placeholder(QWidget *parent) : QWidget(parent)
     setAttribute(Qt::WA_StyledBackground, true);
     setAttribute(Qt::WA_TransparentForMouseEvents);
 
-    constexpr int icon_size = 56;
-    auto *icon = new QLabel(this);
-    icon->setPixmap(load_icon("music.svg", &theme_colors::placeholder).pixmap(QSize(icon_size, icon_size), devicePixelRatioF()));
+    artwork_ = new QLabel(this);
+    artwork_->setObjectName("placeholderArtwork");
     title_ = new QLabel(this);
     title_->setObjectName("placeholderTitle");
     title_->setTextFormat(Qt::PlainText);
@@ -25,13 +24,20 @@ audio_placeholder::audio_placeholder(QWidget *parent) : QWidget(parent)
     auto *layout = new QVBoxLayout(this);
     layout->setSpacing(10);
     layout->addStretch(1);
-    for (QLabel *label : {icon, title_, hint_})
+    for (QLabel *label : {artwork_, title_, hint_})
     {
         label->setAlignment(Qt::AlignCenter);
         layout->addWidget(label);
     }
     layout->addStretch(1);
     hide();
+}
+
+void audio_placeholder::apply_theme()
+{
+    const auto icon = load_icon("music.svg", &theme_colors::accent);
+    artwork_->setPixmap(icon.pixmap(QSize(56, 56), devicePixelRatioF()));
+    update_title();
 }
 
 void audio_placeholder::set_title(const QString &title)

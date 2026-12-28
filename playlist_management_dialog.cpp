@@ -1,509 +1,307 @@
+#include "playlist_management_dialog.h"
+
+#include <QComboBox>
 #include <QFileInfo>
-#include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
-#include <QListWidgetItem>
-#include <QMouseEvent>
 #include <QPushButton>
-#include <QScrollBar>
-#include <QTimer>
+#include <QScreen>
 #include <QVBoxLayout>
 #include "dialog_title_bar.h"
-#include "playlist_management_dialog.h"
+#include "icon_loader.h"
+#include "media_files.h"
+#include "playlist_name_dialog.h"
 #include "style_loader.h"
 
 namespace
 {
-QListWidgetItem *create_playlist_item(const playlist_entry &entry)
+QPushButton *make_button(QWidget *parent, const QString &text, const QString &role)
 {
-    auto *item = new QListWidgetItem(entry.name);
-    item->setData(Qt::UserRole, entry.id);
-    item->setToolTip(QString("%1\n%2 个文件").arg(entry.name).arg(entry.paths.size()));
-    return item;
+    auto *button = new QPushButton(text, parent);
+    button->setProperty("role", role);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setAutoDefault(false);
+    return button;
 }
-}  // namespace
+}    // namespace
 
-playlist_management_dialog::playlist_management_dialog(const playlist_store &store, QWidget *parent)
-    : QDialog(parent), temp_store_(store)
+playlist_management_dialog::playlist_management_dialog(const playlist_store &store, QWidget *parent) : QDialog(parent), temp_store_(store)
 {
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     setModal(true);
     setWindowTitle("管理播放列表");
-    resize(900, 540);
+    resize(QSize(920, 560).boundedTo(screen()->availableGeometry().size()));
     setObjectName("playlistManagementDialog");
+    setProperty("lightSurface", current_theme().colors.text.lightness() < 128);
     setStyleSheet(load_stylesheet_resource(":/styles/playlist_management_dialog.qss"));
 
-    setup_ui();
-    setup_connections();
-    populate_playlist_lists();
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    root->addWidget(create_dialog_title_bar(this, windowTitle()));
+
+    auto *body = new QHBoxLayout();
+    body->setContentsMargins(20, 14, 20, 18);
+    body->setSpacing(16);
+    select_all_ = make_button(this, "全选", "link");
+    body->addLayout(create_panel(source_, "来源列表", select_all_), 1);
+    source_.files->setSelectionMode(QAbstractItemView::ExtendedSelection);
+
+    auto *transfer = new QVBoxLayout();
+    transfer->setSpacing(12);
+    transfer->addStretch();
+    copy_ = make_button(this, "复制", "transfer");
+    move_ = make_button(this, "移动", "transfer");
+    copy_->setIcon(load_icon("copy-entries.svg"));
+    move_->setIcon(load_icon("transfer.svg"));
+    for (auto *button : {copy_, move_})
+    {
+        button->setIconSize(QSize(18, 18));
+        button->setMinimumWidth(94);
+        transfer->addWidget(button);
+    }
+    copy_->setToolTip("复制到目标列表，保留来源中的文件");
+    move_->setToolTip("移动到目标列表，同时从来源列表移除");
+    transfer->addStretch();
+    body->addLayout(transfer);
+
+    auto *create = make_button(this, "新建列表", "link");
+    create->setIcon(load_icon("playlist-add.svg", &theme_colors::accent));
+    body->addLayout(create_panel(target_, "目标列表", create), 1);
+    target_.files->setSelectionMode(QAbstractItemView::NoSelection);
+    root->addLayout(body, 1);
+
+    auto *footer = new QWidget(this);
+    footer->setObjectName("playlistActionFooter");
+    footer->setAttribute(Qt::WA_StyledBackground);
+    auto *actions = new QHBoxLayout(footer);
+    actions->setContentsMargins(20, 14, 20, 14);
+    actions->setSpacing(12);
+    remove_ = make_button(footer, "从列表移除", "remove");
+    remove_->setIcon(load_icon("remove-entry.svg", &theme_colors::error));
+    remove_->setToolTip("只从来源列表移除，不删除本地文件");
+    status_ = new QLabel(footer);
+    status_->setObjectName("managementStatus");
+    status_->setWordWrap(true);
+    auto *cancel = make_button(footer, "取消", "secondary");
+    auto *save = make_button(footer, "保存更改", "primary");
+    save->setDefault(true);
+    actions->addWidget(remove_);
+    actions->addWidget(status_, 1);
+    actions->addWidget(cancel);
+    actions->addWidget(save);
+    root->addWidget(footer);
+
+    const int active = temp_store_.active_index();
+    source_.playlist->setCurrentIndex(active);
+    target_.playlist->setPlaceholderText("请选择目标列表");
+    target_.playlist->setCurrentIndex(temp_store_.playlist_count() < 2 ? -1 : (active == 0 ? 1 : 0));
+    refresh_files(source_);
+    refresh_files(target_);
+    update_actions();
+    setTabOrder(source_.playlist, select_all_);
+    setTabOrder(select_all_, source_.files);
+    setTabOrder(target_.playlist, create);
+    setTabOrder(create, target_.files);
+    source_.files->setFocus();
+
+    connect(source_.playlist,
+            &QComboBox::currentIndexChanged,
+            this,
+            [this]()
+            {
+                refresh_files(source_);
+                update_actions();
+            });
+    connect(target_.playlist,
+            &QComboBox::currentIndexChanged,
+            this,
+            [this]()
+            {
+                refresh_files(target_);
+                update_actions();
+            });
+    connect(source_.files, &QListWidget::itemSelectionChanged, this, &playlist_management_dialog::update_actions);
+    connect(select_all_,
+            &QPushButton::clicked,
+            this,
+            [this]()
+            {
+                if (source_.files->selectedItems().size() == source_.files->count())
+                {
+                    source_.files->clearSelection();
+                }
+                else
+                {
+                    source_.files->selectAll();
+                }
+            });
+    connect(create, &QPushButton::clicked, this, &playlist_management_dialog::create_target);
+    connect(copy_, &QPushButton::clicked, this, [this]() { apply_operation(operation::copy); });
+    connect(move_, &QPushButton::clicked, this, [this]() { apply_operation(operation::move); });
+    connect(remove_, &QPushButton::clicked, this, [this]() { apply_operation(operation::remove); });
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(save, &QPushButton::clicked, this, &QDialog::accept);
 }
 
 const playlist_store &playlist_management_dialog::result_store() const { return temp_store_; }
 
-bool playlist_management_dialog::eventFilter(QObject *watched, QEvent *event)
+QString playlist_management_dialog::panel::id() const { return playlist->currentData().toString(); }
+
+QVBoxLayout *playlist_management_dialog::create_panel(panel &side, const QString &title, QPushButton *action)
 {
-    if (QListWidget *list = list_for_scrollbar_object(watched); list != nullptr)
-    {
-        if (event->type() == QEvent::Enter || event->type() == QEvent::MouseMove)
-        {
-            if (QTimer *timer = scrollbar_hide_timers_.value(list, nullptr); timer != nullptr)
-            {
-                timer->stop();
-            }
-            set_list_scrollbar_visible(list, true);
-        }
-        else if (event->type() == QEvent::Leave)
-        {
-            schedule_hide_list_scrollbar(list);
-        }
-    }
+    auto *layout = new QVBoxLayout();
+    layout->setSpacing(10);
+    auto *heading = new QHBoxLayout();
+    auto *label = new QLabel(title, this);
+    label->setProperty("sectionTitle", true);
+    side.count = new QLabel(this);
+    side.count->setObjectName("fileCount");
+    heading->addWidget(label);
+    heading->addWidget(side.count, 1);
+    heading->addWidget(action);
+    layout->addLayout(heading);
 
-    if (watched != title_bar_)
+    side.playlist = new QComboBox(this);
+    side.playlist->setAccessibleName(title);
+    side.playlist->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    side.playlist->setCursor(Qt::PointingHandCursor);
+    side.playlist->setIconSize(QSize(20, 20));
+    const auto folder = load_icon("playlist-folder.svg");
+    for (const playlist_entry &entry : temp_store_.playlists())
     {
-        return QDialog::eventFilter(watched, event);
+        side.playlist->addItem(folder, entry.name, entry.id);
     }
+    label->setBuddy(side.playlist);
+    layout->addWidget(side.playlist);
 
-    switch (event->type())
-    {
-        case QEvent::MouseButtonPress:
-        {
-            auto *mouse_event = static_cast<QMouseEvent *>(event);
-            if (mouse_event->button() == Qt::LeftButton)
-            {
-                dragging_title_bar_ = true;
-                drag_offset_ = mouse_event->globalPosition().toPoint() - frameGeometry().topLeft();
-                return true;
-            }
-            break;
-        }
-        case QEvent::MouseMove:
-        {
-            if (!dragging_title_bar_)
-            {
-                break;
-            }
-            auto *mouse_event = static_cast<QMouseEvent *>(event);
-            if (!(mouse_event->buttons() & Qt::LeftButton))
-            {
-                dragging_title_bar_ = false;
-                break;
-            }
-            move(mouse_event->globalPosition().toPoint() - drag_offset_);
-            return true;
-        }
-        case QEvent::MouseButtonRelease:
-        {
-            auto *mouse_event = static_cast<QMouseEvent *>(event);
-            if (mouse_event->button() == Qt::LeftButton)
-            {
-                dragging_title_bar_ = false;
-                return true;
-            }
-            break;
-        }
-        default:
-            break;
-    }
-
-    return QDialog::eventFilter(watched, event);
+    side.files = new QListWidget(this);
+    side.files->setAccessibleName(title + "中的文件");
+    side.files->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    side.files->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    side.files->setTextElideMode(Qt::ElideMiddle);
+    side.files->setUniformItemSizes(true);
+    side.files->setIconSize(QSize(18, 18));
+    auto *placeholder = new QVBoxLayout(side.files->viewport());
+    side.empty = new QLabel(side.files->viewport());
+    side.empty->setObjectName("emptyFiles");
+    side.empty->setAlignment(Qt::AlignCenter);
+    side.empty->setWordWrap(true);
+    side.empty->setAttribute(Qt::WA_TransparentForMouseEvents);
+    placeholder->addWidget(side.empty);
+    layout->addWidget(side.files, 1);
+    return layout;
 }
 
-void playlist_management_dialog::on_source_playlist_changed()
+void playlist_management_dialog::refresh_files(panel &side)
 {
-    update_song_list(source_playlists_list_, source_songs_list_, true);
-    update_action_buttons();
+    side.files->clear();
+    side.playlist->setToolTip(side.playlist->currentText());
+    const playlist_entry *entry = temp_store_.playlist_by_id(side.id());
+    if (entry != nullptr)
+    {
+        const auto video = load_icon("video-file.svg");
+        const auto audio = load_icon("music.svg");
+        for (const QString &path : entry->paths)
+        {
+            auto *item = new QListWidgetItem(is_audio_file(path) ? audio : video, QFileInfo(path).fileName(), side.files);
+            item->setToolTip(path);
+        }
+    }
+    side.count->setText(QString("%1 个文件").arg(side.files->count()));
+    side.empty->setText(entry == nullptr ? "点击「新建列表」创建目标" : "此列表暂无文件");
+    side.empty->setVisible(side.files->count() == 0);
 }
 
-void playlist_management_dialog::on_target_playlist_changed()
+void playlist_management_dialog::update_actions()
 {
-    update_song_list(target_playlists_list_, target_songs_list_, false);
-    update_action_buttons();
+    const int total = source_.files->count();
+    const auto selected = source_.files->selectedItems().size();
+    const bool can_transfer = selected > 0 && !target_.id().isEmpty() && source_.id() != target_.id();
+    copy_->setEnabled(can_transfer);
+    move_->setEnabled(can_transfer);
+    remove_->setEnabled(selected > 0);
+    select_all_->setEnabled(total > 0);
+    select_all_->setText(total > 0 && selected == total ? "取消全选" : "全选");
+    select_all_->setToolTip(select_all_->text() + "来源列表中的文件");
+    source_.count->setText(selected > 0 ? QString("已选 %1 / %2").arg(selected).arg(total) : QString("%1 个文件").arg(total));
+    if (selected == 0)
+    {
+        status_->setText(total > 0 ? "按住 Ctrl 或 Shift 可多选文件" : "来源列表中没有文件");
+    }
+    else if (!can_transfer)
+    {
+        status_->setText("请选择其他目标列表或新建列表");
+    }
+    else
+    {
+        status_->setText("操作只影响播放列表，不会更改本地文件");
+    }
 }
 
-void playlist_management_dialog::on_source_selection_changed() { update_action_buttons(); }
-
-void playlist_management_dialog::on_copy_rows()
+void playlist_management_dialog::create_target()
 {
-    const QString source_id = current_playlist_id(source_playlists_list_);
-    const QString target_id = current_playlist_id(target_playlists_list_);
-    const QList<int> rows = selected_source_rows();
-    if (rows.isEmpty() || source_id.isEmpty() || target_id.isEmpty())
+    bool accepted = false;
+    const QString name = playlist_name_dialog::get_text(this, "新建播放列表", "播放列表名称", "创建", {}, &accepted);
+    if (!accepted || name.isEmpty())
     {
         return;
     }
-
-    if (temp_store_.copy_rows(source_id, rows, target_id))
+    const QString id = temp_store_.create_playlist(name);
+    const auto folder = load_icon("playlist-folder.svg");
+    for (auto *combo : {source_.playlist, target_.playlist})
     {
-        populate_playlist_lists();
+        combo->addItem(folder, name, id);
     }
+    target_.playlist->setCurrentIndex(target_.playlist->count() - 1);
+    status_->setText("已新建目标列表，保存后生效");
 }
 
-void playlist_management_dialog::on_move_rows()
-{
-    const QString source_id = current_playlist_id(source_playlists_list_);
-    const QString target_id = current_playlist_id(target_playlists_list_);
-    const QList<int> rows = selected_source_rows();
-    if (rows.isEmpty() || source_id.isEmpty() || target_id.isEmpty())
-    {
-        return;
-    }
-
-    if (temp_store_.move_rows(source_id, rows, target_id))
-    {
-        populate_playlist_lists();
-    }
-}
-
-void playlist_management_dialog::on_remove_rows()
-{
-    const QString playlist_id = current_playlist_id(source_playlists_list_);
-    const QList<int> rows = selected_source_rows();
-    if (rows.isEmpty() || playlist_id.isEmpty())
-    {
-        return;
-    }
-
-    if (temp_store_.remove_rows(playlist_id, rows))
-    {
-        populate_playlist_lists();
-    }
-}
-
-void playlist_management_dialog::setup_ui()
-{
-    auto *root_layout = new QVBoxLayout(this);
-    root_layout->setContentsMargins(0, 0, 0, 0);
-    root_layout->setSpacing(0);
-
-    title_bar_ = create_dialog_title_bar(this, windowTitle());
-    title_bar_->installEventFilter(this);
-
-    auto *body = new QWidget(this);
-    auto *main_layout = new QHBoxLayout(body);
-    main_layout->setContentsMargins(12, 12, 12, 12);
-    main_layout->setSpacing(10);
-
-    auto *source_panel = new QWidget(this);
-    source_panel->setObjectName("playlistSection");
-    auto *source_layout = new QVBoxLayout(source_panel);
-    source_layout->setContentsMargins(12, 12, 12, 12);
-    source_layout->setSpacing(8);
-    auto *source_playlist_label = new QLabel("来源列表", source_panel);
-    source_playlist_label->setProperty("sectionTitle", true);
-    source_layout->addWidget(source_playlist_label);
-
-    source_playlists_list_ = new QListWidget(source_panel);
-    source_playlists_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    source_playlists_list_->setMaximumHeight(138);
-    install_auto_hide_scrollbar(source_playlists_list_);
-    source_layout->addWidget(source_playlists_list_);
-
-    auto *source_file_label = new QLabel("来源文件", source_panel);
-    source_file_label->setProperty("sectionTitle", true);
-    source_layout->addWidget(source_file_label);
-    source_songs_list_ = new QListWidget(source_panel);
-    source_songs_list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    source_songs_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    install_auto_hide_scrollbar(source_songs_list_);
-    source_layout->addWidget(source_songs_list_, 1);
-
-    auto *action_panel = new QWidget(this);
-    action_panel->setObjectName("playlistActionPanel");
-    action_panel->setFixedWidth(168);
-    auto *action_layout = new QVBoxLayout(action_panel);
-    action_layout->setContentsMargins(12, 12, 12, 12);
-    action_layout->setSpacing(8);
-
-    auto *action_title = new QLabel("操作", action_panel);
-    action_title->setObjectName("actionTitle");
-    action_layout->addWidget(action_title);
-    action_layout->addSpacing(4);
-
-    btn_copy_ = new QPushButton("复制到目标", action_panel);
-    btn_move_ = new QPushButton("移动到目标", action_panel);
-    btn_remove_ = new QPushButton("从来源移除", action_panel);
-    btn_copy_->setProperty("actionButton", true);
-    btn_move_->setProperty("actionButton", true);
-    btn_remove_->setProperty("actionButton", true);
-    btn_copy_->setEnabled(false);
-    btn_move_->setEnabled(false);
-    btn_remove_->setEnabled(false);
-    action_layout->addWidget(btn_copy_);
-    action_layout->addWidget(btn_move_);
-    action_layout->addWidget(btn_remove_);
-    action_layout->addStretch();
-
-    auto *action_footer = new QWidget(action_panel);
-    action_footer->setObjectName("playlistActionFooter");
-    auto *action_footer_layout = new QVBoxLayout(action_footer);
-    action_footer_layout->setContentsMargins(0, 10, 0, 0);
-    action_footer_layout->setSpacing(8);
-    btn_apply_ = new QPushButton("完成", action_panel);
-    btn_cancel_ = new QPushButton("取消", action_panel);
-    btn_apply_->setProperty("role", "primary");
-    btn_cancel_->setProperty("role", "secondary");
-    btn_apply_->setDefault(true);
-    btn_apply_->setAutoDefault(true);
-    btn_cancel_->setAutoDefault(false);
-    action_footer_layout->addWidget(btn_apply_);
-    action_footer_layout->addWidget(btn_cancel_);
-    action_layout->addWidget(action_footer);
-
-    auto *target_panel = new QWidget(this);
-    target_panel->setObjectName("playlistSection");
-    auto *target_layout = new QVBoxLayout(target_panel);
-    target_layout->setContentsMargins(12, 12, 12, 12);
-    target_layout->setSpacing(8);
-    auto *target_playlist_label = new QLabel("目标列表", target_panel);
-    target_playlist_label->setProperty("sectionTitle", true);
-    target_layout->addWidget(target_playlist_label);
-
-    target_playlists_list_ = new QListWidget(target_panel);
-    target_playlists_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    target_playlists_list_->setMaximumHeight(138);
-    install_auto_hide_scrollbar(target_playlists_list_);
-    target_layout->addWidget(target_playlists_list_);
-
-    auto *target_file_label = new QLabel("目标文件", target_panel);
-    target_file_label->setProperty("sectionTitle", true);
-    target_layout->addWidget(target_file_label);
-    target_songs_list_ = new QListWidget(target_panel);
-    target_songs_list_->setSelectionMode(QAbstractItemView::NoSelection);
-    target_songs_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    install_auto_hide_scrollbar(target_songs_list_);
-    target_layout->addWidget(target_songs_list_, 1);
-
-    main_layout->addWidget(source_panel, 2);
-    main_layout->addWidget(action_panel, 1);
-    main_layout->addWidget(target_panel, 2);
-
-    root_layout->addWidget(title_bar_);
-    root_layout->addWidget(body);
-
-}
-
-void playlist_management_dialog::setup_connections()
-{
-    connect(source_playlists_list_, &QListWidget::currentItemChanged, this,
-            [this](QListWidgetItem *, QListWidgetItem *)
-            {
-                on_source_playlist_changed();
-            });
-    connect(source_songs_list_, &QListWidget::itemSelectionChanged, this, &playlist_management_dialog::on_source_selection_changed);
-    connect(target_playlists_list_, &QListWidget::currentItemChanged, this,
-            [this](QListWidgetItem *, QListWidgetItem *)
-            {
-                on_target_playlist_changed();
-            });
-    connect(btn_copy_, &QPushButton::clicked, this, &playlist_management_dialog::on_copy_rows);
-    connect(btn_move_, &QPushButton::clicked, this, &playlist_management_dialog::on_move_rows);
-    connect(btn_remove_, &QPushButton::clicked, this, &playlist_management_dialog::on_remove_rows);
-    connect(btn_apply_, &QPushButton::clicked, this, &QDialog::accept);
-    connect(btn_cancel_, &QPushButton::clicked, this, &QDialog::reject);
-}
-
-void playlist_management_dialog::populate_playlist_lists()
-{
-    const QString source_current_id = current_playlist_id(source_playlists_list_);
-    const QString target_current_id = current_playlist_id(target_playlists_list_);
-
-    source_playlists_list_->clear();
-    target_playlists_list_->clear();
-
-    int source_row = 0;
-    int target_row = 0;
-    for (int i = 0; i < temp_store_.playlists().size(); ++i)
-    {
-        const playlist_entry &entry = temp_store_.playlists()[i];
-        source_playlists_list_->addItem(create_playlist_item(entry));
-        target_playlists_list_->addItem(create_playlist_item(entry));
-
-        if (!source_current_id.isEmpty() && entry.id == source_current_id)
-        {
-            source_row = i;
-        }
-        if (!target_current_id.isEmpty() && entry.id == target_current_id)
-        {
-            target_row = i;
-        }
-    }
-
-    if (source_playlists_list_->count() > 0)
-    {
-        source_playlists_list_->setCurrentRow(source_row);
-    }
-    if (target_playlists_list_->count() > 0)
-    {
-        target_playlists_list_->setCurrentRow(target_row);
-    }
-}
-
-void playlist_management_dialog::update_song_list(QListWidget *playlist_list, QListWidget *song_list, bool source_side)
-{
-    if (playlist_list == nullptr || song_list == nullptr)
-    {
-        return;
-    }
-
-    song_list->clear();
-    const QString playlist_id = current_playlist_id(playlist_list);
-    const playlist_entry *entry = temp_store_.playlist_by_id(playlist_id);
-    if (entry == nullptr)
-    {
-        return;
-    }
-
-    for (const QString &path : entry->paths)
-    {
-        auto *item = new QListWidgetItem(QFileInfo(path).fileName(), song_list);
-        item->setToolTip(path);
-        item->setData(Qt::UserRole, path);
-    }
-
-    if (source_side)
-    {
-        update_action_buttons();
-    }
-}
-
-QString playlist_management_dialog::current_playlist_id(QListWidget *playlist_list) const
-{
-    if (playlist_list == nullptr || playlist_list->currentItem() == nullptr)
-    {
-        return {};
-    }
-    return playlist_list->currentItem()->data(Qt::UserRole).toString();
-}
-
-QList<int> playlist_management_dialog::selected_source_rows() const
+void playlist_management_dialog::apply_operation(operation action)
 {
     QList<int> rows;
-    if (source_songs_list_ == nullptr)
+    for (const auto *item : source_.files->selectedItems())
     {
-        return rows;
+        rows.append(source_.files->row(item));
+    }
+    const QString source = source_.id();
+    const QString target = target_.id();
+    if (rows.isEmpty() || (action != operation::remove && (target.isEmpty() || target == source)))
+    {
+        return;
     }
 
-    const QList<QListWidgetItem *> items = source_songs_list_->selectedItems();
-    for (QListWidgetItem *item : items)
+    QString message;
+    if (action == operation::copy)
     {
-        if (item != nullptr)
+        const int before = target_.files->count();
+        if (!temp_store_.copy_rows(source, rows, target))
         {
-            rows.append(source_songs_list_->row(item));
+            status_->setText("所选文件已在目标列表中");
+            return;
+        }
+        refresh_files(target_);
+        message = QString("已复制 %1 个文件").arg(target_.files->count() - before);
+    }
+    else
+    {
+        if (action == operation::move)
+        {
+            temp_store_.move_rows(source, rows, target);
+            message = QString("已移动 %1 个文件").arg(rows.size());
+        }
+        else
+        {
+            temp_store_.remove_rows(source, rows);
+            message = QString("已移除 %1 个文件").arg(rows.size());
+        }
+        refresh_files(source_);
+        if (target == source || action == operation::move)
+        {
+            refresh_files(target_);
         }
     }
-    return rows;
-}
-
-void playlist_management_dialog::update_action_buttons()
-{
-    const QString source_id = current_playlist_id(source_playlists_list_);
-    const QString target_id = current_playlist_id(target_playlists_list_);
-    const bool has_source_playlist = !source_id.isEmpty();
-    const bool has_target_playlist = !target_id.isEmpty();
-    const bool has_selected_rows = !selected_source_rows().isEmpty();
-    const bool different_playlist = has_source_playlist && has_target_playlist && source_id != target_id;
-
-    btn_copy_->setEnabled(has_selected_rows && different_playlist);
-    btn_move_->setEnabled(has_selected_rows && different_playlist);
-    btn_remove_->setEnabled(has_selected_rows && has_source_playlist);
-}
-
-void playlist_management_dialog::install_auto_hide_scrollbar(QListWidget *list)
-{
-    if (list == nullptr)
-    {
-        return;
-    }
-
-    auto *timer = new QTimer(this);
-    timer->setSingleShot(true);
-    timer->setInterval(1200);
-    connect(timer,
-            &QTimer::timeout,
-            this,
-            [this, list]()
-            {
-                if (list == nullptr)
-                {
-                    return;
-                }
-
-                const QRect list_rect(QPoint(0, 0), list->size());
-                const QPoint global_pos = QCursor::pos();
-                const QPoint local_pos = list->mapFromGlobal(global_pos);
-                const bool cursor_in_list = list_rect.contains(local_pos);
-
-                QScrollBar *scrollbar = list->verticalScrollBar();
-                const bool cursor_in_scrollbar =
-                    scrollbar != nullptr && scrollbar->isVisible() &&
-                    QRect(QPoint(0, 0), scrollbar->size()).contains(scrollbar->mapFromGlobal(global_pos));
-
-                if (!cursor_in_list && !cursor_in_scrollbar)
-                {
-                    set_list_scrollbar_visible(list, false);
-                }
-            });
-
-    scrollbar_hide_timers_.insert(list, timer);
-
-    list->installEventFilter(this);
-    if (list->viewport() != nullptr)
-    {
-        list->viewport()->installEventFilter(this);
-    }
-    if (list->verticalScrollBar() != nullptr)
-    {
-        list->verticalScrollBar()->installEventFilter(this);
-    }
-
-    set_list_scrollbar_visible(list, false);
-}
-
-void playlist_management_dialog::set_list_scrollbar_visible(QListWidget *list, bool visible)
-{
-    if (list == nullptr)
-    {
-        return;
-    }
-
-    QScrollBar *scrollbar = list->verticalScrollBar();
-    if (scrollbar == nullptr)
-    {
-        return;
-    }
-
-    const bool should_show = visible && scrollbar->maximum() > 0;
-    scrollbar->setVisible(should_show);
-}
-
-void playlist_management_dialog::schedule_hide_list_scrollbar(QListWidget *list)
-{
-    if (list == nullptr)
-    {
-        return;
-    }
-
-    if (QTimer *timer = scrollbar_hide_timers_.value(list, nullptr); timer != nullptr)
-    {
-        timer->start();
-    }
-}
-
-QListWidget *playlist_management_dialog::list_for_scrollbar_object(const QObject *watched) const
-{
-    if (watched == nullptr)
-    {
-        return nullptr;
-    }
-
-    for (QListWidget *list : scrollbar_hide_timers_.keys())
-    {
-        if (watched == list || watched == list->viewport() || watched == list->verticalScrollBar())
-        {
-            return list;
-        }
-    }
-
-    return nullptr;
+    update_actions();
+    status_->setText(message + "，保存后生效");
 }

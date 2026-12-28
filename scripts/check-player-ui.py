@@ -21,6 +21,18 @@ service, interface = common["SERVICE"], common["PLAYER"]
 frontends = "gpui gtk4 egui slint cxx-qt iced dioxus tauri makepad floem xilem".split()
 
 
+# 1000×650 下控制栏的点击位置。Qt 将静音和音量条放在左侧，停止和倍速移到播放键两侧。
+def control_x(name, button):
+    qt, rust = {
+        "mute": (30, 123),
+        "volume": (96, 180),
+        "stop": (331, 23),
+        "rate": (669, 76),
+        "playlist": (970, 885),
+    }[button]
+    return qt if name == "cpp" else rust
+
+
 def xdo(*args):
     return sp.run(["xdotool", *map(str, args)], text=True, capture_output=True, timeout=6).stdout.split()
 
@@ -61,7 +73,7 @@ def check_playlist(name, win, props, status, clips, snap):
         return any(g > r + 45 and g > b + 20 for r, g, b in image.crop((758, 138, 900, 158)).getdata())
 
     branch, second = 113, 181
-    xdo("mousemove", "--window", win.id, 885, 615, "sleep", ".15", "click", 1)
+    xdo("mousemove", "--window", win.id, control_x(name, "playlist"), 615, "sleep", ".15", "click", 1)
     wait(lambda: snap("expanded"), has_files)
     click(branch, 2)
     wait(lambda: snap("folded"), lambda image: not has_files(image))
@@ -75,7 +87,7 @@ def check_playlist(name, win, props, status, clips, snap):
     def control(x):
         xdo("mousemove", "--window", win.id, x, 615, "sleep", ".2", "click", 1)
 
-    control(23)
+    control(control_x(name, "stop"))
     wait(status, lambda value: value == "Stopped")
     control(500)
     wait(status, lambda value: value == "Playing")
@@ -88,11 +100,12 @@ def check_playlist(name, win, props, status, clips, snap):
 
 
 def check_menus(name, win, props, snap):
-    xdo("mousemove", "--window", win.id, 76, 615, "sleep", ".15", "click", 1)
+    rate_x = control_x(name, "rate")
+    xdo("mousemove", "--window", win.id, rate_x, 615, "sleep", ".15", "click", 1)
     popup = snap("speed")
-    dark = [y for y in range(190, 554) if max(popup.getpixel((62, y))) < 58]
+    dark = [y for y in range(190, 554) if max(popup.getpixel((rate_x - 14, y))) < 58]
     check(len(dark) > 130, f"{name} 速度菜单没有出现在倍速按钮上方")
-    xdo("mousemove", "--window", win.id, 110, dark[0] + 8 + 4 * 34 + 17, "sleep", ".15", "click", 1)
+    xdo("mousemove", "--window", win.id, rate_x + 34, dark[0] + 8 + 4 * 34 + 17, "sleep", ".15", "click", 1)
     sleep(.4)
     actual = props.Get(interface, "Rate")
     check(actual == 1.5, f"{name} 单击第 5 档后的速度为 {actual}")
@@ -113,6 +126,18 @@ def open_help(win):
     xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
     wait(lambda: xdo("getwindowfocus") == [str(win.id)])
     xdo("key", "--delay", 65, "shift+slash")
+
+
+def open_playback_menu(name, win):
+    if name == "cpp":
+        xdo("mousemove", "--window", win.id, 712, 103, "click", 3, "sleep", ".2")
+    else:
+        xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
+
+
+def playback_menu_visible(name, image):
+    # 取菜单内侧空白处，避开快捷键文字和子菜单箭头。
+    return max(image.getpixel((745 if name == "cpp" else 945, 300))) < 60
 
 
 def check_panels(name, win, props, snap):
@@ -142,10 +167,10 @@ def check_panels(name, win, props, snap):
           f"{name} 帮助窗口未拦截底栏播放按钮")
     xdo("key", "Escape")
     sleep(.3)
-    xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
+    open_playback_menu(name, win)
 
     def menus_visible(image, child):
-        main = max(image.getpixel((945, 300))) < 60
+        main = playback_menu_visible(name, image)
         order = max(image.getpixel((570, 300))) < 60
         return main and order == child
 
@@ -171,7 +196,7 @@ def check_tree_scroll(name, win, props, status, clips, snap):
 
         wait(lambda: snap(tag), at_position)
 
-    move(885, 615)
+    move(control_x(name, "playlist"), 615)
     xdo("click", 1)
     wait(lambda: snap("tree-open"), lambda im: max(im.getpixel((950, 400))) < 60)
     move(850, 290)
@@ -220,23 +245,23 @@ def check_volume(name, props, win):
     def pointer(x):
         xdo("mousemove", "--window", win.id, x, 615)
 
-    pointer(180)
+    pointer(control_x(name, "volume"))
     xdo("click", 1)
     expect("点击中点", 42, 58)
     xdo("mousedown", 1)
     sleep(.1)
-    pointer(226)
+    pointer(control_x(name, "volume") + 60)
     sleep(.1)
     xdo("mouseup", 1)
     expect("拖到最右", 100)
-    pointer(180)
+    pointer(control_x(name, "volume"))
     xdo("click", 4)
     expect("向上滚动", 105)
     xdo("key", "Up")
     expect("按上键", 110)
     xdo("click", "--repeat", 3, "--delay", 50, 5)
     expect("连续向下滚动三次", 95)
-    pointer(123)
+    pointer(control_x(name, "mute"))
     xdo("click", 1)
     expect("静音", 0)
     xdo("key", "Up")
@@ -358,11 +383,11 @@ def check_interaction(name, win, player, props, status, snap):
     xdo("key", "m")
     sleep(.2)
     check(props.Get(interface, "Volume") == volume, f"{name} M 改变音量")
-    click(931, 615)
+    open_playback_menu(name, win)
     snap("outside-menu")
     click(500, 615)
     paused()
-    click(76, 615)
+    click(control_x(name, "rate"), 615)
     snap("speed")
     xdo("key", "--delay", 120, "Down", "Return")
     wait(lambda: props.Get(interface, "Rate"), lambda r: r == .5)
@@ -576,7 +601,7 @@ def capture(folder, name, screen, bus, clips, mode=None):
         xdo("key", "ctrl+i")
         snap("info")
         xdo("key", "ctrl+i")
-        xdo("mousemove", "--window", win.id, 931, 615, "click", 1)
+        open_playback_menu(name, win)
         snap("menu")
         xdo("key", "Escape")
         sleep(.25)
@@ -592,7 +617,7 @@ def capture(folder, name, screen, bus, clips, mode=None):
         band = loop.crop((450, 555, 580, 566))
         check(sum(g > r + 60 and g > b + 25 for r, g, b in band.getdata()) >= band.width,
               f"{name} 进度条上方缺少 A–B 循环区间")
-        xdo("mousemove", "--window", win.id, 885, 615, "click", 1)
+        xdo("mousemove", "--window", win.id, control_x(name, "playlist"), 615, "click", 1)
         snap("list")
         xdo("click", 1)
         sleep(.25)

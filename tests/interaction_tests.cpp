@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QContextMenuEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QPushButton>
@@ -10,6 +11,7 @@
 #include "media_fixture.h"
 #include "main_window.h"
 #include "playlist_store.h"
+#include "theme.h"
 
 class interaction_tests : public QObject
 {
@@ -29,8 +31,9 @@ class interaction_tests : public QObject
     void playlist_width_is_remembered();
     void edge_cursor_is_restored();
     void closing_in_fullscreen();
-    void more_menu_lists_actions();
-    void more_menu_toggles_match_shortcuts();
+    void playback_context_menu();
+    void playback_menu_lists_actions();
+    void playback_menu_toggles_match_shortcuts();
     void starts_without_focused_button();
     void seek_focus_is_visible();
     void seek_shows_hovered_time();
@@ -47,6 +50,7 @@ class interaction_tests : public QObject
    private:
     void play();
     void double_click_video();
+    static QMenu *open_context_menu(QWidget *target);
     void enter_fullscreen();
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
     [[nodiscard]] QWidget *child(const char *name) const { return window_->findChild<QWidget *>(name); }
@@ -317,35 +321,79 @@ void interaction_tests::closing_in_fullscreen()
     QVERIFY(fullscreen.isNull());
 }
 
-void interaction_tests::more_menu_lists_actions()
+QMenu *interaction_tests::open_context_menu(QWidget *target)
 {
-    QPushButton *more = button("更多");
-    QVERIFY(more != nullptr);
-    more->click();
-    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-    QVERIFY(menu != nullptr);
+    const auto pos = target->rect().center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, target->mapToGlobal(pos));
+    QApplication::sendEvent(target, &event);
+    return qobject_cast<QMenu *>(QApplication::activePopupWidget());
+}
+
+void interaction_tests::playback_context_menu()
+{
+    auto *menu = open_context_menu(child("emptyState"));
+    QVERIFY(menu);
+    QVERIFY(!menu->actions().isEmpty());
+    QAction *fullscreen = menu->actions().first();
+    QCOMPARE(fullscreen->text(), QString("全屏\tF11"));
+    QVERIFY(!fullscreen->isEnabled());
+    QVERIFY(fullscreen->icon().isNull());
+    menu->close();
+
+    play();
+    QCOMPARE(open_context_menu(video_), menu);
+    QVERIFY(fullscreen->isEnabled());
+    QTest::keyClick(menu, Qt::Key_Down);
+    QTest::keyClick(menu, Qt::Key_Return);
+    QTRY_VERIFY(!window_->isVisible());
+    QCOMPARE(open_context_menu(video_), menu);
+    QCOMPARE(fullscreen->text(), QString("退出全屏\tF11"));
+    QTest::keyClick(menu, Qt::Key_Down);
+    QTest::keyClick(menu, Qt::Key_Return);
+    QTRY_VERIFY(window_->isVisible());
+    QCOMPARE(fullscreen->text(), QString("全屏\tF11"));
+}
+
+void interaction_tests::playback_menu_lists_actions()
+{
+    auto *menu = open_context_menu(panel_);
+    QVERIFY(menu);
     QStringList names;
     for (const QAction *action : menu->actions())
     {
         if (!action->isSeparator())
         {
             names.append(action->text().section('\t', 0, 0));
+            QVERIFY(action->icon().isNull());
         }
     }
-    QCOMPARE(names, QStringList({"截图", "播放顺序", "章节", "媒体信息", "仅音频", "硬件解码", "窗口置顶", "音轨", "字幕", "画面", "界面风格", "最近播放", "快捷键说明"}));
-    QVERIFY(!menu->actions().front()->isEnabled());
+    const QStringList expected = {"全屏", "截图", "播放顺序", "章节", "音轨", "字幕", "画面",
+                                  "媒体信息", "仅音频", "硬件解码", "窗口置顶", "界面风格", "最近播放", "快捷键说明"};
+    QCOMPARE(names, expected);
+    QVERIFY(!menu->actions().at(1)->isEnabled());
     menu->close();
 }
 
-void interaction_tests::more_menu_toggles_match_shortcuts()
+void interaction_tests::playback_menu_toggles_match_shortcuts()
 {
-    QPushButton *more = button("更多");
-    QVERIFY(more != nullptr);
-    more->click();
+    QTest::keyClick(window_.get(), Qt::Key_F10, Qt::ShiftModifier);
     auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-    QVERIFY(menu != nullptr);
-    const QList<QAction *> orders = menu->actions().at(1)->menu()->actions().mid(0, 5);
-    QAction *media_info = menu->actions().at(3);
+    QVERIFY(menu);
+    QMenu *order_menu = nullptr;
+    QAction *media_info = nullptr;
+    for (QAction *action : menu->actions())
+    {
+        if (action->text() == "播放顺序")
+        {
+            order_menu = action->menu();
+        }
+        if (action->text() == "媒体信息\tCtrl+I")
+        {
+            media_info = action;
+        }
+    }
+    QVERIFY(order_menu && media_info);
+    const QList<QAction *> orders = order_menu->actions().mid(0, 5);
     menu->close();
     QVERIFY(!media_info->isChecked());
     QTest::keyClick(window_.get(), Qt::Key_I, Qt::ControlModifier);
@@ -378,7 +426,7 @@ void interaction_tests::seek_focus_is_visible()
     QVERIFY(focused != normal);
     // 只有滑块变化，轨道上方仍是背景色。
     QCOMPARE(focused.pixel(slider->width() / 2, 0), normal.pixel(slider->width() / 2, 0));
-    QVERIFY(QColor(normal.pixel(slider->width() / 2, 0)) != QColor("#07c160"));
+    QVERIFY(QColor(normal.pixel(slider->width() / 2, 0)) != current_theme().colors.slider_fill);
 }
 
 void interaction_tests::seek_shows_hovered_time()
@@ -484,16 +532,17 @@ void interaction_tests::tab_follows_screen_order()
 
 void interaction_tests::icon_buttons_have_names()
 {
-    int count = 0;
+    for (const auto *name : {"静音", "停止", "播放/暂停", "打开媒体", "显示播放列表"})
+    {
+        QVERIFY2(button(name) != nullptr, name);
+    }
     for (const auto *candidate : window_->findChildren<QAbstractButton *>())
     {
         if (candidate->text().isEmpty())
         {
-            ++count;
             QVERIFY2(!candidate->accessibleName().isEmpty(), qPrintable(candidate->objectName() + " " + candidate->toolTip()));
         }
     }
-    QVERIFY(count >= 15);
 
     QPushButton *mute = button("静音");
     mute->click();

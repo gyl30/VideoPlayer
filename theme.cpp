@@ -11,11 +11,11 @@ theme create_dark_theme()
     dark.colors.text = QColor(0xf2, 0xf2, 0xf2);
     dark.colors.icon = QColor(0xf2, 0xf2, 0xf2);
     dark.colors.title_icon = QColor(0xf2, 0xf2, 0xf2);
-    dark.colors.checked_icon = QColor(0x07, 0xc1, 0x60);
-    dark.colors.play_icon = QColor(0x11, 0x11, 0x11);
-    dark.colors.accent = QColor(0x07, 0xc1, 0x60);
-    dark.colors.slider_groove = QColor(0x55, 0x55, 0x55);
-    dark.colors.slider_fill = QColor(0x07, 0xc1, 0x60);
+    dark.colors.checked_icon = QColor(0x41, 0xda, 0x98);
+    dark.colors.primary_icon = QColor(0x11, 0x11, 0x11);
+    dark.colors.accent = QColor(0x41, 0xda, 0x98);
+    dark.colors.slider_groove = QColor(0x51, 0x59, 0x65);
+    dark.colors.slider_fill = QColor(0x41, 0xda, 0x98);
     dark.colors.error = QColor(0xf2, 0x60, 0x5c);
     dark.colors.warning = QColor(0xe5, 0xa8, 0x3b);
     return dark;
@@ -33,7 +33,7 @@ theme create_light_theme()
     light.colors.icon = QColor(0x3c, 0x40, 0x43);
     light.colors.title_icon = QColor(0x3c, 0x40, 0x43);
     light.colors.checked_icon = QColor(0x07, 0x84, 0x3f);
-    light.colors.play_icon = QColor(0xff, 0xff, 0xff);
+    light.colors.primary_icon = QColor(0xff, 0xff, 0xff);
     light.colors.accent = QColor(0x07, 0x84, 0x3f);
     light.colors.slider_groove = QColor(0xc4, 0xc8, 0xcc);
     light.colors.slider_fill = QColor(0x07, 0x84, 0x3f);
@@ -58,7 +58,7 @@ theme create_xp_theme()
     xp.colors.selected_icon = QColor(0xff, 0xff, 0xff);
     xp.colors.title_icon = QColor(0xff, 0xff, 0xff);
     xp.colors.checked_icon = QColor(0x24, 0x5e, 0xdc);
-    xp.colors.play_icon = QColor(0xff, 0xff, 0xff);
+    xp.colors.primary_icon = QColor(0xff, 0xff, 0xff);
     xp.colors.accent = QColor(0x00, 0x46, 0xd5);
     xp.colors.slider_groove = QColor(0xf0, 0xef, 0xe6);
     xp.colors.slider_fill = QColor(0x21, 0xa1, 0x21);
@@ -85,7 +85,7 @@ theme create_macos_theme()
     macos.colors.selected_icon = QColor(0xff, 0xff, 0xff);
     macos.colors.title_icon = QColor(0x00, 0x00, 0x00, 0x99);
     macos.colors.checked_icon = QColor(0x1d, 0x4f, 0x91);
-    macos.colors.play_icon = QColor(0x10, 0x23, 0x3f);
+    macos.colors.primary_icon = QColor(0x10, 0x23, 0x3f);
     macos.colors.accent = QColor(0x1d, 0x4f, 0x91);
     macos.colors.slider_groove = QColor(0xec, 0xec, 0xec);
     macos.colors.slider_fill = QColor(0x5a, 0xa0, 0xe4);
