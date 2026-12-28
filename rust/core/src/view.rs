@@ -4,6 +4,10 @@ pub(crate) use help::HelpWindow;
 mod info;
 mod list_bar;
 mod menu;
+#[cfg(target_os = "linux")]
+mod toolbar_popup;
+#[cfg(target_os = "linux")]
+pub(crate) use toolbar_popup::ToolbarPopup;
 mod playlist;
 pub(crate) use list_bar::ListBarState;
 mod title;
@@ -57,6 +61,8 @@ pub struct Layout {
     offset: f64,
 }
 impl Layout {
+    // 底栏下边距 8、按钮行半高 27、工具按钮半高 18、弹出间距 6。
+    const BUTTON_INSET: u32 = 8 + 27 + 18 + 6;
     const SPLITTER: f64 = 7.;
     const MIN_VIDEO: f64 = 320.;
 
@@ -73,6 +79,12 @@ impl Layout {
         if menu.panel == Panel::Help {
             return Self::help_dialog(p, width, height);
         }
+        let anchored = p.toolbar_parent(menu.panel).is_some();
+        let height = if anchored {
+            height + (player_ui::layout::BAR_HEIGHT - Self::BUTTON_INSET) as f64
+        } else {
+            height
+        };
         let split = menu.panel.is_playlist() && !p.state.fullscreen;
         let popup = menu.panel.is_popup();
         let side = menu
@@ -95,7 +107,7 @@ impl Layout {
         });
         let row = match (popup, height) {
             _ if menu.panel == Panel::List => 34.,
-            (true, h) if h >= 440. && menu.panel == Panel::Main => 29.,
+            (true, h) if h >= 440. && menu.panel == Panel::Main && !anchored => 29.,
             (true, h) if h >= 440. => 32.,
             (false, h) if h >= 540. => 32.,
             _ => 27.,
@@ -119,6 +131,8 @@ impl Layout {
             ((height - rows_top - 42.) / row).floor().max(1.) as usize
         };
         let x = match menu.panel {
+            // Qt 的倍速按钮位于 4px 边距、38px 停止按钮和 4px 间隔之后。
+            Panel::Speed if anchored => 4. + 38. + 4.,
             Panel::Speed => f64::from(
                 player_ui::layout::PADDING
                     + player_ui::Control::Stop.width()

@@ -13,6 +13,7 @@ from time import sleep
 import dbus
 from PIL import Image, ImageChops
 from Xlib import X, display
+from Xlib.error import BadWindow
 
 ui = runpy.run_path(str(Path(__file__).with_name("check-player-ui.py")))
 xdo, wait, check, child = (ui[k] for k in ("xdo", "wait", "check", "child"))
@@ -61,8 +62,12 @@ def verify(name, folder, screen, bus, sample):
             clients = root.get_full_property(screen.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
             for xid in clients.value:
                 w = screen.create_resource_object("window", int(xid))
-                if w.get_wm_transient_for() == win and w.get_attributes().map_state == X.IsViewable:
-                    return w
+                try:
+                    if w.get_wm_transient_for() == win and w.get_attributes().map_state == X.IsViewable:
+                        return w
+                except BadWindow:
+                    # 窗口管理器可能尚未从客户列表移除刚关闭的窗口。
+                    continue
             return None
 
         help_win = wait(dialog)
@@ -103,6 +108,14 @@ def verify(name, folder, screen, bus, sample):
 
         print(name, "执行 Qt 坐标回归", flush=True)
         ui["check_panels"]("cpp", win, props, snap)
+        xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
+        wait(lambda: snap("bottom"), lambda im: max(im.getpixel((945, 300))) < 60)
+        xdo("mousemove", "--window", win.id, 835, 570, "sleep", ".2", "click", 1)
+        wait(dialog)
+        xdo("key", "Escape")
+        wait(lambda: dialog() is None)
+        check(status() == "Paused", f"{name} 点击菜单末行误触进度条")
+        print(name, "从覆盖进度条的菜单末行打开帮助通过", flush=True)
         dbus.Interface(obj, "org.mpris.MediaPlayer2").Quit()
         check(process.wait(timeout=8) == 0, f"{name} 退出失败")
 

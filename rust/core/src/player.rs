@@ -513,6 +513,8 @@ impl Player {
         self.poll_picker();
         let now = Instant::now();
         self.poll_submenu(now);
+        #[cfg(target_os = "linux")]
+        self.poll_toolbar_popup();
         self.dirty |= self.menu.list_bar.expire(now);
         self.poll_launches();
         if let Some(e) = self.session.as_mut().and_then(Session::poll) {

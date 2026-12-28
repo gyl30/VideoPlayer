@@ -77,6 +77,11 @@ pub fn x11_id(window: &(impl HasWindowHandle + ?Sized)) -> Option<u32> {
 
 impl crate::Player {
     #[cfg(target_os = "linux")]
+    pub(crate) fn x11_parent(&self) -> Option<u32> {
+        self.desktop.window_id
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn help_parent(&self) -> Option<u32> {
         self.desktop
             .window_id
@@ -157,6 +162,8 @@ pub struct Desktop {
     #[cfg(target_os = "linux")]
     frontend_help: bool,
     #[cfg(target_os = "linux")]
+    pub(crate) popup: crate::view::ToolbarPopup,
+    #[cfg(target_os = "linux")]
     tracker: Option<player_x11::WindowTracker>,
     #[cfg(target_os = "linux")]
     pub service: Option<crate::mpris::Service>,
@@ -178,6 +185,8 @@ impl Desktop {
             window_id: None,
             #[cfg(target_os = "linux")]
             frontend_help: false,
+            #[cfg(target_os = "linux")]
+            popup: Default::default(),
             #[cfg(target_os = "linux")]
             tracker: None,
             #[cfg(target_os = "linux")]

@@ -6,7 +6,7 @@ use player_ui::{SurfaceEvent, layout::BAR_HEIGHT, title};
 pub(crate) struct HelpWindow {
     pub(crate) detached: bool,
     #[cfg(target_os = "linux")]
-    window: Option<player_x11::dialog::Dialog>,
+    window: Option<player_x11::surface::Surface>,
     #[cfg(target_os = "linux")]
     inline_fallback: bool,
     position: Option<(f64, f64)>,
@@ -79,9 +79,9 @@ impl Player {
 
     fn update_help_window(&mut self, parent: u32) -> Result<(), Box<dyn std::error::Error>> {
         use crate::Action;
-        use player_x11::dialog::{Dialog, Input};
+        use player_x11::surface::{Input, Surface};
         let Some(mut window) = self.menu.help.window.take() else {
-            let window = Dialog::open(parent, "快捷键说明", WIDTH as u16, HEIGHT as u16)?;
+            let window = Surface::dialog(parent, "快捷键说明", WIDTH as u16, HEIGHT as u16)?;
             window.paint(&self.help_surface()?.data()?)?;
             window.show()?;
             self.menu.help.window = Some(window);

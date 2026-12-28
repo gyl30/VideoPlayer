@@ -179,12 +179,36 @@ impl Canvas {
         {
             self.menu(p, main)?;
         }
+        let l = Layout::for_menu(p, menu);
+        if p.toolbar_parent(menu.panel).is_none() {
+            self.menu_body(p, menu, &l)?;
+        }
+        let rows = menu.rows_cache.as_ref().unwrap();
+        if let Some(index) = menu.hovered
+            && let Some(text) = rows.get(index).and_then(|row| row.choice.tooltip(&p.lib))
+            && let Some((x, y, width)) = l.tooltip_rect(
+                index.saturating_sub(menu.first_row()),
+                &text,
+                super::overlay_bottom(p),
+            )
+        {
+            let (_, fg, _, _) = crate::palette(&p.lib.theme);
+            self.cr.save()?;
+            self.cr.translate(l.offset, l.top);
+            self.block(x, y, width, 30., p.state.colors().seek_row);
+            self.layout.set_ellipsize(pango::EllipsizeMode::Middle);
+            self.text(&text, x + 10., y + 15., width - 20., 13., fg);
+            self.layout.set_ellipsize(pango::EllipsizeMode::End);
+            self.cr.restore()?;
+        }
+        Ok(())
+    }
+    pub(super) fn menu_body(&self, p: &Player, menu: &Menu, l: &Layout) -> Result<()> {
         let c = self;
         let colors = p.state.colors();
         let (bg, fg, accent, hover) = crate::palette(&p.lib.theme);
-        let l = Layout::for_menu(p, menu);
         if menu.panel == Panel::Help {
-            return self.help_dialog(p, menu, &l);
+            return self.help_dialog(p, menu, l);
         }
         let rows = menu.rows_cache.as_ref().unwrap();
         self.cr.save()?;
@@ -242,7 +266,7 @@ impl Canvas {
             c.block(l.x, 0., l.w, h, bg);
         }
         if menu.panel == Panel::List {
-            c.list_header(p, menu, rows, &l)?;
+            c.list_header(p, menu, rows, l)?;
         } else if l.rows_top >= 44. {
             c.block(l.x + 10., 42., l.w - 20., 1., colors.slider_groove);
             let inset = if menu.nested() {
@@ -258,7 +282,7 @@ impl Canvas {
             c.text("暂无可用条目", l.x + 16., 70., l.w - 32., 14., fg)
         }
         if menu.panel == Panel::List {
-            c.list_bar(p, menu, &l)?;
+            c.list_bar(p, menu, l)?;
         }
         for (i, row) in rows
             .iter()
@@ -267,13 +291,13 @@ impl Canvas {
             .enumerate()
         {
             if menu.panel.is_popup() {
-                c.popup_row(p, menu, &l, row, i)?;
+                c.popup_row(p, menu, l, row, i)?;
                 continue;
             }
             let y = l.row_top(i);
             let selected = row.selected;
             if menu.panel == Panel::List {
-                c.list_row(p, menu, row, &l, i)?;
+                c.list_row(p, menu, row, l, i)?;
                 continue;
             }
             let hovered = menu.hovered == Some(i + menu.first_row()) && row.enabled;
@@ -362,20 +386,22 @@ impl Canvas {
             }
         }
 
-        if let Some(index) = menu.hovered
-            && let Some(text) = rows.get(index).and_then(|row| row.choice.tooltip(&p.lib))
-            && let Some((x, y, width)) = l.tooltip_rect(
-                index.saturating_sub(menu.first_row()),
-                &text,
-                super::overlay_bottom(p),
-            )
-        {
-            c.block(x, y, width, 30., colors.seek_row);
-            self.layout.set_ellipsize(pango::EllipsizeMode::Middle);
-            c.text(&text, x + 10., y + 15., width - 20., 13., fg);
-            self.layout.set_ellipsize(pango::EllipsizeMode::End);
-        }
         self.cr.restore()?;
         Ok(())
+    }
+}
+
+impl Player {
+    pub(super) fn toolbar_parent(&self, panel: Panel) -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        if !self.state.fullscreen
+            && !self.desktop.popup.disabled
+            && matches!(panel, Panel::Main | Panel::Speed | Panel::OpenMedia)
+        {
+            return self.x11_parent();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = panel;
+        None
     }
 }

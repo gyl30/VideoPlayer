@@ -18,19 +18,51 @@ pub enum Input {
     Leave,
 }
 
-pub struct Dialog {
+enum Placement<'a> {
+    Dialog(&'a str),
+    Toolbar {
+        left: u16,
+        bottom: u16,
+        viewport: u16,
+    },
+}
+
+pub struct Surface {
     conn: RustConnection,
     id: Window,
     pixmap: Pixmap,
     gc: Gcontext,
     size: (u16, u16),
-    protocols: Atom,
-    delete: Atom,
+    close_message: Option<(Atom, Atom)>,
     drag: Option<(i16, i16)>,
 }
 
-impl Dialog {
-    pub fn open(parent: Window, title: &str, width: u16, height: u16) -> Result<Self> {
+impl Surface {
+    pub fn dialog(parent: Window, title: &str, width: u16, height: u16) -> Result<Self> {
+        Self::create(parent, Placement::Dialog(title), width, height)
+    }
+
+    pub fn toolbar_popup(
+        parent: Window,
+        left: u16,
+        bottom: u16,
+        viewport: u16,
+        width: u16,
+        height: u16,
+    ) -> Result<Self> {
+        Self::create(
+            parent,
+            Placement::Toolbar {
+                left,
+                bottom,
+                viewport,
+            },
+            width,
+            height,
+        )
+    }
+
+    fn create(parent: Window, placement: Placement<'_>, width: u16, height: u16) -> Result<Self> {
         let (conn, _) = x11rb::connect(None)?;
         let parent_rect = conn.get_geometry(parent)?.reply()?;
         let root = parent_rect.root;
@@ -43,13 +75,43 @@ impl Dialog {
         if screen.root_depth != 24 {
             return Err("独立窗口需要 24 位真彩色屏幕".into());
         }
-        let origin = conn.translate_coordinates(parent, root, 0, 0)?.reply()?;
-        let center = |start: i16, span: u16, size: u16| {
-            (i32::from(start) + (i32::from(span) - i32::from(size)) / 2)
-                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+        let (owner, x, y) = match placement {
+            Placement::Dialog(_) => {
+                let origin = conn.translate_coordinates(parent, root, 0, 0)?.reply()?;
+                let center = |start: i16, span: u16, size: u16| {
+                    (i32::from(start) + (i32::from(span) - i32::from(size)) / 2)
+                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                };
+                let x = center(origin.dst_x, parent_rect.width, width);
+                let y = center(origin.dst_y, parent_rect.height, height);
+                (root, x, y)
+            }
+            Placement::Toolbar {
+                left,
+                bottom,
+                viewport,
+            } => {
+                let margin = parent_rect
+                    .width
+                    .checked_sub(viewport)
+                    .ok_or("画面宽度超出窗口")?
+                    / 2;
+                if margin > 8 {
+                    return Err("缩放后的窗口使用画面内菜单".into());
+                }
+                let y = parent_rect
+                    .height
+                    .checked_sub(bottom)
+                    .and_then(|y| y.checked_sub(margin))
+                    .and_then(|y| y.checked_sub(height))
+                    .ok_or("菜单高度超出窗口")?;
+                (
+                    parent,
+                    left.checked_add(margin).ok_or("无效位置")?.try_into()?,
+                    y.try_into()?,
+                )
+            }
         };
-        let x = center(origin.dst_x, parent_rect.width, width);
-        let y = center(origin.dst_y, parent_rect.height, height);
         let id = conn.generate_id()?;
         let gc = conn.generate_id()?;
         let pixmap = conn.generate_id()?;
@@ -65,7 +127,7 @@ impl Dialog {
         conn.create_window(
             24,
             id,
-            root,
+            owner,
             x,
             y,
             width,
@@ -74,65 +136,71 @@ impl Dialog {
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &CreateWindowAux::new()
+                .colormap(screen.default_colormap)
+                .border_pixel(0)
                 .background_pixmap(pixmap)
                 .event_mask(events),
         )?
         .check()?;
-        let atom =
-            |name: &[u8]| -> Result<Atom> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
-        let protocols = atom(b"WM_PROTOCOLS")?;
-        let delete = atom(b"WM_DELETE_WINDOW")?;
-        let motif = atom(b"_MOTIF_WM_HINTS")?;
-        let set = |prop: Atom, ty: Atom, data: &[u32]| -> Result<()> {
-            conn.change_property32(PropMode::REPLACE, id, prop, ty, data)?
-                .check()?;
-            Ok(())
+        let close_message = if let Placement::Dialog(title) = placement {
+            let atom =
+                |name: &[u8]| -> Result<Atom> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
+            let protocols = atom(b"WM_PROTOCOLS")?;
+            let delete = atom(b"WM_DELETE_WINDOW")?;
+            let motif = atom(b"_MOTIF_WM_HINTS")?;
+            let set = |prop: Atom, ty: Atom, data: &[u32]| -> Result<()> {
+                conn.change_property32(PropMode::REPLACE, id, prop, ty, data)?
+                    .check()?;
+                Ok(())
+            };
+            set(motif, motif, &[2, 0, 0, 0, 0])?;
+            set(protocols, AtomEnum::ATOM.into(), &[delete])?;
+            set(
+                AtomEnum::WM_TRANSIENT_FOR.into(),
+                AtomEnum::WINDOW.into(),
+                &[parent],
+            )?;
+            set(
+                atom(b"_NET_WM_WINDOW_TYPE")?,
+                AtomEnum::ATOM.into(),
+                &[atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?],
+            )?;
+            set(
+                atom(b"_NET_WM_STATE")?,
+                AtomEnum::ATOM.into(),
+                &[atom(b"_NET_WM_STATE_MODAL")?],
+            )?;
+            let utf8 = atom(b"UTF8_STRING")?;
+            for name in [AtomEnum::WM_NAME.into(), atom(b"_NET_WM_NAME")?] {
+                conn.change_property8(PropMode::REPLACE, id, name, utf8, title.as_bytes())?
+                    .check()?;
+            }
+            set(
+                atom(b"_NET_WM_PID")?,
+                AtomEnum::CARDINAL.into(),
+                &[std::process::id()],
+            )?;
+            let size = (i32::from(width), i32::from(height));
+            let mut hints = WmSizeHints::new();
+            hints.min_size = Some(size);
+            hints.max_size = Some(size);
+            hints.position = Some((
+                WmSizeHintsSpecification::ProgramSpecified,
+                x.into(),
+                y.into(),
+            ));
+            hints.set_normal_hints(&conn, id)?.check()?;
+            Some((protocols, delete))
+        } else {
+            None
         };
-        set(motif, motif, &[2, 0, 0, 0, 0])?;
-        set(protocols, AtomEnum::ATOM.into(), &[delete])?;
-        set(
-            AtomEnum::WM_TRANSIENT_FOR.into(),
-            AtomEnum::WINDOW.into(),
-            &[parent],
-        )?;
-        set(
-            atom(b"_NET_WM_WINDOW_TYPE")?,
-            AtomEnum::ATOM.into(),
-            &[atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?],
-        )?;
-        set(
-            atom(b"_NET_WM_STATE")?,
-            AtomEnum::ATOM.into(),
-            &[atom(b"_NET_WM_STATE_MODAL")?],
-        )?;
-        let utf8 = atom(b"UTF8_STRING")?;
-        for name in [AtomEnum::WM_NAME.into(), atom(b"_NET_WM_NAME")?] {
-            conn.change_property8(PropMode::REPLACE, id, name, utf8, title.as_bytes())?
-                .check()?;
-        }
-        set(
-            atom(b"_NET_WM_PID")?,
-            AtomEnum::CARDINAL.into(),
-            &[std::process::id()],
-        )?;
-        let size = (i32::from(width), i32::from(height));
-        let mut hints = WmSizeHints::new();
-        hints.min_size = Some(size);
-        hints.max_size = Some(size);
-        hints.position = Some((
-            WmSizeHintsSpecification::ProgramSpecified,
-            x.into(),
-            y.into(),
-        ));
-        hints.set_normal_hints(&conn, id)?.check()?;
         Ok(Self {
             conn,
             id,
             pixmap,
             gc,
             size: (width, height),
-            protocols,
-            delete,
+            close_message,
             drag: None,
         })
     }
@@ -156,7 +224,10 @@ impl Dialog {
 
     pub fn show(&self) -> Result<()> {
         self.conn.map_window(self.id)?.check()?;
-        super::activate(self.id)
+        if self.close_message.is_some() {
+            super::activate(self.id)?;
+        }
+        Ok(())
     }
 
     pub fn poll(&mut self, title_height: i16, close_width: i16) -> Result<Vec<Input>> {
@@ -211,14 +282,13 @@ impl Dialog {
                 }
                 Event::LeaveNotify(_) if self.drag.is_none() => inputs.push(Input::Leave),
                 Event::ClientMessage(e)
-                    if e.type_ == self.protocols
-                        && e.format == 32
-                        && e.data.as_data32()[0] == self.delete =>
+                    if e.format == 32
+                        && self.close_message == Some((e.type_, e.data.as_data32()[0])) =>
                 {
                     inputs.push(Input::Key("escape"))
                 }
                 Event::DestroyNotify(_) => inputs.push(Input::Key("escape")),
-                Event::Error(e) => return Err(format!("对话框窗口错误 {e:?}").into()),
+                Event::Error(e) => return Err(format!("浮动窗口错误 {e:?}").into()),
                 _ => {}
             }
         }
