@@ -76,7 +76,7 @@ impl Volume {
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         let session = player.clone();
         wheel.connect_scroll(move |_, _, y| {
-            session.borrow_mut().dispatch(Action::Scroll(-y));
+            session.borrow_mut().dispatch(Action::VolumeStep(-y));
             glib::Propagation::Stop
         });
         widget.add_controller(wheel);

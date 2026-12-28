@@ -79,7 +79,7 @@ impl Player {
         true
     }
 
-    pub(super) fn set_fullscreen(&mut self, fullscreen: bool) {
+    pub(crate) fn set_fullscreen(&mut self, fullscreen: bool) {
         if self.state.fullscreen == fullscreen {
             return;
         }
@@ -113,6 +113,7 @@ impl Player {
         if self.menu.panel != Panel::Closed {
             self.cache_rows();
         }
+        self.sync_accessible_rows();
         let state = &mut self.state;
         state.playlist_open = self.menu.panel.is_playlist();
         let timeline = &mut state.timeline;
@@ -154,6 +155,46 @@ impl Player {
         if state.accessible_text != label {
             label.clone_into(&mut state.accessible_text);
         }
+    }
+
+    fn sync_accessible_rows(&mut self) {
+        use player_ui::AccessibleRow;
+        let Some(rows) = self
+            .menu
+            .rows_cache
+            .as_deref()
+            .filter(|_| self.menu.panel != Panel::Closed)
+        else {
+            self.state.accessible_rows.clear();
+            return;
+        };
+        let first = self.menu.first_row();
+        let end = (first + Layout::new(self).capacity).min(rows.len());
+        let visible = &mut self.state.accessible_rows;
+        let mut count = 0;
+        for index in (0..self.menu.pinned().min(rows.len())).chain(first..end) {
+            let row = &rows[index];
+            let focused = self.menu.hovered.or(self.menu.focus) == Some(index);
+            if let Some(item) = visible.get_mut(count) {
+                item.index = index;
+                if item.label != row.label {
+                    item.label.clone_from(&row.label);
+                }
+                item.selected = row.selected;
+                item.enabled = row.enabled;
+                item.focused = focused;
+            } else {
+                visible.push(AccessibleRow {
+                    index,
+                    label: row.label.clone(),
+                    selected: row.selected,
+                    enabled: row.enabled,
+                    focused,
+                });
+            }
+            count += 1;
+        }
+        visible.truncate(count);
     }
 
     pub(super) fn preview_at(&mut self, fraction: f64, duration: f64) {
@@ -198,7 +239,6 @@ impl Player {
         if self.menu.panel == Panel::Closed {
             match event {
                 Double => self.dispatch(Action::Fullscreen),
-                Context => self.dispatch(Action::Menu),
                 Move if self.session.is_none() => {
                     let target = crate::view::OpenTarget::hit(self.size, x, y);
                     self.dirty |= target != self.interaction.open_hover;
@@ -330,40 +370,28 @@ impl Player {
         match row.choice {
             Choice::Branch(list) => self.browse_list(list),
             Choice::Play { list, file } => {
-                if self.browsed_index() != list {
-                    self.browse_list(list);
+                let entry = &self.lib.lists[list];
+                self.interaction.cursor = Some(TreeCursor {
+                    list: entry.id,
+                    file: Some(entry.files[file].clone()),
+                });
+                let m = &mut self.menu;
+                if event == SurfaceEvent::Range {
+                    let anchor = m.anchor.unwrap_or(index);
+                    m.marked = (anchor.min(index)..=anchor.max(index))
+                        .filter_map(|row| m.file_at(row))
+                        .collect();
+                } else {
+                    m.anchor = Some(index);
+                    if event != SurfaceEvent::Toggle {
+                        m.marked.clear();
+                    }
+                    if !m.marked.remove(&(list, file)) {
+                        m.marked.insert((list, file));
+                    }
                 }
-                self.select_file(file, event);
             }
             _ => {}
-        }
-    }
-
-    fn select_file(&mut self, file: usize, event: SurfaceEvent) {
-        let list = &self.lib.lists[self.browsed_index()];
-        let files = &list.files;
-        let Some(path) = files.get(file) else {
-            return;
-        };
-        self.interaction.cursor = Some(TreeCursor {
-            list: list.id,
-            file: Some(path.clone()),
-        });
-        let m = &mut self.menu;
-        if event == SurfaceEvent::Range {
-            let anchor = m.anchor.unwrap_or(file).min(files.len() - 1);
-            m.marked = files[anchor.min(file)..=anchor.max(file)]
-                .iter()
-                .cloned()
-                .collect();
-        } else {
-            m.anchor = Some(file);
-            if event != SurfaceEvent::Toggle {
-                m.marked.clear();
-            }
-            if !m.marked.remove(path) {
-                m.marked.insert(path.clone());
-            }
         }
         self.dirty = true;
     }
@@ -377,14 +405,10 @@ impl Player {
             match row.choice {
                 Choice::Branch(list) => self.browse_list(list),
                 Choice::Play { list, file } => {
-                    if list != self.browsed_index()
-                        || !self.menu.marked.contains(&self.lib.lists[list].files[file])
-                    {
+                    if list != self.browsed_index() || !self.menu.marked.contains(&(list, file)) {
                         self.select_tree_row(i, SurfaceEvent::Down);
                     }
-                    if self.menu.marked.len() > 1 {
-                        panel = Panel::Batch;
-                    } else if popup {
+                    if popup {
                         panel = Panel::FileContext(file);
                     }
                 }
@@ -428,10 +452,16 @@ impl Player {
                 }
             }
             "ctrl+a" => {
-                if self.lib.lists[browsed].collapsed {
-                    return true;
-                }
-                self.menu.marked = self.lib.lists[browsed].files.iter().cloned().collect();
+                self.menu.marked = self
+                    .menu
+                    .rows_cache
+                    .iter()
+                    .flatten()
+                    .filter_map(|row| match row.choice {
+                        Choice::Play { list, file } => Some((list, file)),
+                        _ => None,
+                    })
+                    .collect();
                 if self
                     .menu
                     .focused_file()
@@ -464,12 +494,8 @@ impl Player {
                 } else {
                     i + 1
                 };
-                if let Some((list, _)) = self.menu.file_at(j) {
-                    if let Some((source, start)) = self.menu.focused_file()
-                        && source == list
-                    {
-                        self.menu.anchor.get_or_insert(start);
-                    }
+                if self.menu.file_at(j).is_some() {
+                    self.menu.anchor.get_or_insert(i);
                     self.select_tree_row(j, SurfaceEvent::Range);
                     self.menu.focus = Some(j);
                     self.menu.reveal_focus(Layout::new(self).capacity);

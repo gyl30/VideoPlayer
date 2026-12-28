@@ -15,6 +15,7 @@ pub enum SurfaceEvent {
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    ActivateRow(usize, String),
     OpenMenu,
     History,
     Help,
@@ -62,6 +63,7 @@ pub enum Action {
     Motion,
     Hint(Control),
     Scroll(f64),
+    VolumeStep(f64),
     Key(String),
     Text(String),
 }

@@ -34,9 +34,11 @@ impl Control {
 
     pub const fn width(self) -> u32 {
         match self {
-            Toggle => 50,
-            Speed => 54,
-            _ => 34,
+            Stop | Previous | Back | Forward | Next => 38,
+            Speed => 58,
+            Mute => 32,
+            Toggle => 52,
+            Open | Playlist | Menu | Fullscreen => 40,
         }
     }
     pub fn enabled(self, s: &State) -> bool {
@@ -44,11 +46,8 @@ impl Control {
             return false;
         }
         match self {
-            Stop => s.playing,
             Previous => s.can_previous,
             Next => s.can_next,
-            Back | Forward => s.can_seek,
-            Toggle => s.can_play,
             Fullscreen => s.video || s.fullscreen,
             _ => true,
         }
@@ -59,12 +58,13 @@ impl Control {
             Speed => "播放速度",
             Mute if s.muted => "取消静音",
             Mute => "静音",
-            Previous => "上一项",
+            Previous => "播放上一个",
             Back => "快退 15 秒",
-            Toggle if s.playing && !s.paused => "暂停",
+            Toggle if !s.playing => "播放/暂停",
+            Toggle if !s.paused => "暂停",
             Toggle => "播放",
             Forward => "快进 15 秒",
-            Next => "下一项",
+            Next => "播放下一个",
             Open => "打开媒体",
             Playlist if s.playlist_open => "隐藏播放列表",
             Playlist => "显示播放列表",
@@ -75,7 +75,7 @@ impl Control {
     }
     pub fn tooltip(self, s: &State) -> String {
         match self {
-            Mute => format!("{} · {}% (M)", self.label(s), s.volume),
+            Mute => format!("{} · {}%", self.label(s), s.volume),
             Speed => format!("播放速度 · {}", s.rate),
             _ => self.label(s).to_owned(),
         }

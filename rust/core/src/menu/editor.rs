@@ -1,4 +1,4 @@
-use super::{Choice, Panel, Row};
+use super::{Choice, Menu, Panel, Row};
 use crate::{
     Player,
     library::{Library, List, ListId, Transfer},
@@ -41,6 +41,19 @@ pub(super) struct Editor {
     preview: Library,
     selected: HashSet<PathBuf>,
     changes: Vec<Change>,
+}
+
+impl Menu {
+    pub(crate) fn transfer_preview(&self) -> Option<(&List, &List)> {
+        let editor = self.editor.as_deref()?;
+        let rows = self.rows_cache.as_ref()?;
+        let index = self.hovered.or(self.focus)?;
+        let Choice::SendTo(id) = rows.get(index)?.choice else {
+            return None;
+        };
+        let target = editor.preview.index_of(id)?;
+        Some((editor.preview.list(), &editor.preview.lists[target]))
+    }
 }
 
 impl Editor {

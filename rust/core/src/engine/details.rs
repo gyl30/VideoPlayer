@@ -15,6 +15,8 @@ pub(super) fn codec_name(tag: &str) -> String {
 pub(crate) struct Details {
     pub container: String,
     pub video: String,
+    pub dimensions: Option<(i32, i32)>,
+    pub sideways: bool,
     pub decoder: String,
     pub audio: String,
     pub rate: Option<i32>,
@@ -29,7 +31,12 @@ impl Details {
             tag.get().clone_into(&mut self.container);
         }
         if let Some(tag) = tags.get::<gst::tags::VideoCodec>() {
-            tag.get().clone_into(&mut self.video);
+            self.video = match tag.get().split_whitespace().next().unwrap_or_default() {
+                codec @ ("VP8" | "VP9" | "AV1") => codec.to_owned(),
+                "H.264" => "H264".into(),
+                "H.265" => "HEVC".into(),
+                _ => tag.get().to_uppercase(),
+            };
         }
         if let Some(tag) = tags.get::<gst::tags::AudioCodec>() {
             self.audio = codec_name(tag.get());

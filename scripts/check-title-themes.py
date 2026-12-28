@@ -51,7 +51,7 @@ def exercise(folder, screen, bus, theme, name, clip):
             check(process.poll() is None, f"{name} 提前退出")
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
             if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "VideoPlayer")
+                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return max((screen.create_resource_object("window", int(v)) for v in ids),
                        key=lambda w: w.get_geometry().width, default=None)
 

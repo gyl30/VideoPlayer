@@ -62,6 +62,7 @@ pub struct WindowTracker {
     maximized: [u32; 2],
     wheel: WheelButtons,
     requested_size: Option<(u16, u16)>,
+    minimum: (u16, u16),
     mapped: bool,
     changed: Option<Instant>,
 }
@@ -89,9 +90,21 @@ impl WindowTracker {
             root,
             wheel: WheelButtons::default(),
             requested_size: None,
+            minimum: (0, 0),
             mapped: false,
             changed: None,
         })
+    }
+
+    pub fn set_minimum_size(&mut self, width: u16, height: u16) -> Result<()> {
+        use x11rb::properties::WmSizeHints;
+        let mut hints = WmSizeHints::get_normal_hints(&self.conn, self.id)?
+            .reply()?
+            .unwrap_or_default();
+        self.minimum = (width, height);
+        hints.min_size = Some((width.into(), height.into()));
+        hints.set_normal_hints(&self.conn, self.id)?.check()?;
+        Ok(())
     }
 
     pub fn set_requested_size(&mut self, size: (u16, u16)) {
@@ -239,6 +252,17 @@ impl WindowTracker {
         } else {
             self.geometry()?
         };
+        if !maximized && (normal.width < self.minimum.0 || normal.height < self.minimum.1) {
+            self.conn
+                .configure_window(
+                    self.id,
+                    &ConfigureWindowAux::new()
+                        .width(u32::from(normal.width.max(self.minimum.0)))
+                        .height(u32::from(normal.height.max(self.minimum.1))),
+                )?
+                .check()?;
+            return Ok(false);
+        }
         let new = Placement { normal, maximized };
         *placement = Some(new);
         if settled || previous.maximized != maximized {

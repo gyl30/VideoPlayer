@@ -27,3 +27,10 @@ walkdir = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 player-x11 = { path = "../x11" }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+
+[target.'cfg(unix)'.dependencies]
+socket2 = "0.6"

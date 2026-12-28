@@ -145,6 +145,7 @@ pub struct Options {
 
 pub enum Event {
     Ready,
+    Seeked,
     End,
     Error { message: String, hardware: bool },
 }
@@ -169,9 +170,11 @@ pub struct Session {
     pub chapters: Vec<(f64, String)>,
     pub details: details::Details,
     fps: f64,
-    shown_start: Option<f64>,
+    pub shown_start: Option<f64>,
     timeline: timeline::Timeline,
     step_speed: f64,
+    seek_target: Option<f64>,
+    audio_only: bool,
     decode: Decode,
     pending_tracks: Option<Tracks>,
     text_layout: Option<text::TextLayout>,
@@ -299,6 +302,8 @@ impl Session {
             shown_start: None,
             timeline: timeline::Timeline::default(),
             step_speed: 1.,
+            seek_target: None,
+            audio_only: opts.audio_only,
             decode,
             pending_tracks: None,
             text_layout: None,
@@ -308,6 +313,29 @@ impl Session {
         s.apply(lib, opts);
         s.pause(paused)?;
         Ok(s)
+    }
+
+    pub fn change_subtitle(
+        &mut self,
+        track: Option<crate::subtitle::ExternalSubtitle>,
+        lib: &Library,
+        opts: &Options,
+    ) -> Result<()> {
+        let suburi = track.as_ref().map(|s| uri(s.path())).transpose()?;
+        let media = uri(&self.path)?;
+        // playbin 在下次装载媒体时读取 suburi。先清空旧管道消息，再恢复同一会话。
+        self.pipeline.set_state(gst::State::Null)?;
+        self.pipeline.set_property("uri", media);
+        self.pipeline.set_property("suburi", suburi);
+        self.sub = track;
+        self.ready = false;
+        self.pending_tracks = None;
+        self.text_layout = None;
+        self.shown_start = None;
+        self.seek_target = None;
+        self.timeline.cancel();
+        self.apply(lib, opts);
+        self.pause(self.paused)
     }
 
     pub fn retry_software(&mut self, lib: &Library, opts: &Options) -> Result<bool> {
@@ -360,13 +388,21 @@ impl Session {
         self.paused = paused;
         Ok(())
     }
+    pub fn bounded_target(&self, target: f64) -> f64 {
+        if self.duration > 0. && target > self.duration {
+            (self.duration - 1.).max(0.)
+        } else {
+            target.clamp(0., i32::MAX as f64)
+        }
+    }
+    pub fn request_seek(&mut self, target: f64, speed: f64) -> Result<()> {
+        self.seek(target, speed)?;
+        self.seek_target = Some(self.position);
+        Ok(())
+    }
     pub fn seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.timeline.cancel();
-        let t = if self.duration > 0. {
-            target.clamp(0., self.duration)
-        } else {
-            target.max(0.)
-        };
+        let t = self.bounded_target(target);
         let ns = ClockTime::from_nseconds((t * 1e9) as u64);
         self.pipeline.seek(
             speed,
@@ -380,25 +416,29 @@ impl Session {
         self.position = t;
         Ok(())
     }
-    pub fn step(&mut self, forward: bool, speed: f64) -> Result<()> {
+    pub fn step(&mut self, forward: bool, speed: f64, deferred: bool) -> Result<()> {
         self.pause(true)?;
+        let Some(cursor) = self.shown_start else {
+            return Ok(());
+        };
+        if deferred || self.timeline.pending() {
+            return Ok(());
+        }
         if !forward {
-            let cursor = self.shown_start.unwrap_or(self.position);
             if cursor <= 0. {
                 return Ok(());
             }
             if let Some(t) = self.timeline.previous(cursor) {
-                return self.seek(t, speed);
+                return self.request_seek(t, speed);
             }
             // 若无法读出相邻帧，和 C++ 一样跳到当前画面起点之前。
-            let fallback = self
-                .shown_start
-                .map_or(cursor - 1. / self.fps, |t| t - 0.002);
+            let fallback = cursor - 0.002;
             self.step_speed = speed;
             self.timeline.request(&self.path, cursor, fallback);
             return Ok(());
         }
         self.timeline.cancel();
+        self.shown_start = None;
         if !self.pipeline.send_event(gst::event::Step::new(
             gst::format::Buffers::from_u64(1),
             1.,
@@ -469,13 +509,14 @@ impl Session {
     }
     pub fn poll(&mut self) -> Option<Event> {
         if let Some(t) = self.timeline.poll()
-            && let Err(e) = self.seek(t, self.step_speed)
+            && let Err(e) = self.request_seek(t, self.step_speed)
         {
             return Some(Event::Error {
                 message: e.to_string(),
                 hardware: false,
             });
         }
+        let mut seeked = false;
         while let Some(m) = self.bus.pop() {
             match m.view() {
                 MessageView::Error(e) => {
@@ -499,15 +540,26 @@ impl Session {
                     }
                 }
                 MessageView::Tag(t) => self.details.tags(&t.tags()),
+                MessageView::AsyncDone(..) if self.ready && self.seek_target.is_some() => {
+                    self.update_position();
+                    if self
+                        .seek_target
+                        .is_some_and(|t| (self.position - t).abs() <= 0.5)
+                    {
+                        self.seek_target = None;
+                        seeked = true;
+                    }
+                }
                 MessageView::AsyncDone(..) if !self.ready => {
                     if let Some(factory) = decoder::active(&self.pipeline).and_then(|e| e.factory())
                     {
-                        let kind = if factory.has_type(gst::ElementFactoryType::HARDWARE) {
-                            "硬件"
-                        } else {
-                            "软件"
-                        };
-                        self.details.decoder = format!("{kind}解码 · {}", factory.name());
+                        self.details.decoder =
+                            if factory.has_type(gst::ElementFactoryType::HARDWARE) {
+                                "硬解"
+                            } else {
+                                "软解"
+                            }
+                            .into();
                     }
                     self.audio_details(self.selected("audio"));
                     self.ready = true;
@@ -521,7 +573,7 @@ impl Session {
             self.apply_tracks();
             self.update_position()
         }
-        None
+        seeked.then_some(Event::Seeked)
     }
     fn update_position(&mut self) {
         if let Some(p) = self.pipeline.query_position::<ClockTime>() {
@@ -539,6 +591,7 @@ impl Session {
     }
     fn picture_from(&mut self, sample: &gst::Sample) -> Option<Picture> {
         let (mut picture, fps, transfer) = Picture::from_sample(sample)?;
+        self.details.dimensions = Some((picture.width, picture.height));
         self.details.hdr = match transfer {
             gst_video::VideoTransferFunction::Smpte2084 => Some("HDR10"),
             gst_video::VideoTransferFunction::AribStdB67 => Some("HLG"),
@@ -561,12 +614,34 @@ impl Session {
             }
         }
         if self.decode != Decode::Preview {
+            self.details.sideways = matches!(
+                orientation,
+                Some(Orientation::_90r | Orientation::_90l | Orientation::UlLr | Orientation::UrLl)
+            );
             self.original = capture::Original::from_sample(sample, orientation);
         }
         Some(picture)
     }
 
+    pub fn has_video(&self) -> bool {
+        self.picture.is_some() || self.ready && self.pipeline.property::<i32>("n-video") > 0
+    }
+
+    pub fn set_audio_only(&mut self, enabled: bool, speed: f64) -> Result<()> {
+        self.audio_only = enabled;
+        if enabled {
+            self.picture = None;
+            self.original = None;
+        } else if self.paused && self.has_video() {
+            self.seek(self.position, speed)?;
+        }
+        Ok(())
+    }
+
     pub fn update_picture(&mut self) -> bool {
+        if self.audio_only {
+            return false;
+        }
         let sample = if self.paused {
             self.sink.try_pull_preroll(ClockTime::ZERO)
         } else {
@@ -586,7 +661,7 @@ impl Session {
         self.pipeline.state(timeout).0.ok()?;
         self.pipeline
             .seek_simple(
-                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_BEFORE,
                 ClockTime::from_nseconds((target * 1e9) as u64),
             )
             .ok()?;

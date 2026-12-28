@@ -161,8 +161,8 @@ slint::slint! {
         in property <float> b;
         preferred-width: 1000px;
         preferred-height: 650px;
-        min-width: 500px;
-        min-height: 320px;
+        min-width: 680px;
+        min-height: 420px;
         in property <length> frame-width;
         in property <color> frame-color;
         background: root.frame-color;
@@ -312,7 +312,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut caption = None;
     let mut images = std::collections::HashMap::new();
     viewer.set_volume_left(
-        (ui::layout::PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as i32,
+        (ui::layout::TOOL_PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as i32,
     );
     timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
         let Some(ui) = weak.upgrade() else { return };

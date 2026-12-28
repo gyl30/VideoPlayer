@@ -10,11 +10,11 @@ struct Event {
     data: Vec<u8>,
 }
 
-fn timestamp(text: &str) -> Option<ClockTime> {
+pub(super) fn timestamp(text: &str) -> Option<ClockTime> {
     let mut fields = text.trim().split(':');
     let hours: u32 = fields.next()?.parse().ok()?;
     let mins: u32 = fields.next()?.parse().ok()?;
-    let (seconds, fraction) = fields.next()?.split_once('.')?;
+    let (seconds, fraction) = fields.next()?.split_once(['.', ','])?;
     let secs: u32 = seconds.parse().ok()?;
     if fields.next().is_some() || hours > 99 || mins >= 60 || secs >= 60 || fraction.len() > 3 {
         return None;
@@ -44,6 +44,14 @@ fn dialogue(line: &str, order: usize) -> Option<Event> {
         duration: end - start,
         data: format!("{order},{layer},{rest}").into_bytes(),
     })
+}
+
+pub(super) fn has_dialogue(text: &str) -> bool {
+    let mut lines = text.lines();
+    lines.any(|line| line.trim().eq_ignore_ascii_case("[Events]"))
+        && lines
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .any(|line| dialogue(line, 0).is_some())
 }
 
 pub(super) fn mux(text: &str, ext: &str) -> Result<NamedTempFile> {

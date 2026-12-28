@@ -62,6 +62,11 @@ fn fuzz_menu_navigation() {
             p.dispatch(Action::Key("Escape".into()));
         }
         p.dispatch(Action::Key("Escape".into()));
+        assert!(
+            p.state().playlist_open,
+            "VP_UI_SEED={seed} Esc 不应关闭列表"
+        );
+        p.dispatch(Action::Playlist);
         assert!(!p.state().menu_open, "VP_UI_SEED={seed} 无法退出菜单");
     }
 }
@@ -77,7 +82,6 @@ fn fuzz_history_and_help() {
             path
         })
         .collect();
-    p.lib.list_mut().positions.insert(files[0].clone(), 18);
     let mut other = library::List::new("其他".into());
     let outside = dir.path().join("其他.webm");
     other.positions.insert(outside.clone(), 35);
@@ -86,6 +90,7 @@ fn fuzz_history_and_help() {
         let mut rng = StdRng::seed_from_u64(seed);
         let history = &files[..rng.random_range(1..=files.len())];
         p.lib.history.paths = history.to_vec();
+        p.lib.list_mut().positions.insert(files[0].clone(), 18);
         p.save();
         p.resize(640, 318);
         p.dispatch(Action::Help);
@@ -114,26 +119,15 @@ fn fuzz_history_and_help() {
         p.dispatch(Action::History);
         assert_eq!(p.menu.panel, Panel::History, "VP_UI_SEED={seed}");
         p.resize(rng.random_range(500..=1000), rng.random_range(238..=568));
-        let (keys, expected): (&[&str], &[_]) = match rng.random_range(0..4) {
-            0 => (&["Enter"], history),
-            1 => (&["Escape"], history),
-            2 => (&["Down", "Enter", "Enter"], &[]),
-            _ => (&["Down", "Enter", "Down", "Enter"], history),
-        };
-        for key in ["End", "Enter"].iter().chain(keys) {
-            p.dispatch(Action::Key((*key).into()));
-            if p.menu.panel == Panel::Cleared {
-                assert!(
-                    Library::load(dir.path()).history.paths.is_empty(),
-                    "VP_UI_SEED={seed}"
-                );
-            }
-        }
+        let clear = rng.random();
+        let expected: &[_] = if clear { &[] } else { history };
+        p.dispatch(Action::Key("End".into()));
+        p.dispatch(Action::Key(if clear { "Enter" } else { "Escape" }.into()));
         let saved = Library::load(dir.path());
         assert_eq!(saved.history.paths, expected, "VP_UI_SEED={seed}");
         assert_eq!(
             saved.lists[0].positions.get(&files[0]),
-            Some(&18),
+            (!clear).then_some(&18),
             "VP_UI_SEED={seed}"
         );
         assert_eq!(
@@ -186,9 +180,8 @@ fn fuzz_batch_selection() {
         p.lib.list_mut().files = files.clone();
         let selected = rng.random_range(0..n);
         p.lib.list_mut().selected = selected;
-        for action in [Action::Playlist, key("Home"), key("Down"), key("Enter")] {
-            p.dispatch(action);
-        }
+        p.dispatch(Action::Playlist);
+        p.show(Panel::Batch);
         for _ in 0..16 {
             let height = rng.random_range(238..=640);
             p.resize(640, height);
@@ -253,7 +246,7 @@ fn fuzz_batch_selection() {
             expected.map(|(_, path)| *path),
             "VP_UI_SEED={seed}"
         );
-        p.dispatch(key("Escape"));
+        p.dispatch(Action::Playlist);
     }
 }
 
@@ -273,14 +266,18 @@ fn fullscreen_stays_visible_while_interacting_and_restores_sidebar() {
         (Action::ControlsHover(true), Action::ControlsHover(false)),
         (Action::ControlsFocus(true), Action::ControlsFocus(false)),
         (Action::Key("Tab".into()), Action::Key("Escape".into())),
-        (Action::Playlist, Action::Playlist),
     ] {
         p.dispatch(engaged);
         assert!(idle(&mut p));
         p.dispatch(released);
         assert!(!idle(&mut p));
     }
-    p.dispatch(Action::ExitFullscreen);
+    p.dispatch(Action::Playlist);
+    assert!(!idle(&mut p));
+    p.dispatch(Action::Motion);
+    assert!(p.state.controls && p.state.playlist_open);
+    p.dispatch(Action::Key("Escape".into()));
+    assert!(!p.state.fullscreen);
     assert!(p.state.playlist_open && idle(&mut p));
 }
 
@@ -307,7 +304,8 @@ fn sidebar_selects_without_playing_and_persists_drag_width() {
     p.dispatch(Action::Surface(Toggle, 0.8, file_y(2)));
     assert_eq!(p.menu.marked.len(), 3);
     p.dispatch(Action::Surface(Context, 0.8, file_y(1)));
-    assert_eq!(p.menu.panel, Panel::Batch);
+    assert_eq!(p.menu.panel, Panel::FileContext(1));
+    assert_eq!(p.rows()[0].label, "从播放列表移除所选文件");
     p.dispatch(Action::Key("Escape".into()));
     p.dispatch(Action::Key("Ctrl+A".into()));
     assert_eq!(p.menu.marked.len(), 8);
@@ -589,7 +587,7 @@ fn fuzz_playlist_delete_selection() {
         let saved = Library::load(dir.path());
         assert_eq!(saved.list().id, id, "VP_UI_SEED={seed}");
         assert_eq!(saved.list().files, kept, "VP_UI_SEED={seed}");
-        p.dispatch(Action::Key("Escape".into()));
+        p.dispatch(Action::Playlist);
     }
 }
 
@@ -615,12 +613,16 @@ fn playlist_editor_discards_changes_or_commits_without_losing_new_files() {
     p.lib.list_mut().files = vec![a.clone(), b.clone()];
     p.lib.lists.push(library::List::new("目标".into()));
     p.persist();
-    p.key("Ctrl+P");
+    p.dispatch(Action::Playlist);
     choose(&mut p, "管理播放列表");
     for commit in [false, true] {
         choose(&mut p, "整理列表文件");
         choose(&mut p, "b.webm");
         choose(&mut p, "移动所选到");
+        let (source, target) = p.menu.transfer_preview().unwrap();
+        assert_eq!(source.files, [a.clone(), b.clone()]);
+        assert!(target.files.is_empty());
+        p.frame().unwrap();
         choose(&mut p, "目标");
         choose(&mut p, "a.webm");
         choose(&mut p, "移除所选");
@@ -650,7 +652,8 @@ fn repeated_playlist_names_keep_distinct_identities() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("same_name", dir.path().into(), vec![]);
     let name = p.lib.list().name.clone();
-    for key in ["Ctrl+P", "Home", "Enter", "Home", "Enter"] {
+    p.dispatch(Action::Playlist);
+    for key in ["Home", "Enter", "Home", "Enter"] {
         p.key(key);
     }
     p.dispatch(Action::Text(name.clone()));
@@ -695,6 +698,7 @@ fn sidebar_folds_each_list_and_scopes_selection_to_its_source() {
     p.dispatch(Action::Key("Escape".into()));
     p.dispatch(Action::Pointer(0.85, row(1)));
     p.dispatch(Action::Surface(Toggle, 0.85, row(4)));
+    assert_eq!(p.menu.marked.len(), 2);
     p.dispatch(Action::Key("Delete".into()));
     let saved = Library::load(dir.path());
     assert_eq!(saved.lists[0].files, std::slice::from_ref(&shared));
@@ -703,7 +707,29 @@ fn sidebar_folds_each_list_and_scopes_selection_to_its_source() {
 }
 
 #[test]
-fn sidebar_header_opens_name_and_media_pickers() {
+fn playlist_rename_replaces_selected_name_and_ignores_outside_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("rename", dir.path().into(), vec![]);
+    p.resize(1000, 540);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.85,
+        69. / 540.,
+    ));
+    p.key("Enter");
+    assert!(p.text_input());
+    p.dispatch(Action::Pointer(0.05, 0.02));
+    assert!(p.text_input());
+    let name = "视频".repeat(36);
+    p.dispatch(Action::Text(name.clone()));
+    p.frame().unwrap();
+    p.dispatch(Action::Pointer(0.63, 331. / 540.));
+    assert_eq!(Library::load(dir.path()).list().name, name);
+}
+
+#[test]
+fn sidebar_header_opens_name_and_management_dialogs() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("sidebar_header", dir.path().into(), vec![]);
     p.resize(1000, 540);
@@ -713,8 +739,8 @@ fn sidebar_header_opens_name_and_media_pickers() {
     p.dispatch(Action::Text("新建".into()));
     p.dispatch(Action::Key("Enter".into()));
     assert!(p.rows().iter().any(|r| r.label == "新建"));
-    p.dispatch(Action::Pointer(0.87, 29. / 540.));
-    assert!(p.rows().iter().any(|r| r.label.contains("打开文件夹")));
+    p.dispatch(Action::Pointer(0.971, 29. / 540.));
+    assert_eq!(p.menu.panel, Panel::Manage);
 }
 
 #[test]
@@ -729,7 +755,7 @@ fn cancelling_a_header_action_returns_to_the_browsed_file() {
     p.dispatch(Action::Key("End".into()));
     let first = p.menu.first_row();
     assert!(p.menu.scroll > 0);
-    for x in [0.869, 0.903, 0.937, 0.971] {
+    for x in [0.937, 0.971] {
         p.dispatch(Action::Pointer(x, 29. / 540.));
         assert!(p.menu.nested());
         p.dispatch(Action::Key("Escape".into()));
@@ -876,7 +902,12 @@ fn help_can_scroll_and_close_without_triggering_playback_shortcuts() {
         p.menu.scroll + view::Layout::new(&p).capacity,
         p.rows().len()
     );
+    let scroll = p.menu.scroll;
     p.dispatch(Action::Key("Home".into()));
+    assert_eq!(p.menu.scroll, scroll);
+    for _ in 0..scroll.div_ceil(3) {
+        p.dispatch(Action::Scroll(1.));
+    }
     assert!(p.frame().unwrap().rgba == frame.rgba);
     p.dispatch(Action::Pointer(0.74, 0.18));
     assert!(!p.state.menu_open);
@@ -922,6 +953,7 @@ fn tree_context_actions_are_scoped_to_the_right_clicked_source() {
     p.dispatch(Action::Key("Escape".into()));
     p.dispatch(Action::Pointer(0.85, 103. / 540.));
     p.dispatch(Action::Key("Ctrl+A".into()));
+    assert_eq!(p.menu.marked.len(), 4);
     p.dispatch(Action::Surface(Context, 0.85, 205. / 540.));
     assert_eq!(p.rows()[0].label, "从播放列表移除");
     p.dispatch(Action::Pointer(0.85, 60. / 540.));

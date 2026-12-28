@@ -150,9 +150,9 @@ def check_panels(name, win, props, snap):
         return main and order == child
 
     wait(lambda: snap("root"), lambda image: menus_visible(image, False))
-    xdo("mousemove", "--window", win.id, 900, 205 if name == "cpp" else 155)
+    xdo("mousemove", "--window", win.id, 900, 205)
     wait(lambda: snap("order"), lambda image: menus_visible(image, True))
-    xdo("mousemove", "--window", win.id, 600, 270 if name == "cpp" else 223, "sleep", ".2", "click", 1)
+    xdo("mousemove", "--window", win.id, 600, 270, "sleep", ".2", "click", 1)
     wait(lambda: props.Get(interface, "LoopStatus"), lambda v: v == "Playlist")
     print(name, "快捷键说明滚动、底栏拦截、悬停展开子菜单、切换列表循环通过", flush=True)
 
@@ -340,6 +340,57 @@ def check_launch(name, exe, player, props, status, win, clips, snap):
     print(name, "桌面标识、恢复窗口、曲目标识、帮助窗口期间延迟打开及单实例转发通过", flush=True)
 
 
+def check_interaction(name, win, player, props, status, snap):
+    def click(x, y, button=1):
+        xdo("mousemove", "--window", win.id, x, y, "sleep", ".16", "click", button)
+        sleep(.25)
+
+    def current():
+        return props.Get(interface, "Metadata")["mpris:trackid"]
+
+    def paused():
+        check(status() == "Paused" and current() == track, f"{name} 意外换片或改变播放状态")
+
+    track = current()
+    volume = props.Get(interface, "Volume")
+    click(500, 310, 4)
+    check(props.Get(interface, "Volume") == volume, f"{name} 画面滚轮改变音量")
+    xdo("key", "m")
+    sleep(.2)
+    check(props.Get(interface, "Volume") == volume, f"{name} M 改变音量")
+    click(931, 615)
+    snap("outside-menu")
+    click(500, 615)
+    paused()
+    click(76, 615)
+    snap("speed")
+    xdo("key", "--delay", 120, "Down", "Return")
+    wait(lambda: props.Get(interface, "Rate"), lambda r: r == .5)
+    props.Set(interface, "Rate", dbus.Double(1.))
+    wait(lambda: props.Get(interface, "Rate"), lambda r: r == 1.)
+    open_help(win)
+    before = wait(lambda: snap("help"), lambda image: max(image.getpixel((555, 300))) < 55)
+    xdo("key", "Next")
+    after = snap("help-next")
+    table = (260, 170, 735, 500)
+    check(not ImageChops.difference(before.crop(table), after.crop(table)).getbbox(),
+          f"{name} PageDown 改变了无焦点帮助表")
+    player.Next()
+    sleep(.25)
+    paused()
+    player.Stop()
+    sleep(.25)
+    paused()
+    xdo("key", "Escape")
+    sleep(.3)
+    player.SetPosition(track, 35_000_000)
+    wait(lambda: props.Get(interface, "Position"), lambda t: abs(t - 35_000_000) < 50_000)
+    xdo("key", "Right")
+    wait(lambda: props.Get(interface, "Position"), lambda t: abs(t - 39_000_000) < 50_000)
+    paused()
+    print(name, "菜单外点击、画面滚轮、倍速首项、帮助模态、片尾跳转通过", flush=True)
+
+
 def check_mpris(name, player, props, status):
     from statistics import linear_regression
     from gi.repository import GLib
@@ -421,6 +472,9 @@ def check_mpris(name, player, props, status):
 
 def capture(folder, name, screen, bus, clips, mode=None):
     qt = name == "cpp"
+    config = folder / "XDG_CONFIG_HOME" / name
+    config.mkdir(mode=0o700)
+    os.environ["XDG_CONFIG_HOME"] = str(config)
     target = Path(os.getenv("CARGO_TARGET_DIR", "target"))
     exe = os.getenv("VP_CPP_PLAYER", "build/VideoPlayer") if qt else target / "debug" / f"player-{name}"
     dest = service if qt else service + "_" + name.replace("-", "_")
@@ -448,7 +502,7 @@ def capture(folder, name, screen, bus, clips, mode=None):
         def window():
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
             if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "VideoPlayer")
+                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return max((screen.create_resource_object("window", int(v)) for v in ids),
                        key=lambda w: w.get_geometry().width, default=None)
 
@@ -478,7 +532,9 @@ def capture(folder, name, screen, bus, clips, mode=None):
             return image
 
         if mode:
-            if mode == "close":
+            if mode == "interaction":
+                check_interaction(name, win, player, props, status, snap)
+            elif mode == "close":
                 check_close(name, bus, dest, props, status, window)
             elif mode == "audio":
                 image = snap("audio")
@@ -520,10 +576,7 @@ def capture(folder, name, screen, bus, clips, mode=None):
         xdo("key", "ctrl+i")
         snap("info")
         xdo("key", "ctrl+i")
-        if qt:
-            xdo("mousemove", "--window", win.id, 931, 615, "click", 1)
-        else:
-            xdo("key", "F10")
+        xdo("mousemove", "--window", win.id, 931, 615, "click", 1)
         snap("menu")
         xdo("key", "Escape")
         sleep(.25)
@@ -539,15 +592,9 @@ def capture(folder, name, screen, bus, clips, mode=None):
         band = loop.crop((450, 555, 580, 566))
         check(sum(g > r + 60 and g > b + 25 for r, g, b in band.getdata()) >= band.width,
               f"{name} 进度条上方缺少 A–B 循环区间")
-        if qt:
-            xdo("mousemove", "--window", win.id, 885, 615, "click", 1)
-        else:
-            xdo("key", "--delay", 100, "ctrl+p")
+        xdo("mousemove", "--window", win.id, 885, 615, "click", 1)
         snap("list")
-        if qt:
-            xdo("click", 1)
-        else:
-            xdo("key", "Escape")
+        xdo("click", 1)
         sleep(.25)
         xdo("key", "f")
         wait(lambda: bool(props.Get("org.mpris.MediaPlayer2", "Fullscreen")))
@@ -625,6 +672,8 @@ def run(folder, names, mode=None):
                 if not capture(folder, name, screen, bus, clips, mode):
                     failed.append(name)
             except (RuntimeError, sp.TimeoutExpired, dbus.DBusException) as error:
+                import traceback
+                traceback.print_exc()
                 print(name, error, flush=True)
                 failed.append(name)
         check(not failed, f"检查未通过 {failed}")
@@ -645,6 +694,7 @@ if __name__ == "__main__":
     modes.add_argument("--volume", dest="mode", action="store_const", const="volume", help="检查音量拖动、静音和增益")
     modes.add_argument("--drop", dest="mode", action="store_const", const="drop", help="检查 X11 拖放追加和播放顺序")
     modes.add_argument("--launch", dest="mode", action="store_const", const="launch", help="检查桌面曲目标识、激活和延迟打开")
+    modes.add_argument("--interaction", dest="mode", action="store_const", const="interaction", help="用 Qt 操作检查菜单、帮助、滚轮与片尾跳转")
     modes.add_argument("--mpris", dest="mode", action="store_const", const="mpris", help="检查桌面控制、通知和实际倍速")
     parser.add_argument("names", nargs="*", help="要检查的前端，默认全部")
     args = parser.parse_args()

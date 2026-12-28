@@ -1,6 +1,6 @@
 mod ass;
 pub(crate) mod placement;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 use std::{
     fs::File,
@@ -11,15 +11,30 @@ use tempfile::NamedTempFile;
 
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
+fn contains_srt_cue(text: &str) -> bool {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some((a, b)) = line.split_once("-->")
+            && let Some(start) = ass::timestamp(a)
+            && let Some(end) = b.split_whitespace().next().and_then(ass::timestamp)
+            && end > start
+            && lines.peek().is_some_and(|line| !line.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 播放管道异步读取字幕，临时文件必须保留到会话结束。
 pub struct ExternalSubtitle {
     pub original: PathBuf,
     normalized: Option<NamedTempFile>,
 }
 impl ExternalSubtitle {
-    pub fn open(original: PathBuf) -> Result<Self> {
+    fn decode(original: &Path) -> Result<(String, bool)> {
         let mut bytes = vec![];
-        File::open(&original)?
+        File::open(original)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= MAX_BYTES, "字幕文件超过 20 MiB");
@@ -32,21 +47,38 @@ impl ExternalSubtitle {
         });
         let text = encoding
             .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
-            .context("字幕编码无效")?;
-        let ext = crate::library::extension(&original);
+            .unwrap_or_else(|| {
+                let (text, _) = GB18030.decode_without_bom_handling(&bytes);
+                text.replace('\u{fffd}', "?").into()
+            });
         ensure!(!text.contains('\0'), "字幕格式无效");
+        let normalize = encoding != UTF_8 || skip != 0 || text.len() <= 128;
+        Ok((text.into_owned(), normalize))
+    }
+
+    pub fn valid(path: &Path) -> bool {
+        let Ok((text, _)) = Self::decode(path) else {
+            return false;
+        };
+        match crate::library::extension(path).as_str() {
+            "ass" | "ssa" => ass::has_dialogue(&text),
+            "srt" => contains_srt_cue(&text),
+            _ => false,
+        }
+    }
+
+    pub fn open(original: PathBuf) -> Result<Self> {
+        let (text, normalize) = Self::decode(&original)?;
+        let ext = crate::library::extension(&original);
         if matches!(ext.as_str(), "ass" | "ssa") {
             return Ok(Self {
                 original,
                 normalized: Some(ass::mux(&text, &ext)?),
             });
         }
-        ensure!(
-            matches!(ext.as_str(), "srt" | "vtt") && text.contains("-->"),
-            "字幕格式无效"
-        );
+        ensure!(ext == "srt" && contains_srt_cue(&text), "字幕格式无效");
         // GStreamer 1.20 的 typefind 要读取超过 128 字节才能识别短 SRT。
-        let normalized = if encoding != UTF_8 || skip != 0 || text.len() <= 128 {
+        let normalized = if normalize {
             let mut file = tempfile::Builder::new()
                 .suffix(&format!(".{ext}"))
                 .tempfile()?;
@@ -95,7 +127,16 @@ mod tests {
             assert!(!temp.exists());
             assert_eq!(bytes, std::fs::read(&source).unwrap());
         }
-        std::fs::write(&source, b"invalid").unwrap();
-        assert!(ExternalSubtitle::open(source).is_err());
+        std::fs::write(&source, b"1\n00:00:01,000 --> 00:00:02,000\na\xffb\n").unwrap();
+        let sub = ExternalSubtitle::open(source.clone()).unwrap();
+        assert!(std::fs::read_to_string(sub.path()).unwrap().contains("a?b"));
+        for invalid in [
+            "invalid",
+            "time --> time\ntext",
+            "00:00:01,000 --> 00:00:02,000\n\n",
+        ] {
+            std::fs::write(&source, invalid).unwrap();
+            assert!(ExternalSubtitle::open(source.clone()).is_err());
+        }
     }
 }

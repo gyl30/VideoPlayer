@@ -18,6 +18,8 @@ const ROOT: NodeId = NodeId(0);
 const POSITION: NodeId = NodeId(1);
 const VOLUME: NodeId = NodeId(2);
 const WINDOW: u64 = 3;
+const HELP_CLOSE: NodeId = NodeId(99);
+const ROWS: u64 = 100;
 const TOOLBAR: u64 = WINDOW + BUTTONS.len() as u64;
 
 fn slider_step(id: NodeId) -> f64 {
@@ -89,6 +91,9 @@ impl Bridge {
                 *max != maximized
                     || state.title != old.title
                     || state.accessible_text != old.accessible_text
+                    || state.accessible_rows != old.accessible_rows
+                    || state.help_open != old.help_open
+                    || state.playlist_open != old.playlist_open
                     || state.can_seek != old.can_seek
                     || progress(state) != progress(old)
                     || state.toolbar_changed(old)
@@ -164,6 +169,35 @@ fn tree(state: &State, maximized: Option<bool>) -> TreeUpdate {
         }
         push(id, button(control.label(state), control.enabled(state)));
     }
+    if state.help_open {
+        push(HELP_CLOSE, button("关闭快捷键说明", true));
+        focus = HELP_CLOSE;
+    }
+    for row in &state.accessible_rows {
+        let id = NodeId(ROWS + row.index as u64);
+        let mut node = Node::new(if state.help_open {
+            Role::Label
+        } else if state.playlist_open {
+            Role::ListItem
+        } else {
+            Role::MenuItem
+        });
+        if state.help_open {
+            node.set_value(row.label.as_str());
+        } else {
+            node.set_label(row.label.as_str());
+            node.set_selected(row.selected);
+            if row.enabled {
+                node.add_action(Action::Click);
+            } else {
+                node.set_disabled();
+            }
+        }
+        if row.focused {
+            focus = id;
+        }
+        push(id, node);
+    }
     nodes.push((ROOT, root));
     TreeUpdate {
         nodes,
@@ -179,6 +213,19 @@ fn command(req: ActionRequest, state: &State, maximized: Option<bool>) -> Option
     }
     let id = req.target_node;
     if req.action == Action::Click {
+        if state.help_open {
+            return (id == HELP_CLOSE).then_some(Command::Player(PlayerAction::Help));
+        }
+        if id.0 >= ROWS {
+            let index = usize::try_from(id.0 - ROWS).ok()?;
+            let row = state
+                .accessible_rows
+                .iter()
+                .find(|row| row.index == index)?;
+            return row
+                .enabled
+                .then(|| Command::Player(PlayerAction::ActivateRow(index, row.label.clone())));
+        }
         if id.0 >= TOOLBAR {
             let control = controls().nth(usize::try_from(id.0 - TOOLBAR).ok()?)?;
             return control

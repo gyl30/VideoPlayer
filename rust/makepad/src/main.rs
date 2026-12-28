@@ -32,7 +32,7 @@ live_design! {
     }
 
     Tool = <View> {
-        width: 34, height: 36, flow: Overlay, align: {x:0.5, y:0.5}
+        width: 38, height: 36, flow: Overlay, align: {x:0.5, y:0.5}
         hit = <Control> {}
         glyph = <Image> {width:20, height:20, fit:Stretch}
     }
@@ -90,28 +90,28 @@ live_design! {
                             }
                             <View> {
                                 width: Fill, height: 36, flow: Right
-                                padding: {left: 12, right: 12}
+                                padding: {left: 4, right: 4}
                                 <View> {
-                                    width: Fill, height: 36, flow: Right, spacing: 2, align:{y:0.5}
+                                    width: Fill, height: 36, flow: Right, spacing: 4, align:{y:0.5}
                                     stop = <Tool> {}
-                                    speed = <Tool> {width:54, glyph={visible:false}}
-                                    mute = <Tool> {}
+                                    speed = <Tool> {width:58, glyph={visible:false}}
+                                    mute = <Tool> {width:32}
                                     volume = <Track> {width: 72}
                                 }
                                 <View> {
-                                    width: Fit, height: 36, flow: Right, spacing: 2
+                                    width: Fit, height: 36, flow: Right, spacing: 4
                                     previous = <Tool> {}
                                     back = <Tool> {}
-                                    play = <Tool> {width:50}
+                                    play = <Tool> {width:52}
                                     forward = <Tool> {}
                                     next = <Tool> {}
                                 }
                                 <View> {
-                                    width: Fill, height: 36, flow: Right, spacing: 2, align:{x:1.0}
-                                    open = <Tool> {}
-                                    playlist = <Tool> {}
-                                    menu = <Tool> {}
-                                    toggle_fullscreen = <Tool> {}
+                                    width: Fill, height: 36, flow: Right, spacing: 4, align:{x:1.0}
+                                    open = <Tool> {width:40}
+                                    playlist = <Tool> {width:40}
+                                    menu = <Tool> {width:40}
+                                    toggle_fullscreen = <Tool> {width:40}
                                 }
                             }
                         }
@@ -272,7 +272,15 @@ impl AppMain for App {
                     || self.fullscreen
                     || s.abs.y >= f64::from(title::Layout::for_theme(&self.theme).height) =>
             {
-                self.player.dispatch(Command::Scroll(-s.scroll.y));
+                let state = self.player.state();
+                if state.controls
+                    && !state.compact
+                    && self.ui.view(id!(volume)).area().rect(cx).contains(s.abs)
+                {
+                    self.player.dispatch(Command::VolumeStep(-s.scroll.y));
+                } else {
+                    self.player.dispatch(Command::Scroll(-s.scroll.y));
+                }
             }
             #[cfg(not(target_os = "linux"))]
             Event::Drag(drag) => {
@@ -566,7 +574,7 @@ impl App {
                 return;
             };
             if self.title.is_empty() {
-                self.player.attach_x11_window(Some(id));
+                self.player.attach_x11_window_with_minimum(id);
                 match xdnd::Target::new(id) {
                     Ok(target) => self.drop_target = Some(target),
                     Err(error) => eprintln!("初始化拖放失败 {error}"),

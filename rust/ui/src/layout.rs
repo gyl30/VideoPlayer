@@ -2,10 +2,16 @@
 pub const COMPACT_WIDTH: u32 = 680;
 pub const BAR_HEIGHT: u32 = 96;
 pub const TIME_GUTTER: u32 = 84;
-pub const MIN_WIDTH: u32 = 500;
+pub const MIN_WIDTH: u32 = 680;
+pub const MIN_HEIGHT: u32 = 420;
 /// 输入法候选框跟随右侧名称面板的首行，避开 44px 标题栏。
 pub fn name_input_origin(width: f64) -> (f64, f64) {
     ((width - 340.).max(0.) + 16., 44.)
+}
+
+pub fn volume_hit(x: f64, from_bottom: f64) -> bool {
+    let left = TOOL_PADDING + group_width(&crate::TOOLS) + GAP;
+    (left as f64..(left + VOLUME_WIDTH) as f64).contains(&x) && (25. ..45.).contains(&from_bottom)
 }
 
 pub fn volume_at(x: f64, width: f64) -> u32 {
@@ -22,7 +28,8 @@ pub fn seek_fraction(x: f64, width: f64) -> f64 {
 use crate::{Control, GROUPS};
 
 pub const PADDING: u32 = 12;
-pub const GAP: u32 = 2;
+pub const TOOL_PADDING: u32 = 4;
+pub const GAP: u32 = 4;
 pub const VOLUME_WIDTH: u32 = 72;
 pub fn group_width(group: &[Control]) -> u32 {
     group
@@ -33,8 +40,8 @@ pub fn group_width(group: &[Control]) -> u32 {
 }
 /// 自绘端的按钮位置，和原生布局一样，左右贴边、中间居中。
 pub fn positions(width: u32) -> impl Iterator<Item = (Control, u32)> {
-    let left = PADDING;
-    let right = width.saturating_sub(PADDING + group_width(GROUPS[2]));
+    let left = TOOL_PADDING;
+    let right = width.saturating_sub(TOOL_PADDING + group_width(GROUPS[2]));
     let center = (width.saturating_sub(group_width(GROUPS[1])) / 2)
         .min(right.saturating_sub(GAP + group_width(GROUPS[1])));
     GROUPS
@@ -71,7 +78,7 @@ mod tests {
     #[test]
     fn toolbar_fits_without_overlap() {
         for width in [MIN_WIDTH, 640, COMPACT_WIDTH - 1, COMPACT_WIDTH, 860, 1000] {
-            let mut end = PADDING;
+            let mut end = TOOL_PADDING;
             for (c, x) in positions(width) {
                 assert!(x >= end, "{c:?} at {width}");
                 end = x + c.width() + GAP;
@@ -79,7 +86,7 @@ mod tests {
                     end += VOLUME_WIDTH + GAP;
                 }
             }
-            assert_eq!(end - GAP, width - PADDING);
+            assert_eq!(end - GAP, width - TOOL_PADDING);
             assert_eq!(seek_fraction(width as f64 / 2., width as f64), 0.5);
             assert_eq!(seek_fraction(0., width as f64), 0.);
             assert_eq!(seek_fraction(width as f64, width as f64), 1.);

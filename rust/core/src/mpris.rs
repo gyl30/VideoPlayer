@@ -16,13 +16,12 @@ use zbus::{
 const OBJECT: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-const SAVER: &str = "org.freedesktop.ScreenSaver";
 
 fn track_id(path: &Path) -> OwnedObjectPath {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    path.hash(&mut hash);
-    OwnedObjectPath::try_from(format!("/VideoPlayer/track/{:x}", hash.finish())).unwrap()
+    use gst::glib::{ChecksumType, compute_checksum_for_data};
+    let id = compute_checksum_for_data(ChecksumType::Sha1, path.to_string_lossy().as_bytes())
+        .expect("GLib supports SHA-1");
+    OwnedObjectPath::try_from(format!("/VideoPlayer/track/{id}")).unwrap()
 }
 
 fn micros(seconds: f64) -> i64 {
@@ -33,7 +32,6 @@ fn micros(seconds: f64) -> i64 {
 struct Snapshot {
     paused: bool,
     fullscreen: bool,
-    video: bool,
     next: bool,
     previous: bool,
     volume: f64,
@@ -138,10 +136,15 @@ impl Remote {
     fn state(&self) -> Snapshot {
         self.snapshot.lock().unwrap().0.clone()
     }
-    fn send(&self, r: Request) {
-        let _ = self.tx.try_send(r);
+    fn send(&self, r: Request) -> zbus::fdo::Result<()> {
+        self.tx.try_send(r).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => {
+                zbus::fdo::Error::LimitsExceeded("播放命令队列已满".into())
+            }
+            mpsc::TrySendError::Disconnected(_) => zbus::fdo::Error::Failed("播放器已关闭".into()),
+        })
     }
-    fn command(&self, a: Action) {
+    fn command(&self, a: Action) -> zbus::fdo::Result<()> {
         self.send(Request::Action(a))
     }
 }
@@ -168,10 +171,10 @@ impl Root {
     fn can_raise(&self) -> bool {
         true
     }
-    fn raise(&self) {
+    fn raise(&self) -> zbus::fdo::Result<()> {
         self.remote.send(Request::Window(WindowRequest::Raise))
     }
-    fn quit(&self) {
+    fn quit(&self) -> zbus::fdo::Result<()> {
         self.remote.send(Request::Window(WindowRequest::Quit))
     }
     #[zbus(property)]
@@ -183,7 +186,7 @@ impl Root {
         self.remote.state().fullscreen
     }
     #[zbus(property)]
-    fn set_fullscreen(&self, v: bool) {
+    fn set_fullscreen(&self, v: bool) -> zbus::fdo::Result<()> {
         self.remote.send(Request::Fullscreen(v))
     }
     #[zbus(property)]
@@ -204,43 +207,43 @@ impl Root {
             "video/mpeg",
             "audio/mpeg",
             "audio/flac",
-            "audio/ogg",
         ]
     }
 }
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Remote {
-    fn next(&self) {
+    fn next(&self) -> zbus::fdo::Result<()> {
         self.command(Action::Next)
     }
-    fn previous(&self) {
+    fn previous(&self) -> zbus::fdo::Result<()> {
         self.command(Action::Previous)
     }
-    fn play_pause(&self) {
+    fn play_pause(&self) -> zbus::fdo::Result<()> {
         self.command(Action::Toggle)
     }
-    fn play(&self) {
+    fn play(&self) -> zbus::fdo::Result<()> {
         self.command(Action::Play)
     }
-    fn pause(&self) {
+    fn pause(&self) -> zbus::fdo::Result<()> {
         self.command(Action::Pause)
     }
-    fn stop(&self) {
+    fn stop(&self) -> zbus::fdo::Result<()> {
         self.command(Action::Stop)
     }
-    fn seek(&self, offset: i64) {
+    fn seek(&self, offset: i64) -> zbus::fdo::Result<()> {
         self.send(Request::Seek(offset))
     }
-    fn set_position(&self, track_id: OwnedObjectPath, position: i64) {
+    fn set_position(&self, track_id: OwnedObjectPath, position: i64) -> zbus::fdo::Result<()> {
         self.send(Request::SetPosition(track_id, position))
     }
-    fn open_uri(&self, uri: &str) {
+    fn open_uri(&self, uri: &str) -> zbus::fdo::Result<()> {
         if let Ok(u) = url::Url::parse(uri)
             && u.scheme() == "file"
             && let Ok(path) = u.to_file_path()
         {
-            self.send(Request::Open(path))
+            self.send(Request::Open(path))?
         }
+        Ok(())
     }
     #[zbus(signal)]
     async fn seeked(
@@ -256,12 +259,12 @@ impl Remote {
         self.state().mode()
     }
     #[zbus(property)]
-    fn set_loop_status(&self, v: &str) {
+    fn set_loop_status(&self, v: &str) -> zbus::fdo::Result<()> {
         self.send(Request::Order(match v {
             "Playlist" => Order::All,
             "Track" => Order::One,
             "None" => Order::Sequential,
-            _ => return,
+            _ => return Ok(()),
         }))
     }
     #[zbus(property(emits_changed_signal = "false"))]
@@ -269,14 +272,15 @@ impl Remote {
         self.state().rate
     }
     #[zbus(property)]
-    fn set_rate(&self, r: f64) {
+    fn set_rate(&self, r: f64) -> zbus::fdo::Result<()> {
         if r == 0. {
-            self.pause()
+            self.pause()?
         } else if r > 0. {
             self.send(Request::Rate(
                 r.clamp(self.minimum_rate(), self.maximum_rate()),
-            ))
+            ))?
         }
+        Ok(())
     }
     #[zbus(property)]
     fn minimum_rate(&self) -> f64 {
@@ -291,7 +295,7 @@ impl Remote {
         self.state().shuffle()
     }
     #[zbus(property)]
-    fn set_shuffle(&self, v: bool) {
+    fn set_shuffle(&self, v: bool) -> zbus::fdo::Result<()> {
         self.send(Request::Shuffle(v))
     }
     #[zbus(property)]
@@ -303,10 +307,11 @@ impl Remote {
         self.state().volume
     }
     #[zbus(property)]
-    fn set_volume(&self, v: f64) {
+    fn set_volume(&self, v: f64) -> zbus::fdo::Result<()> {
         if !v.is_nan() {
-            self.command(Action::Volume((v * 100.).round() as u32))
+            self.command(Action::Volume((v * 100.).round() as u32))?
         }
+        Ok(())
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {
@@ -342,7 +347,6 @@ pub struct Service {
     connection: Connection,
     remote: Remote,
     requests: Receiver<Request>,
-    inhibit: mpsc::Sender<bool>,
 }
 impl Service {
     pub fn new(id: &str) -> zbus::Result<Self> {
@@ -361,7 +365,7 @@ impl Service {
             desktop_entry: if installed {
                 desktop_entry
             } else {
-                String::new()
+                "VideoPlayer".into()
             },
         };
         let connection = Builder::session()?
@@ -372,45 +376,10 @@ impl Service {
             .serve_at(OBJECT, root)?
             .serve_at(OBJECT, remote.clone())?
             .build()?;
-        let (inhibit, rx) = mpsc::channel();
-        let bus = connection.clone();
-        std::thread::spawn(move || {
-            let mut cookie: Option<u32> = None;
-            let call = |method: &str, body: &(u32,)| {
-                bus.call_method(
-                    Some(SAVER),
-                    "/org/freedesktop/ScreenSaver",
-                    Some(SAVER),
-                    method,
-                    body,
-                )
-            };
-            while let Ok(active) = rx.recv() {
-                let active = rx.try_iter().last().unwrap_or(active);
-                if active && cookie.is_none() {
-                    cookie = bus
-                        .call_method(
-                            Some(SAVER),
-                            "/org/freedesktop/ScreenSaver",
-                            Some(SAVER),
-                            "Inhibit",
-                            &("VideoPlayer", "正在播放视频"),
-                        )
-                        .ok()
-                        .and_then(|m| m.body().deserialize().ok());
-                } else if !active && let Some(id) = cookie.take() {
-                    let _ = call("UnInhibit", &(id,));
-                }
-            }
-            if let Some(id) = cookie {
-                let _ = call("UnInhibit", &(id,));
-            }
-        });
         Ok(Self {
             connection,
             remote,
             requests,
-            inhibit,
         })
     }
     pub fn seeked(&self, t: f64) {
@@ -426,7 +395,6 @@ impl Service {
         let new = Snapshot {
             paused: s.paused,
             fullscreen: s.fullscreen,
-            video: p.has_video() && !s.paused,
             next: s.can_next,
             previous: s.can_previous,
             volume: s.volume as f64 / 100.,
@@ -442,9 +410,6 @@ impl Service {
         }
         let prev = std::mem::replace(&mut lock.0, new.clone());
         drop(lock);
-        if new.video != prev.video {
-            let _ = self.inhibit.send(new.video);
-        }
         if new.fullscreen != prev.fullscreen {
             self.notify(ROOT, HashMap::from([("Fullscreen", new.fullscreen.into())]));
         }
@@ -486,11 +451,11 @@ impl Player {
                         self.window_request = Some(command)
                     }
                 }
-                Request::Action(a) => self.handle_action(a),
+                Request::Action(a) => self.desktop_command(a),
                 Request::Open(path) => self.receive_launch(vec![path]),
                 Request::Fullscreen(value) => {
                     if self.state.fullscreen != value {
-                        self.handle_action(Action::Fullscreen)
+                        self.desktop_command(Action::Fullscreen)
                     }
                 }
                 Request::Order(order) => self.set_remote_order(order),
@@ -508,7 +473,7 @@ impl Player {
                     let (pos, dur) = self.times();
                     let t = pos + us as f64 / 1e6;
                     if dur > 0. && t > dur {
-                        self.handle_action(Action::Next)
+                        self.desktop_command(Action::Next)
                     } else {
                         self.seek(t.max(0.))
                     }

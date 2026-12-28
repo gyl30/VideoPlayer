@@ -30,8 +30,19 @@ impl Timeline {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccessibleRow {
+    pub index: usize,
+    pub label: String,
+    pub selected: bool,
+    pub enabled: bool,
+    pub focused: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
 pub struct State {
+    #[serde(skip)]
+    pub accessible_rows: Vec<AccessibleRow>,
     pub timeline: Timeline,
     pub playlist_open: bool,
     pub accessible_text: String,
@@ -74,9 +85,9 @@ impl State {
 
     pub fn window_title(&self) -> String {
         if self.title.is_empty() {
-            "VideoPlayer · 视频播放器".into()
+            "视频播放器".into()
         } else {
-            format!("{} - VideoPlayer", self.title)
+            format!("{} - 视频播放器", self.title)
         }
     }
     pub fn times(&self) -> (&str, &str) {

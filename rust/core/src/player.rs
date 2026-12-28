@@ -18,7 +18,7 @@ use std::{
 };
 
 fn rate_label(rate: f64) -> String {
-    format!("{}×", (rate * 100.).round() / 100.)
+    format!("{}x", (rate * 100.).round() / 100.)
 }
 
 pub fn clock(seconds: f64) -> String {
@@ -54,6 +54,7 @@ pub struct Player {
     pub(crate) fit: usize,
     pub(crate) ab: Loop,
     pub(crate) hint: Option<(String, Instant)>,
+    pub(crate) hint_pointer: Option<(i16, i16)>,
     pub(crate) dirty: bool,
     pub(crate) preview: Preview,
     pub(crate) size: (u32, u32),
@@ -62,14 +63,16 @@ pub struct Player {
     pub(crate) window_request: Option<crate::WindowRequest>,
     dialog: Option<mpsc::Receiver<picker::Selection>>,
     pending_launches: Vec<Vec<PathBuf>>,
+    pending_launch_bytes: usize,
     pub(crate) interaction: interaction::Interaction,
     last_motion: Instant,
     volume_before_mute: u32,
     volume_changed: Option<Instant>,
-    last_save: Instant,
+    saved_second: u64,
+    deferred_seek: Option<(f64, Instant)>,
     start_at: StartFrom,
     keep_bookmark: bool,
-    failures: usize,
+    auto_attempt: usize,
 }
 
 impl Player {
@@ -105,21 +108,24 @@ impl Player {
             fit: 0,
             ab: Loop::Off,
             hint: None,
+            hint_pointer: None,
             dirty: true,
             preview: Preview::default(),
             size: (960, 540),
             dialog: None,
             pending_launches: Vec::new(),
+            pending_launch_bytes: 0,
             interaction: Default::default(),
             last_motion: Instant::now(),
             volume_before_mute: library::DEFAULT_VOLUME,
             volume_changed: None,
-            last_save: Instant::now(),
+            saved_second: 0,
+            deferred_seek: None,
             start_at: StartFrom::Beginning,
             keep_bookmark: false,
-            failures: 0,
+            auto_attempt: 0,
         };
-        p.open_files(paths);
+        p.open_media(paths);
         p.sync();
         p
     }
@@ -215,14 +221,19 @@ impl Player {
         state.volume = self.lib.volume;
         state.theme.clone_from(&self.lib.theme);
         state.rate = rate_label(self.lib.rate());
-        state.controls = !state.fullscreen
+        let visible = !state.fullscreen
             || self.last_motion.elapsed() < Duration::from_secs(3)
-            || self.menu.panel != Panel::Closed
+            || !matches!(self.menu.panel, Panel::Closed | Panel::List)
             || state.focus.is_some()
             || self.interaction.controls_hover
             || self.interaction.controls_focus
             || self.interaction.scrub.is_some();
+        self.dirty |= state.controls != visible;
+        state.controls = visible;
         state.editing = editing;
+    }
+    pub(crate) fn source_has_video(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::has_video)
     }
     pub(crate) fn has_video(&self) -> bool {
         !self.opts.audio_only && self.session.as_ref().is_some_and(|s| s.picture.is_some())
@@ -230,11 +241,17 @@ impl Player {
     pub(crate) fn times(&self) -> (f64, f64) {
         self.session
             .as_ref()
-            .map(|s| (s.position, s.duration))
+            .map(|s| {
+                (
+                    self.deferred_seek.map_or(s.position, |(t, _)| t),
+                    s.duration,
+                )
+            })
             .unwrap_or_default()
     }
     pub(crate) fn toast(&mut self, text: impl Into<String>) {
         self.hint = Some((text.into(), Instant::now()));
+        self.hint_pointer = None;
         self.dirty = true;
     }
     fn update_progress(&mut self) -> bool {
@@ -247,8 +264,9 @@ impl Player {
         }
         self.keep_bookmark = false;
         let positions = &mut self.lib.lists[i].positions;
-        let pos = s.position as u64;
-        if finished || pos == 0 {
+        let pos = if finished { 0 } else { s.position as u64 };
+        self.saved_second = pos;
+        if pos == 0 {
             positions.remove(&s.path).is_some()
         } else {
             positions.insert(s.path.clone(), pos) != Some(pos)
@@ -263,7 +281,6 @@ impl Player {
             eprintln!("保存失败 {e}")
         }
         self.volume_changed = None;
-        self.last_save = Instant::now();
     }
     fn open_files(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
@@ -271,7 +288,7 @@ impl Player {
         }
         if paths.len() == 1 && library::SUBS.contains(&library::extension(&paths[0]).as_str()) {
             if let Some(path) = paths[0].canonicalize().ok().filter(|p| p.is_file())
-                && self.session.as_ref().is_some_and(|s| s.picture.is_some())
+                && self.source_has_video()
             {
                 self.reload(Some(path));
             } else {
@@ -279,8 +296,10 @@ impl Player {
             }
             return;
         }
+        self.open_media(paths)
+    }
+    fn open_media(&mut self, paths: Vec<PathBuf>) {
         let Some(index) = self.lib.list_mut().add(library::collect(paths)) else {
-            self.toast("未找到支持的媒体文件");
             return;
         };
         self.menu = Default::default();
@@ -290,6 +309,9 @@ impl Player {
         self.menu.rows_cache = None;
         self.save();
         self.session = None;
+        self.saved_second = 0;
+        self.deferred_seek = None;
+        self.auto_attempt = 0;
         self.subtitle_files.clear();
         self.hint = None;
         if self.playing_list.take().is_some() {
@@ -328,8 +350,7 @@ impl Player {
         self.opts.audio_delay = 0;
         self.start_at = start_at;
         self.keep_bookmark = false;
-        self.subtitle_files = library::subtitles(&path);
-        let mut candidates = self.subtitle_files.clone();
+        let mut candidates = library::subtitles(&path);
         candidates.sort_by_cached_key(|file| {
             let label = TrackLabel::external(&path, file);
             std::cmp::Reverse((
@@ -337,9 +358,17 @@ impl Player {
                 label.preference(&self.lib.sub_language, &self.lib.sub_name),
             ))
         });
-        let sub = candidates
-            .into_iter()
-            .find_map(|file| ExternalSubtitle::open(file).ok());
+        let mut sub = None;
+        for file in candidates {
+            if sub.is_none() {
+                if let Ok(track) = ExternalSubtitle::open(file) {
+                    self.subtitle_files.push(track.original.clone());
+                    sub = Some(track);
+                }
+            } else if ExternalSubtitle::valid(&file) {
+                self.subtitle_files.push(file);
+            }
+        }
         self.start(path, sub, false);
     }
     pub(crate) fn reload(&mut self, sub: Option<PathBuf>) {
@@ -360,13 +389,14 @@ impl Player {
         } else {
             None
         };
-        if let Some(s) = self.session.take() {
+        if let Some(s) = &mut self.session {
             if s.ready {
                 self.start_at = StartFrom::Restore(s.position);
             }
-            let (path, paused) = (s.path.clone(), s.paused);
-            drop(s);
-            self.start(path, sub, paused);
+            if let Err(e) = s.change_subtitle(sub, &self.lib, &self.opts) {
+                self.stop();
+                self.toast(format!("字幕载入失败  {e}"));
+            }
         }
     }
     fn start(&mut self, path: PathBuf, sub: Option<ExternalSubtitle>, paused: bool) {
@@ -404,12 +434,36 @@ impl Player {
             // EOS 已清除断点，停止旧会话时不要再写回它的进度。
             self.session = None;
         }
-        if let Some((i, row)) = next {
+        let Some((i, mut row)) = next else {
+            if automatic {
+                self.stop();
+            }
+            return;
+        };
+        let mut attempt = self.auto_attempt;
+        loop {
             self.lib.lists[i].selected = row;
-            self.play_selected(i, StartFrom::Beginning)
-        } else if automatic {
-            self.stop()
+            self.play_selected(i, StartFrom::Beginning);
+            if !automatic {
+                return;
+            }
+            attempt += 1;
+            if self.session.is_some() {
+                self.auto_attempt = attempt;
+                return;
+            }
+            if attempt >= 20 {
+                break;
+            }
+            let Some(next) = self.lib.lists[i].adjacent(self.lib.order, true, true) else {
+                break;
+            };
+            if next == row {
+                break;
+            }
+            row = next;
         }
+        self.toast(format!("后续 {attempt} 个媒体文件均无法打开，已停止播放"));
     }
     fn event(&mut self, event: Event) {
         self.menu.rows_cache = None;
@@ -418,7 +472,7 @@ impl Player {
         let Some(s) = &mut self.session else { return };
         match event {
             Event::Ready => {
-                self.failures = 0;
+                self.auto_attempt = 0;
                 if let Some(i) = source {
                     self.lib.history.record(&s.path, self.lib.lists[i].id);
                 }
@@ -448,7 +502,21 @@ impl Player {
                 }
                 self.save();
             }
+            Event::Seeked => {
+                #[cfg(target_os = "linux")]
+                if self.deferred_seek.is_none()
+                    && let Some(service) = &self.desktop.service
+                {
+                    service.seeked(s.position);
+                }
+            }
             Event::End => {
+                if let Some((target, _)) = self.deferred_seek.take() {
+                    match s.request_seek(target, self.lib.rate()) {
+                        Ok(()) => return,
+                        Err(error) => eprintln!("片尾跳转失败 {error}"),
+                    }
+                }
                 if let Loop::Range(a, _) = self.ab {
                     self.seek(a);
                     return;
@@ -478,19 +546,24 @@ impl Player {
                         Ok(false) => {}
                     }
                 }
-                if s.sub.is_some() && !s.ready {
+                if let Some(sub) = &s.sub
+                    && !s.ready
+                {
+                    self.subtitle_files.retain(|file| file != &sub.original);
                     self.reload(None);
                     self.toast(format!("字幕载入失败，已尝试仅打开媒体  {e}"));
                     return;
                 }
-                self.failures += 1;
-                self.toast(format!("播放失败  {e}"));
-                if source.is_some_and(|i| self.failures < self.lib.lists[i].files.len().min(20))
-                    && self.lib.order != Order::One
+                if (1..20).contains(&self.auto_attempt)
+                    && source.is_some_and(|i| self.lib.lists[i].files.len() > 1)
+                    && !matches!(self.lib.order, Order::One | Order::Once)
                 {
-                    self.advance(true, true)
+                    self.advance(true, true);
                 } else {
-                    self.stop()
+                    self.stop();
+                }
+                if self.session.is_none() {
+                    self.toast(format!("播放失败  {e}"));
                 }
             }
         }
@@ -520,18 +593,25 @@ impl Player {
         if let Some(e) = self.session.as_mut().and_then(Session::poll) {
             self.event(e)
         }
+        if let Some((target, deadline)) = self.deferred_seek
+            && now >= deadline
+            && self.session.as_ref().is_some_and(|s| s.ready)
+        {
+            self.seek(target);
+        }
         if let Some(s) = &mut self.session {
-            self.dirty |= s.update_picture() && !self.opts.audio_only;
+            self.dirty |= s.update_picture();
             let playing = !s.paused;
+            let save = playing && self.saved_second.abs_diff(s.position as u64) >= 5;
             if let Loop::Range(a, b) = self.ab
                 && playing
                 && self.interaction.scrub.is_none()
+                && self.deferred_seek.is_none()
                 && s.position >= b
             {
                 self.seek(a)
-            }
-            if playing && self.last_save.elapsed().as_secs() >= 5 {
-                self.save()
+            } else if save && self.update_progress() {
+                self.persist();
             }
         }
         if self
@@ -562,22 +642,30 @@ impl Player {
                 s.layout_text((w, h), display, covered, self.opts.sub_delay, &self.lib);
             }
         }
+        self.desktop
+            .inhibitor
+            .set_active(self.has_video() && !self.state.paused);
         #[cfg(target_os = "linux")]
         if let Some(service) = &self.desktop.service {
             service.refresh(self)
+        }
+    }
+    fn seek_relative(&mut self, target: f64) {
+        if let Some(s) = &self.session {
+            self.deferred_seek = Some((
+                s.bounded_target(target),
+                Instant::now() + Duration::from_millis(180),
+            ));
         }
     }
     pub(crate) fn seek(&mut self, t: f64) {
         if let Some(s) = &mut self.session
             && t.is_finite()
         {
-            if let Err(e) = s.seek(t, self.lib.rate()) {
+            self.deferred_seek = None;
+            if let Err(e) = s.request_seek(t, self.lib.rate()) {
                 self.toast(e.to_string())
             } else {
-                #[cfg(target_os = "linux")]
-                if let Some(service) = &self.desktop.service {
-                    service.seeked(s.position)
-                }
                 if self.update_progress() {
                     self.persist();
                 }
@@ -628,7 +716,7 @@ impl Player {
             return self.toast("当前没有可逐帧查看的视频画面");
         }
         if let Some(s) = &mut self.session
-            && let Err(e) = s.step(forward, self.lib.rate())
+            && let Err(e) = s.step(forward, self.lib.rate(), self.deferred_seek.is_some())
         {
             self.toast(e.to_string())
         }
@@ -706,6 +794,38 @@ impl Player {
     }
     pub fn dispatch(&mut self, a: Action) {
         use Action::*;
+        if self.dialog.is_some()
+            && !matches!(a, ControlsHover(_) | ControlsFocus(_) | Leave | CancelSeek)
+        {
+            return;
+        }
+        if self.menu.panel.is_popup()
+            && matches!(
+                a,
+                OpenMenu
+                    | Previous
+                    | Back
+                    | Toggle
+                    | Forward
+                    | Next
+                    | Stop
+                    | Mute
+                    | Speed
+                    | Playlist
+                    | Menu
+                    | Fullscreen
+                    | Volume(_)
+                    | Scrub(_)
+                    | Seek(_)
+            )
+        {
+            self.show(Panel::Closed);
+            self.sync();
+            return;
+        }
+        if self.text_input() && !matches!(a, Key(_) | Text(_) | Pointer(..)) {
+            return;
+        }
         if self.menu.help.has_native_window() && matches!(a, Surface(..) | Pointer(..) | Scroll(_))
         {
             return;
@@ -731,9 +851,26 @@ impl Player {
         self.handle_action(a)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn desktop_command(&mut self, action: Action) {
+        if (self.dialog.is_some()
+            || matches!(
+                self.menu.panel,
+                Panel::Help | Panel::Name(_) | Panel::Organize | Panel::Delete(_)
+            ))
+            && (matches!(
+                action,
+                Action::Stop | Action::Next | Action::Previous | Action::Fullscreen
+            ) || self.session.is_none() && matches!(action, Action::Play | Action::Toggle))
+        {
+            return;
+        }
+        self.handle_action(action);
+    }
+
     pub(crate) fn handle_action(&mut self, a: Action) {
         use Action::*;
-        if let Scroll(n) = a {
+        if let Scroll(n) | VolumeStep(n) = a {
             if !n.is_finite() || n == 0. {
                 return;
             }
@@ -762,6 +899,7 @@ impl Player {
                 | Leave
                 | Scroll(_)
                 | Pointer(..)
+                | ActivateRow(..)
                 | Key(_)
                 | Surface(..)
                 | ControlsHover(_)
@@ -808,9 +946,22 @@ impl Player {
                 self.preview.clear();
                 self.dirty = true
             }
+            ActivateRow(index, label) => {
+                if let Some(row) = self
+                    .menu
+                    .rows_cache
+                    .as_ref()
+                    .and_then(|rows| rows.get(index))
+                    && row.enabled
+                    && row.label == label
+                {
+                    self.pick(row.choice.clone());
+                }
+            }
             Pointer(x, y) => self.click(x, y),
             Scroll(n) if self.menu.panel != Panel::Closed => self.page(n < 0.),
-            Scroll(n) => self.step_volume(n),
+            Scroll(_) => {}
+            VolumeStep(n) => self.step_volume(n),
             History => self.show(Panel::History),
             Help => self.show(Panel::Help),
             CycleOrder => {
@@ -820,7 +971,7 @@ impl Player {
                     .position(|o| *o == self.lib.order)
                     .unwrap_or_default();
                 self.lib.set_order(orders[(index + 1) % orders.len()]);
-                self.toast(self.lib.order.label());
+                self.toast(format!("播放顺序：{}", self.lib.order.label()));
             }
             Chapter(next) => self.chapter(next),
             ExitFullscreen => self.set_fullscreen(false),
@@ -850,7 +1001,14 @@ impl Player {
                     "字幕已开启"
                 });
             }
-            OnTop => self.state.on_top = !self.state.on_top,
+            OnTop => {
+                self.state.on_top = !self.state.on_top;
+                self.toast(if self.state.on_top {
+                    "窗口已置顶"
+                } else {
+                    "已取消窗口置顶"
+                });
+            }
             Step(forward) => self.step(forward),
             LoopMark => self.mark(),
             Screenshot => self.screenshot(),
@@ -880,8 +1038,8 @@ impl Player {
             Previous => self.advance(false, false),
             Next => self.advance(true, false),
             Stop => self.stop(),
-            Forward => self.seek(t + 15.),
-            Back => self.seek(t - 15.),
+            Forward => self.seek_relative(t + 15.),
+            Back => self.seek_relative(t - 15.),
             Seek(f) if f.is_finite() && d > 0. => self.seek(f.clamp(0., 1.) * d),
             Seek(_) | Hover(_) => {}
             Volume(v) => self.set_volume(v),
@@ -906,16 +1064,31 @@ impl Player {
             Fullscreen => {
                 if self.state.fullscreen || self.has_video() {
                     self.set_fullscreen(!self.state.fullscreen)
+                } else {
+                    self.toast(if self.opts.audio_only {
+                        "仅音频模式下不可全屏"
+                    } else {
+                        "当前媒体没有视频画面"
+                    });
                 }
             }
             Key(k) => self.key(&k),
             Text(s) => {
                 if self.text_input() {
-                    self.menu.draft.extend(
-                        s.chars()
-                            .filter(|c| !c.is_control())
-                            .take(64usize.saturating_sub(self.menu.draft.chars().count())),
-                    );
+                    let mut input = s.chars().filter(|c| !c.is_control()).peekable();
+                    if input.peek().is_some() && std::mem::take(&mut self.menu.select_name) {
+                        self.menu.draft.clear();
+                    }
+                    let mut remaining =
+                        32767usize.saturating_sub(self.menu.draft.encode_utf16().count());
+                    self.menu.draft.extend(input.take_while(|c| {
+                        if c.len_utf16() > remaining {
+                            return false;
+                        }
+                        remaining -= c.len_utf16();
+                        true
+                    }));
+                    self.menu.rows_cache = None;
                     self.dirty = true
                 }
             }

@@ -63,10 +63,17 @@ expect_property() {
     tail -8 "$tmp/$id.log" >&2
     exit 1
 }
+main_window() {
+    if [[ $id == makepad ]]; then
+        xdotool search --onlyvisible --name '视频播放器|VideoPlayer' | tail -1
+    else
+        xdotool search --onlyvisible --pid "$pid" | tail -1
+    fi
+}
 expect_color() {
     local window file="$tmp/$id-$1.png"
     for _ in {1..35}; do
-        window=$(xdotool search --onlyvisible --name 'VideoPlayer' | tail -1 || true)
+        window=$(main_window || true)
         if [[ -n $window ]] && import -window "$window" "$file" 2>/dev/null &&
             [[ $(convert "$file" -gravity center -crop 16x16+0+0 -format "%[fx:mean.$1>0.8&&mean.g<0.2]" info:) == 1 ]]; then
             return
@@ -87,7 +94,7 @@ for id in "$@"; do
     expect_property PlaybackStatus Playing
     expect_color r
     # 首帧可能先于窗口管理器分配焦点。把暂停键发给已经激活的播放器。
-    window=$(xdotool search --onlyvisible --name 'VideoPlayer' | tail -1)
+    window=$(main_window)
     timeout 5 xdotool windowactivate --sync "$window" windowfocus --sync "$window"
     xdotool key --clearmodifiers space
     expect_property PlaybackStatus Paused
@@ -116,12 +123,12 @@ for id in "$@"; do
     timeout 12 env "${flags[@]}" "$app" "$tmp/blue.webm" >>"$tmp/$id.log" 2>&1
     expect_property Metadata blue.webm
     expect_color b
-    window=$(xdotool search --onlyvisible --name 'VideoPlayer' | tail -1)
+    window=$(main_window)
     xdotool windowactivate "$window" windowsize "$window" 500 340
     xdotool mousemove 5 5
     sleep .4
-    # 打开历史，进入清空确认。默认焦点必须是取消，Esc 逐级返回。
-    xdotool key --delay 100 ctrl+h End Return Return Escape
+    # 打开历史，直接清空记录后仍应继续播放。
+    xdotool key --delay 100 ctrl+h End Return
     expect_property PlaybackStatus Playing
     if [[ $id == dioxus || $id == tauri ]]; then
         # 进度条之后是停止按钮。原生按钮应消费 Enter 和空格。
@@ -129,7 +136,7 @@ for id in "$@"; do
             call "$interface.Pause" >/dev/null
             expect_property PlaybackStatus Paused
             sleep .2
-            xdotool key --delay 100 Tab Tab "$key"
+            xdotool mousemove --window "$window" 300 200 click 1 sleep .15 key --delay 100 Tab Tab "$key"
             expect_property PlaybackStatus Stopped
             call "$interface.Play" >/dev/null
             expect_property PlaybackStatus Playing
@@ -139,8 +146,8 @@ for id in "$@"; do
     sleep .35
     import -window "$window" "$tmp/$id-compact.png"
     size=$(identify -format "%wx%h" "$tmp/$id-compact.png")
-    if [[ $size != 500x340 ]]; then echo "$id 缩小窗口后得到 $size" >&2; exit 1; fi
-    xdotool mousemove --window "$window" 470 314 click 1
+    if [[ $size != 680x420 ]]; then echo "$id 缩小窗口后得到 $size" >&2; exit 1; fi
+    xdotool mousemove --window "$window" 655 385 click 1
     expect_property Fullscreen true org.mpris.MediaPlayer2
     xdotool key Escape
     expect_property Fullscreen false org.mpris.MediaPlayer2

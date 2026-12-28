@@ -291,6 +291,9 @@ impl Session {
             let title =
                 (!flags.0 && !cfg!(target_os = "macos")).then(|| panel.maximized.get_untracked());
             match self.access.update(self.player.state(), title) {
+                Some(Accessible::Player(Action::Help)) if self.dialog.is_some() => {
+                    self.player.dispatch(Action::Help)
+                }
                 Some(_) if self.dialog.is_some() => {}
                 Some(Accessible::Player(action)) => self.player.dispatch(action),
                 Some(Accessible::Window(button)) => title::activate(window, button),
@@ -325,10 +328,9 @@ impl Session {
                         if let Some(dialog) = &self.dialog {
                             dialog.refresh(first);
                         } else {
-                            let height =
-                                ui::title::Layout::for_theme(&self.player.state().theme).height;
+                            let title = ui::title::Layout::for_theme(&self.player.state().theme);
                             self.dialog =
-                                Some(dialog::Dialog::open(window, panel.actions, first, height));
+                                Some(dialog::Dialog::open(window, panel.actions, first, title));
                         }
                     }
                     Err(error) => {
@@ -411,6 +413,11 @@ impl Session {
     }
 
     fn view(mut self, window: WindowId) -> impl IntoView {
+        #[cfg(target_os = "linux")]
+        floem_winit::window::set_minimum_size(
+            window,
+            floem_winit::dpi::LogicalSize::new(ui::layout::MIN_WIDTH, ui::layout::MIN_HEIGHT),
+        );
         #[cfg(target_os = "linux")]
         self.attach_drop_target(window);
         let panel = Panel {
@@ -698,11 +705,20 @@ fn controls(panel: Panel) -> impl IntoView {
     let [stop, speed, mute] = ui::TOOLS.map(item);
     let [previous, back, play, forward, next] = ui::TRANSPORT.map(item);
     let [open, playlist, menu, fullscreen] = ui::WINDOW.map(item);
-    let left = h_stack((stop, speed, mute, volume))
-        .style(|s| s.items_center().gap(2.).width(0.).flex_grow(1_f32));
-    let center = h_stack((previous, back, play, forward, next)).style(|s| s.gap(2.));
-    let right = h_stack((open, playlist, menu, fullscreen))
-        .style(|s| s.gap(2.).width(0.).flex_grow(1_f32).justify_end());
+    let left = h_stack((stop, speed, mute, volume)).style(|s| {
+        s.items_center()
+            .gap(ui::layout::GAP as f64)
+            .width(0.)
+            .flex_grow(1_f32)
+    });
+    let center =
+        h_stack((previous, back, play, forward, next)).style(|s| s.gap(ui::layout::GAP as f64));
+    let right = h_stack((open, playlist, menu, fullscreen)).style(|s| {
+        s.gap(ui::layout::GAP as f64)
+            .width(0.)
+            .flex_grow(1_f32)
+            .justify_end()
+    });
     let clock = move |end: bool| {
         label(move || {
             state.with(|s| {
@@ -722,7 +738,7 @@ fn controls(panel: Panel) -> impl IntoView {
         }),
         h_stack((left, center, right)).style(|s| {
             s.width_full()
-                .padding_horiz(ui::layout::PADDING as f64)
+                .padding_horiz(ui::layout::TOOL_PADDING as f64)
                 .items_center()
                 .margin_top(15.)
         }),

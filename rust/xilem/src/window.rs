@@ -148,6 +148,8 @@ impl Desktop {
         events: &EventLoop,
         windows: Vec<NewWindow>,
     ) -> Self {
+        #[cfg(target_os = "linux")]
+        copypasta::ClipboardContext::prepare(events.owned_display_handle());
         Self {
             root: (windows[0].id, windows[0].root_widget.id()),
             masonry: MasonryState::new(events.create_proxy(), windows, default_property_set()),

@@ -580,7 +580,7 @@ class Window final : public QWidget
         seek->setRange(0, 10000);
         seek->setFocusPolicy(Qt::TabFocus);
         volume->setFocusPolicy(Qt::TabFocus);
-        setMinimumSize(500, 320);
+        setMinimumSize(680, 420);
         setFocusPolicy(Qt::StrongFocus);
         setFocus();
         installEventFilter(this);
@@ -608,11 +608,11 @@ class Window final : public QWidget
         seek->setMouseTracking(true);
         auto* row = new QHBoxLayout;
         panel->addLayout(row);
-        row->setContentsMargins(12, 0, 12, 0);
+        row->setContentsMargins(4, 0, 4, 0);
         row->setSpacing(0);
         for (auto* group : groups)
         {
-            group->setSpacing(2);
+            group->setSpacing(4);
             row->addLayout(group, group == groups[1] ? 0 : 1);
         }
         groups[0]->setAlignment(Qt::AlignLeft);

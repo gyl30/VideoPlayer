@@ -8,3 +8,6 @@ publish = false
 player-core = { path = "../core" }
 xilem = "0.4"
 masonry_winit = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+copypasta = { path = "clipboard" }

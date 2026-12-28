@@ -42,7 +42,7 @@ def verify(name, folder, screen, bus, sample):
         def main_window():
             windows = visible("--pid", process.pid)
             if not windows and name == "makepad":
-                windows = visible("--name", "VideoPlayer")
+                windows = visible("--name", "视频播放器|VideoPlayer")
             return next((win for win in windows if win.get_geometry().width >= 800), None)
 
         win = wait(main_window)

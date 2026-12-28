@@ -1,6 +1,8 @@
 mod playlists;
-pub use playlists::{ClearedHistory, History, ListId, Transfer};
-use rand::seq::SliceRandom;
+#[cfg(target_os = "linux")]
+mod qt;
+pub use playlists::{History, ListId, Transfer};
+use rand::{Rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -17,7 +19,7 @@ pub const VIDEO: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "flv", "webm", "m4v", "wmv", "ts", "mts", "m2ts", "mpg", "mpeg",
     "vob", "3gp", "ogv", "rm", "rmvb",
 ];
-pub const SUBS: &[&str] = &["srt", "ass", "ssa", "vtt"];
+pub const SUBS: &[&str] = &["srt", "ass", "ssa"];
 pub fn extension(p: &Path) -> String {
     p.extension()
         .unwrap_or_default()
@@ -31,7 +33,7 @@ pub fn argument(s: &str) -> Option<PathBuf> {
     } else {
         PathBuf::from(s)
     };
-    path.canonicalize().ok()
+    std::path::absolute(path).ok().filter(|p| p.exists())
 }
 
 pub fn media(path: &Path) -> bool {
@@ -54,7 +56,9 @@ pub fn media(path: &Path) -> bool {
 pub fn collect(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for p in paths {
-        let Ok(p) = p.canonicalize() else { continue };
+        let Ok(p) = std::path::absolute(p) else {
+            continue;
+        };
         if p.is_dir() {
             let start = files.len();
             files.extend(
@@ -74,7 +78,7 @@ pub fn collect(paths: Vec<PathBuf>) -> Vec<PathBuf> {
                     CollationKey::from(path.to_string_lossy()),
                 )
             });
-        } else if p.is_file() && !SUBS.contains(&extension(&p).as_str()) {
+        } else if p.is_file() {
             files.push(p)
         }
     }
@@ -213,7 +217,6 @@ impl List {
             .filter(|p| !paths.contains(*p))
             .count();
         self.files.retain(|path| !paths.contains(path));
-        self.positions.retain(|path, _| !paths.contains(path));
         self.selected = before.min(self.files.len().saturating_sub(1));
         if let Some(previous) = removed
             && !self.files.is_empty()
@@ -223,6 +226,25 @@ impl List {
         }
         self.shuffled.retain(|path| !paths.contains(path));
     }
+    fn insert_pending(&mut self, first: usize, mut new: Vec<PathBuf>, rng: &mut impl Rng) {
+        if new.is_empty() {
+            return;
+        }
+        new.shuffle(rng);
+        // 按剩余数量抽取两组，保留原队列相对顺序，批量追加时只遍历一次。
+        let mut pending = self.shuffled.split_off(first).into_iter();
+        while !new.is_empty() && pending.len() > 0 {
+            let inserted = rng.random_range(0..new.len() + pending.len()) < new.len();
+            self.shuffled.push(if inserted {
+                new.pop().unwrap()
+            } else {
+                pending.next().unwrap()
+            });
+        }
+        self.shuffled.extend(pending);
+        self.shuffled.extend(new);
+    }
+
     pub fn navigation(&self, order: Order) -> (bool, bool) {
         if self.files.len() < 2 {
             return (false, false);
@@ -255,18 +277,17 @@ impl List {
         }
         if order == Order::Shuffle {
             let mut known: HashSet<_> = self.shuffled.iter().collect();
-            let mut new: Vec<_> = self
+            let new: Vec<_> = self
                 .files
                 .iter()
                 .filter(|p| p != &current && known.insert(*p))
                 .cloned()
                 .collect();
-            new.shuffle(&mut rand::rng());
             if !self.shuffled.contains(current) {
                 self.shuffled.push(current.clone())
             }
-            self.shuffled.extend(new);
             let index = self.shuffled.iter().position(|p| p == current)?;
+            self.insert_pending(index + 1, new, &mut rand::rng());
             // 读取到重复路径时，随机序列可能比列表短。
             if self.shuffled.len() < 2 {
                 return automatic.then_some(self.selected);
@@ -294,22 +315,6 @@ impl List {
 
 pub const SPEEDS: [f64; 6] = [0.5, 0.75, 1., 1.25, 1.5, 2.];
 
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum Speed {
-    Exact {
-        rate: f64,
-    },
-    Preset {
-        #[serde(default = "normal_speed")]
-        speed: usize,
-    },
-}
-
-fn normal_speed() -> usize {
-    2
-}
-
 #[cfg(target_os = "linux")]
 fn window_placement<'de, D: serde::Deserializer<'de>>(
     input: D,
@@ -332,8 +337,8 @@ pub struct Library {
     #[cfg(target_os = "linux")]
     #[serde(default, deserialize_with = "window_placement")]
     pub window: Option<player_x11::Placement>,
-    #[serde(flatten)]
-    speed: Speed,
+    #[serde(skip)]
+    rate: f64,
     pub hardware: bool,
     pub hide_subs: bool,
     pub deinterlace: bool,
@@ -354,9 +359,7 @@ impl Default for Library {
             playlist_width: 260,
             #[cfg(target_os = "linux")]
             window: None,
-            speed: Speed::Preset {
-                speed: normal_speed(),
-            },
+            rate: 1.,
             hardware: false,
             hide_subs: false,
             deinterlace: true,
@@ -369,17 +372,11 @@ impl Default for Library {
 }
 impl Library {
     pub fn rate(&self) -> f64 {
-        match self.speed {
-            Speed::Preset { speed } => SPEEDS[speed.min(SPEEDS.len() - 1)],
-            Speed::Exact { rate } => rate.clamp(0.5, 2.),
-        }
+        self.rate
     }
 
     pub fn set_rate(&mut self, rate: f64) {
-        self.speed = match SPEEDS.iter().position(|&r| r == rate) {
-            Some(speed) => Speed::Preset { speed },
-            None => Speed::Exact { rate },
-        };
+        self.rate = rate.clamp(0.5, 2.);
     }
 
     pub fn set_order(&mut self, order: Order) {
@@ -392,10 +389,14 @@ impl Library {
     }
 
     pub fn load(dir: &Path) -> Self {
-        let mut lib: Self = fs::read(dir.join("library.json"))
-            .ok()
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default();
+        let mut lib: Self = match fs::read(dir.join("library.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            #[cfg(target_os = "linux")]
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                qt::import(dir).unwrap_or_default()
+            }
+            Err(_) => Self::default(),
+        };
         if lib.lists.is_empty() {
             return Self::default();
         }
@@ -477,6 +478,22 @@ mod tests {
         );
         assert!(argument("https://example.invalid/movie.mp4").is_none());
     }
+    #[cfg(unix)]
+    #[test]
+    fn explicit_paths_keep_symlink_identity_and_subtitles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.webm");
+        let alias = tmp.path().join("b.webm");
+        let subtitle = tmp.path().join("b.srt");
+        fs::write(&file, []).unwrap();
+        fs::write(&subtitle, []).unwrap();
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        assert_eq!(argument(alias.to_str().unwrap()), Some(alias.clone()));
+        let input = vec![file, alias.clone(), subtitle.clone()];
+        assert_eq!(collect(input.clone()), input);
+        assert_eq!(subtitles(&alias), [subtitle]);
+    }
+
     #[test]
     fn removal_preserves_surviving_files_and_positions() {
         let paths: Vec<_> = (0..7).map(|i| PathBuf::from(i.to_string())).collect();
@@ -503,8 +520,8 @@ mod tests {
                     .or_else(|| kept.last());
                 assert_eq!(list.files.get(list.selected), target.map(|(_, p)| *p));
                 assert!(list.files.iter().eq(kept.iter().map(|(_, p)| *p)));
-                assert_eq!(list.positions.len(), kept.len());
-                for &(i, path) in &kept {
+                assert_eq!(list.positions.len(), paths.len());
+                for (i, path) in paths.iter().enumerate() {
                     assert_eq!(list.positions[path], i as u64);
                 }
                 assert!(list.shuffled.iter().all(|p| list.files.contains(p)));
@@ -540,6 +557,31 @@ mod tests {
             list.choose(index, order, false);
             assert_eq!(list.adjacent(order, false, false), previous);
         }
+    }
+
+    #[test]
+    fn shuffled_additions_can_precede_pending_tracks_without_disturbing_history() {
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut observed = HashSet::new();
+        let paths = ["a", "b", "c", "d", "e"].map(PathBuf::from);
+        for seed in 0..64 {
+            let mut list = List::default();
+            list.add(paths.to_vec());
+            list.selected = 1;
+            list.shuffled = paths[..4].to_vec();
+            list.insert_pending(2, vec![paths[4].clone()], &mut StdRng::seed_from_u64(seed));
+            assert_eq!(list.adjacent(Order::Shuffle, false, false), Some(0));
+            let mut order = Vec::new();
+            for _ in 0..3 {
+                list.selected = list.adjacent(Order::Shuffle, true, false).unwrap();
+                order.push(list.selected);
+            }
+            observed.insert(order);
+        }
+        assert_eq!(
+            observed,
+            HashSet::from([vec![2, 3, 4], vec![2, 4, 3], vec![4, 2, 3]])
+        );
     }
 
     #[test]

@@ -61,10 +61,7 @@ locate_video_edge() {
 for id in "$@"; do
     name="org.mpris.MediaPlayer2.VideoPlayer_${id//-/_}"
     log="$tmp/$id.log"
-    display=(-u DISPLAY)
-    # Masonry 剪贴板和 Dioxus 的 WebKit 子进程需要 DISPLAY，保留虚拟显示并在下方检查原生 Wayland 窗口协议。
-    if [[ $id == xilem || $id == dioxus ]]; then display=(DISPLAY="$DISPLAY"); fi
-    setsid cage -- env "${display[@]}" WAYLAND_DEBUG=client "${CARGO_TARGET_DIR:-target}/debug/player-$id" \
+    setsid cage -- env -u DISPLAY WAYLAND_DEBUG=client "${CARGO_TARGET_DIR:-target}/debug/player-$id" \
         "$tmp/red.webm" >"$log" 2>&1 &
     pid=$!
     trap 'kill -- "-$pid" 2>/dev/null || true; tail -10 "$log" >&2' EXIT
@@ -74,6 +71,18 @@ for id in "$@"; do
     expect frame video center 16x16+0+0 'mean.r>0.8&&mean.g<0.2'
     xdotool windowfocus "$window" key space
     expect property PlaybackStatus Paused
+    if [[ $id == gtk4 ]]; then
+        xdotool key shift+slash
+        expect grep -Eq 'xdg_toplevel[@#][0-9]+\.set_parent\(xdg_toplevel' "$log"
+        expect frame help center 16x16+0+0 'mean.r<0.5'
+        read -r width height < <(identify -format '%w %h\n' "$tmp/$id-help.png")
+        xdotool mousemove --window "$window" "$((width / 2))" "$((height / 2 - 192))" \
+            mousedown 1 sleep .1 mousemove_relative 55 44 sleep .1 mouseup 1
+        expect grep -Eq 'xdg_toplevel[@#][0-9]+\.move\(wl_seat' "$log"
+        xdotool key --delay 120 space Escape
+        expect frame help-closed center 16x16+0+0 'mean.r>0.8&&mean.g<0.2'
+        expect property PlaybackStatus Paused
+    fi
     xdotool key Left
     expect property Position 'int64 0>'
     xdotool key Right
@@ -104,7 +113,12 @@ for id in "$@"; do
     expect locate_video_edge
     xdotool key t
     expect frame hint southwest "$region" 'mean.r>0.25&&mean.g>0.09&&maxima.g>0.7'
-    xdotool key --delay 140 ctrl+p Home Return Return a b c Return
+    read -r width height < <(identify -format '%w %h\n' "$tmp/$id-hint.png")
+    bar=$(convert "$tmp/$id-hint.png" -gravity South -crop 80x130+0+0 +repage -flip \
+        -fx 'g>r+0.2&&g>b+0.08?1:0' -bordercolor black -border 1 -trim -format '%Y' info:)
+    ((bar > 0 && bar < 100))
+    xdotool mousemove --window "$window" 100 100 sleep .15 mousemove --window "$window" "$((width - 115))" "$((height - bar - 16))" sleep .2 click 1 \
+        sleep .3 key --delay 140 Home Return Return a b c Return
     expect grep -Esq '"name"[[:space:]]*:[[:space:]]*"abc"' "$XDG_CONFIG_HOME/videoplayer-$id/library.json"
     call org.mpris.MediaPlayer2.Quit >/dev/null
     timeout 8 tail -s .1 --pid="$pid" -f /dev/null

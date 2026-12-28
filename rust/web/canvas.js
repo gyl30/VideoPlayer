@@ -56,7 +56,7 @@ function attachCanvas(send, read) {
     volume.oninput = () => send({ Volume: volume.valueAsNumber });
     volume.onwheel = e => {
         e.preventDefault();
-        if (e.deltaY) send({ Scroll: -e.deltaY });
+        if (e.deltaY) send({ VolumeStep: -e.deltaY });
     };
     // WebKit 捕获指针后不会继续更新 range 的原生拖动值，统一按轨道坐标预览。
     let drag = null;
@@ -132,7 +132,7 @@ function attachCanvas(send, read) {
             if (e.target.closest("button") && ["Enter", " "].includes(e.key)) return;
             if (e.target === volume && /^(Arrow|Page)/.test(e.key)) {
                 e.preventDefault();
-                send({ Scroll: ["ArrowUp", "ArrowRight", "PageUp"].includes(e.key) ? 1 : -1 });
+                send({ VolumeStep: ["ArrowUp", "ArrowRight", "PageUp"].includes(e.key) ? 1 : -1 });
                 return;
             }
             if (e.target.type === "range" && /^(Arrow|Home|End|Page)/.test(e.key)) return;

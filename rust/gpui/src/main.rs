@@ -212,7 +212,9 @@ impl Viewer {
             self.video_height(window) as u32,
             f32::from(window.viewport_size().width) as u32,
         );
-        self.player.attach_x11_window(player_core::x11_id(window));
+        if let Some(id) = player_core::x11_id(window) {
+            self.player.attach_x11_window_with_minimum(id);
+        }
         self.player.tick();
         match self.player.take_window_request() {
             Some(player_core::WindowRequest::Raise) => {
@@ -408,6 +410,12 @@ impl Viewer {
             .h(px(24.))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| Tip(format!("{vol}%"))).into())
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let delta = event.delta.pixel_delta(px(30.)).y;
+                this.player
+                    .dispatch(Action::VolumeStep(f32::from(delta) as f64));
+            }))
             .child(
                 div()
                     .mx(px(5.))
@@ -482,7 +490,7 @@ impl Viewer {
             )
             .child(
                 row()
-                    .px(px(ui::layout::PADDING as f32))
+                    .px(px(ui::layout::TOOL_PADDING as f32))
                     .child(
                         row()
                             .flex_1()
@@ -521,8 +529,9 @@ impl Viewer {
     }
 
     fn set_volume(&mut self, x: gpui::Pixels) {
-        let start =
-            (ui::layout::PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as f32;
+        let start = (ui::layout::TOOL_PADDING
+            + ui::layout::group_width(&ui::TOOLS)
+            + ui::layout::GAP) as f32;
         let value = ui::layout::volume_at(
             f64::from(f32::from(x) - start),
             ui::layout::VOLUME_WIDTH.into(),
@@ -646,7 +655,10 @@ fn main() {
             WindowOptions {
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(ui::layout::MIN_WIDTH as f32), px(320.))),
+                window_min_size: Some(size(
+                    px(ui::layout::MIN_WIDTH as f32),
+                    px(ui::layout::MIN_HEIGHT as f32),
+                )),
                 ..Default::default()
             },
             move |window, cx| {

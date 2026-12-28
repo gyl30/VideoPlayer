@@ -23,13 +23,13 @@ use std::path::Path;
 pub use title::TitleBar;
 
 pub(crate) fn picture_size(pic: &Picture, w: f64, h: f64, fit: usize) -> (f64, f64) {
-    let ratio = match fit {
-        1 => 4. / 3.,
-        2 => 16. / 9.,
-        3 => 2.35,
-        5 => w / h,
-        _ => pic.width as f64 / pic.height as f64,
-    };
+    let ratio = forced_ratio(fit).unwrap_or({
+        if fit == 5 {
+            w / h
+        } else {
+            pic.width as f64 / pic.height as f64
+        }
+    });
     if (ratio > w / h) ^ (fit == 4) {
         (w, w / ratio)
     } else {
@@ -50,6 +50,7 @@ pub struct Layout {
     pub capacity: usize,
     x: f64,
     splitter: Option<f64>,
+    help_close: std::ops::Range<f64>,
     w: f64,
     h: f64,
     surface_width: f64,
@@ -105,9 +106,10 @@ impl Layout {
             _ if popup => Self::submenu_width(menu.panel),
             _ => 340.,
         });
-        let row = match (popup, height) {
+        let row: f64 = match (popup, height) {
             _ if menu.panel == Panel::List => 34.,
-            (true, h) if h >= 440. && menu.panel == Panel::Main && !anchored => 29.,
+            (true, _) if anchored => 32.,
+            (true, h) if h >= 440. && menu.panel == Panel::Main => 29.,
             (true, h) if h >= 440. => 32.,
             (false, h) if h >= 540. => 32.,
             _ => 27.,
@@ -119,22 +121,26 @@ impl Layout {
             [None; 2]
         };
         let gaps = separators.iter().flatten().count() as f64 * Self::SEPARATOR;
-        let needed = rows_top + count as f64 * row + gaps + Self::PADDING;
+        let padding = rows_top + gaps + Self::PADDING;
+        let row = if !anchored && menu.panel == Panel::Main {
+            row.min(((height - padding) / count as f64).floor().max(18.))
+        } else {
+            row
+        };
+        let needed = padding + count as f64 * row;
         let capacity = if menu.panel == Panel::List {
             ((height - rows_top - Self::LIST_MARGIN) / row)
                 .floor()
                 .max(1.) as usize
-        } else if popup && needed <= height {
+        } else if anchored || popup && needed <= height {
             count
         } else {
             separators = [None; 2];
             ((height - rows_top - 42.) / row).floor().max(1.) as usize
         };
         let x = match menu.panel {
-            // Qt 的倍速按钮位于 4px 边距、38px 停止按钮和 4px 间隔之后。
-            Panel::Speed if anchored => 4. + 38. + 4.,
             Panel::Speed => f64::from(
-                player_ui::layout::PADDING
+                player_ui::layout::TOOL_PADDING
                     + player_ui::Control::Stop.width()
                     + player_ui::layout::GAP,
             ),
@@ -144,14 +150,14 @@ impl Layout {
             _ => width - w,
         }
         .clamp(0., width - w);
-        let (top, bottom) = if !popup || needed >= height {
+        let (top, bottom) = if !popup || (!anchored && needed >= height) {
             (0., height)
         } else if let Some(parent) = side {
             let root = Self::for_menu(p, parent);
             let line = parent.focus.unwrap_or(0).saturating_sub(parent.scroll);
             let top = (root.top + root.row_top(line) - Self::PADDING
                 + ((row - root.row) / 2.).round())
-            .min(height - needed);
+            .clamp(0., height - needed);
             (top, top + needed)
         } else if menu.panel == Panel::History {
             let top = (height - needed).min(8.);
@@ -167,6 +173,7 @@ impl Layout {
         Self {
             capacity,
             x,
+            help_close: 0. ..0.,
             splitter: split.then_some(width - w - Self::SPLITTER),
             w,
             h: bottom,
@@ -324,9 +331,31 @@ fn surface(p: &Picture) -> Result<ImageSurface> {
         p.width * 4,
     )?)
 }
-pub fn screenshot(p: &Picture, path: &Path) -> Result<()> {
+fn forced_ratio(fit: usize) -> Option<f64> {
+    match fit {
+        1 => Some(4. / 3.),
+        2 => Some(16. / 9.),
+        3 => Some(2.35),
+        _ => None,
+    }
+}
+
+pub fn screenshot(p: &Picture, path: &Path, fit: usize, sideways: bool) -> Result<()> {
     let mut out = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    surface(p)?.write_to_png(&mut out)?;
+    let image = if let Some(ratio) = forced_ratio(fit) {
+        let (w, h) = if sideways {
+            (p.width, (p.width as f64 / ratio).round().max(1.) as i32)
+        } else {
+            ((p.height as f64 * ratio).round().max(1.) as i32, p.height)
+        };
+        anyhow::ensure!(i64::from(w) * i64::from(h) <= 8192 * 4320, "截图尺寸过大");
+        let image = ImageSurface::create(Format::Rgb24, w, h)?;
+        Canvas::new(&image)?.paint(p, w as f64, h as f64, w as f64, h as f64)?;
+        image
+    } else {
+        surface(p)?
+    };
+    image.write_to_png(&mut out)?;
     out.persist(path)?;
     Ok(())
 }
@@ -350,7 +379,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     c.media(p, viewport, h)?;
     c.cr.restore()?;
     let h = overlay_bottom(p);
-    if p.menu.panel != Panel::Closed {
+    if p.menu.panel != Panel::Closed && (p.menu.panel != Panel::List || p.state.controls) {
         p.cache_rows();
         if !p.menu.help.detached {
             c.menu(p, &p.menu)?;
@@ -363,8 +392,29 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     }
     if let Some((msg, _)) = &p.hint {
         let width = (msg.chars().count() as f64 * 16. + 32.).min(w - 24.);
-        c.block(12., h - 62., width, 42., 0x242931);
-        c.text(msg, 26., h - 41., width - 26., 15., 0xffffff);
+        if let Some((x, y)) = p.hint_pointer {
+            let left = (f64::from(x) + 2.).clamp(0., (w - width).max(0.));
+            let title = if p.state.fullscreen {
+                0
+            } else {
+                player_ui::title::Layout::for_theme(&p.state.theme).height
+            };
+            let top = (f64::from(y) + 16. - f64::from(title)).clamp(0., (h - 48.).max(0.));
+            c.block(left, top, width, 48., 0x2a2a2a);
+            for (i, line) in msg.splitn(2, '\n').enumerate() {
+                c.text(
+                    line,
+                    left + 9.,
+                    top + 14. + i as f64 * 20.,
+                    width - 18.,
+                    13.,
+                    0xf2f2f2,
+                );
+            }
+        } else {
+            c.block(12., h - 62., width, 42., 0x242931);
+            c.text(msg, 26., h - 41., width - 26., 15., 0xffffff);
+        }
     }
     drop(c);
     Ok(frame(width, height, &canvas.data()?))
@@ -414,7 +464,7 @@ impl Canvas {
             {
                 c.picture(pic, w, h, p.fit)?;
             } else {
-                let hint = if s.picture.is_some() {
+                let hint = if p.opts.audio_only && s.has_video() {
                     "仅音频模式，画面已隐藏"
                 } else if s.ready {
                     "音频文件"
@@ -443,21 +493,35 @@ impl Canvas {
             label.push_str("  ");
             label.push_str(&s.chapters[i].1);
         }
-        let tw = if label.len() > 8 { 212. } else { 80. };
-        let tw = w.min(tw);
-        let left = |width: f64| (x - width * 0.5).clamp(0., w - width);
-        self.block(left(tw), bottom - 24., tw, 24., 0x1f1f1f);
-        self.layout.set_alignment(pango::Alignment::Center);
-        self.text(&label, left(tw) + 4., bottom - 12., tw - 8., 13., 0xf2f2f2);
-        self.layout.set_alignment(pango::Alignment::Left);
+        self.set_font_size(13.);
+        self.layout.set_width(-1);
+        self.layout.set_text(&label);
+        let (label_width, label_height) = self.layout.pixel_size();
+        self.layout.set_text(&clock(t));
+        let max_text = self.layout.pixel_size().0 + 320;
+        let tw = w.min(f64::from(label_width.min(max_text) + 18));
+        let th = f64::from(label_height + 10);
+        let left = (x - tw * 0.5).clamp(0., w - tw);
+        let top = bottom - 6. - th;
+        let (bg, fg, border) = match p.lib.theme.as_str() {
+            "light" => (0xffffff, 0x1a1a1a, 0xb0b4b8),
+            "macos" => (0xffffcc, 0x000000, 0xa8a88c),
+            "xp" => (0xffffe1, 0x000000, 0x000000),
+            _ => (0x2a2a2a, 0xf2f2f2, 0x3a3a3a),
+        };
+        self.block(left, top, tw, th, border);
+        self.block(left + 1., top + 1., tw - 2., th - 2., bg);
+        self.text(&label, left + 9., top + th / 2., tw - 18., 13., fg);
         if let Some((_, pic)) = &p.preview.image {
-            let pw = w.min(212.).min(((bottom - 30.) * 16. / 9.).max(1.));
-            let ph = pw * 9. / 16.;
+            let (pw, ph) =
+                picture_size(pic, (w - 2.).clamp(1., 208.), (top - 4.).clamp(1., 117.), 0);
+            let (pw, ph) = (pw.round().max(1.), ph.round().max(1.));
+            let x = (left + (tw - pw - 2.) * 0.5).clamp(0., (w - pw - 2.).max(0.));
             self.cr.save()?;
-            self.cr.translate(left(pw), bottom - ph - 26.);
-            self.block(0., 0., pw, ph, 0x1f1f1f);
+            self.cr.translate(x.floor(), top - ph - 4.);
+            self.block(0., 0., pw + 2., ph + 2., border);
             self.cr.translate(1., 1.);
-            self.picture(pic, (pw - 2.).max(1.), (ph - 2.).max(1.), 0)?;
+            self.paint(pic, pw, ph, pw, ph)?;
             self.cr.restore()?;
         }
         Ok(())

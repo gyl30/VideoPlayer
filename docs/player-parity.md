@@ -25,8 +25,9 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 窗口标题栏 | X11 下检查 Qt 和 11 个 Rust 前端的应用图标、拖窗、边缘缩放、双击、最大化、还原、最小化和关闭 | `python3 scripts/check-window-chrome.py` |
 | 窗口焦点 | X11 下在播放器和另一个窗口之间切换，比较四种主题激活、失焦、恢复时的背景、边框和三个按钮 | `python3 scripts/check-title-focus.py` |
 | 四种主题 | X11 下对照 Qt 和 11 个 Rust 前端，检查长标题滚动、切换短标题后停止滚动、空标题外观、最大化、还原和关闭 | `python3 scripts/check-title-themes.py` |
-| Linux 读屏接口 | 通过 AT-SPI 读取 11 个前端的标题按钮和播放按钮并关闭窗口。另对 iced、Floem、Makepad 设置音量并读回 | `python3 scripts/check-accessibility.py` |
-| 原生 Wayland | 除 Makepad 外的 10 个前端，检查建立窗口、播放、暂停、前后跳转、全屏往返、置顶失败提示和新列表落盘 | `scripts/test-wayland.sh` |
+| Linux 读屏接口 | 通过 AT-SPI 读取 11 个前端的标题按钮和播放按钮并关闭窗口。另对 iced、Floem、Makepad 设置音量并读回，激活菜单行并读取、关闭帮助表 | `python3 scripts/check-accessibility.py` |
+| 交互 | 在 Qt 与 Rust 上使用相同坐标、按键和桌面命令检查菜单外点击、滚轮、帮助框、倍速首项和片尾跳转 | `python3 scripts/check-player-ui.py --interaction` |
+| 原生 Wayland | 除 Makepad 外的 10 个前端均移除 `DISPLAY`，检查建立窗口、播放、暂停、前后跳转、全屏往返、置顶失败提示和新列表落盘 | `scripts/test-wayland.sh` |
 | 实际音量 | C++ 和 GTK4 播放半幅测试音，分别采集静音、5%、80%、100%、125% 和 150% 的输出峰值 | `VP_COMPARE_GAIN=1 python3 scripts/compare-players.py` |
 | 声音延迟 | 连按两次 Ctrl+]，对照虚拟声卡和窗口的四次切换。改为 `-200` 时用 Ctrl+[ 检查提前 | `VP_COMPARE_DELAY_MS=200 python3 scripts/compare-players.py` |
 | 播放位置和音画切换 | C++ 与 Rust GTK4，使用同一段 VP8/Vorbis 视频、虚拟声卡和真实窗口 | `python3 scripts/compare-players.py` |
@@ -34,10 +35,10 @@ C++ 使用 Qt、FFmpeg 和 SDL2。11 个 Rust 前端共用同一套 GStreamer �
 | 字幕 | 共享内核检查 SRT、ASS、SSA 的显示和跳转、旧编码与失败恢复。GTK4 窗口检查内嵌 PGS、VobSub 图形暂停时避开全屏控制栏、退出全屏复位和恢复播放后清除 | `cargo test --locked -p player-core subtitle` 和 `scripts/test-subtitles.sh` |
 | 解码器故障 | H.264 硬解出帧后，向总线注入来自该解码器的错误，要求软解出帧，保留暂停、位置及第二音轨 | 见下方双音轨样片 |
 | 连播与逐帧 | 共享内核检查章节、A–B 循环、变帧率逐帧、暂停续播、缩略图预览和切轨 | `cargo test --locked -p player-core player::tests` |
-| 列表与历史 | 浏览另一列表时保持上下项和断点归属，移动、复制、删除、撤销和随机回退 | [随机操作重放](rust-player.md#重放随机界面和播放列表操作) |
+| 列表与历史 | 浏览另一列表时保持上下项和断点归属，移动、复制、删除、清空历史和随机回退 | [随机操作重放](rust-player.md#重放随机界面和播放列表操作) |
 | 播放列表侧栏 | 检查分隔条两侧的点击、拖动、悬停、缩窗后恢复宽度，以及选中其他文件后暂停和续播当前文件 | `cargo test --locked -p player-core splitter` 和 `cargo test --locked -p player-core playlist_shortcuts` |
 
-先构建 `build/VideoPlayer` 和 Cargo 工作区。桌面脚本自行创建隔离的 Xvfb 和 D-Bus 会话。Wayland 另需 Cage，Xilem 和 Dioxus 的辅助组件仍需虚拟 X11 显示，脚本从客户端协议中确认主窗口建立了 Wayland 表面。桌面脚本均可传入前端名缩小范围。
+先构建 `build/VideoPlayer` 和 Cargo 工作区。桌面脚本自行创建隔离的 Xvfb 和 D-Bus 会话。Wayland 另需 Cage。测试将合成器运行在虚拟 X11 显示上，移除播放器进程的 `DISPLAY`，检查主窗口的 Wayland 协议记录。GTK4 还会打开独立帮助窗口并检查父子关系和拖动请求。桌面脚本均可传入前端名缩小范围。
 
 窗口对照另需 `python3-dbus`、`python3-xlib` 和 `python3-pil`。运行 `python3 scripts/check-player-ui.py gtk4 gpui` 可只对照两个 Rust 前端。脚本在临时目录中保存暂停、媒体信息、菜单、预览、循环、列表、全屏和空窗口的截图。标题栏检查在 1000×650 的空窗口中单独比较顶部 44 行像素。差异像素数只供排查，测试按标题、预览区域、循环标记、控制栏显隐和播放位置判定。
 
@@ -70,9 +71,9 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 
 ## 渲染与可访问性边界
 
-- 播放列表按来源展示文件。Rust 标题栏保留“打开媒体”和“批量管理文件”两个额外入口。长列表按行滚动，支持拖动滚动条。菜单层级、管理面板、文件对话框和文字渲染仍与 Qt 有差异。
-- 在 1 倍缩放的 24 位 X11 桌面上，11 个 Rust 前端均使用可拖出主窗口的独立帮助框。Floem 自行创建窗口，其他前端通过共享的 X11 代码关联主窗口。原生 Wayland 下只有 Floem 使用独立帮助窗口。没有可用的 X11 父窗口或创建失败时，其余前端在播放器内显示帮助框。
-- 普通 X11 窗口中的更多、打开媒体、倍速菜单可覆盖进度条。原生 Wayland、全屏或无法匹配窗口尺寸时，菜单限制在视频区域内。旧脚本的 `--panels` 分支为 Rust 保留了旧版单独的纵坐标 155 和 223。对齐检查改用 `check-qt-panels.py`，为每个前端执行原脚本的 Qt 操作序列，纵坐标为 205 和 270。
+- 播放列表按来源展示文件。列表标题栏提供新建和管理入口。长列表按行滚动，支持拖动滚动条。菜单层级、管理面板、文件对话框和文字渲染仍与 Qt 有差异。
+- 在 1 倍缩放的 24 位 X11 桌面上，11 个 Rust 前端均使用可拖出主窗口的独立帮助框。Floem 自行创建窗口，其他前端通过共享的 X11 代码关联主窗口。原生 Wayland 下 GTK4 和 Floem 使用独立帮助窗口。没有可用的 X11 父窗口或创建失败时，其余前端在播放器内显示帮助框。
+- X11 的更多、打开媒体和倍速菜单可覆盖进度条。普通窗口过矮时，菜单可延伸至主窗口以外。原生 Wayland 和外部菜单创建失败时使用画面内菜单。`--panels` 和 `check-qt-panels.py` 对两版使用相同的菜单坐标。
 - 标题栏和常用图标的栅格缓存由 `scripts/export-icons.sh` 从仓库 SVG 生成。用 `bash scripts/export-icons.sh --check` 校验，需要 Qt 6 的 qmake、Gui 和 Svg 开发文件。Cargo 构建直接读取缓存，源文件变化或尺寸未命中时由 resvg 绘制。直接渲染 SVG 的前端仍使用各自的渲染器。字体回退、字重、菜单圆角及工具栏间距仍有像素差异。
 - Floem 另开全屏窗口，退出后复用原窗口。原生 Wayland 下普通窗口可能仍在全屏窗口后方，暂停接收操作。测试会检查全屏窗口销毁后键盘焦点回到原来的 Wayland 表面。Makepad 在没有 XWayland 的环境下只验证启动报错。
 - 普通文本、可识别的底部 ASS、SSA 对白和带完整定位信息的 PGS、VobSub 字幕会避让全屏控制栏。PGS 显示组可跨多个数据包，按合成段的时间戳显示。显式定位或移动的对白、缺少定位信息的图形字幕仍可能与控制栏重叠。截图使用随显示帧保留的字幕合成前画面。插件未传递原帧时保存显示帧，可能带字幕。原帧转换失败时显示保存错误。

@@ -26,3 +26,4 @@ debug = 0
 
 [patch.crates-io]
 floem-winit = { path = "rust/floem/window" }
+copypasta = { path = "rust/xilem/clipboard" }

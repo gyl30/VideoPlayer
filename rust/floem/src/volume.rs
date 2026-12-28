@@ -49,14 +49,15 @@ impl View for Meter {
     fn event_before_children(&mut self, cx: &mut EventCx, event: &Event) -> EventPropagation {
         let at = |x| Action::Volume(ui::layout::volume_at(x, self.id.get_content_rect().width()));
         let action = match event {
+            Event::PointerWheel(wheel) => Action::VolumeStep(-wheel.delta.y),
             Event::PointerDown(event) if event.button.is_primary() => {
                 cx.update_active(self.id);
                 at(event.pos.x)
             }
             Event::PointerMove(event) if cx.is_active(self.id) => at(event.pos.x),
             Event::KeyDown(event) if event.modifiers.is_empty() => match event.key.logical_key {
-                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => Action::Scroll(-1.),
-                Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => Action::Scroll(1.),
+                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => Action::VolumeStep(-1.),
+                Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => Action::VolumeStep(1.),
                 _ => return EventPropagation::Continue,
             },
             _ => return EventPropagation::Continue,

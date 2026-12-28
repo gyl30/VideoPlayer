@@ -64,14 +64,27 @@ impl Input {
         let inset = view.inset();
         let content = view.content();
         let editing = player.text_input();
+        let compact = player.state().compact;
         let mut send = |action| player.dispatch(action);
         match event {
             WindowEvent::DroppedFile(path) => self.dropped.push(path.clone()),
             WindowEvent::MouseWheel { delta, .. } if self.cursor.1 >= inset => {
-                send(Action::Scroll(match delta {
+                let delta = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y,
-                }))
+                };
+                let border = f64::from(view.frame.width);
+                if view.controls
+                    && !compact
+                    && player_core::ui::layout::volume_hit(
+                        self.cursor.0 - border,
+                        view.height - border - self.cursor.1,
+                    )
+                {
+                    send(Action::VolumeStep(delta));
+                } else {
+                    send(Action::Scroll(delta));
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let point = position.to_logical::<f64>(scale);

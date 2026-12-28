@@ -23,6 +23,14 @@ pub mod window {
         static WINDOWS: RefCell<HashMap<WindowId, Weak<native::window::Window>>> = RefCell::default();
     }
 
+    pub fn set_minimum_size(id: WindowId, size: native::dpi::LogicalSize<u32>) {
+        if let Some(window) =
+            WINDOWS.with_borrow(|windows| windows.get(&id).and_then(Weak::upgrade))
+        {
+            window.set_min_inner_size(Some(size));
+        }
+    }
+
     pub fn set_cursor_visible(id: WindowId, visible: bool) {
         if let Some(window) =
             WINDOWS.with_borrow(|windows| windows.get(&id).and_then(Weak::upgrade))

@@ -1,4 +1,4 @@
-//! 工具栏菜单覆盖进度条，作为主窗口的子窗口接收指针，键盘仍由前端处理。
+//! 工具栏菜单覆盖进度条，由独立表面接收指针，键盘仍由前端处理。
 use super::{Canvas, Layout, Panel, Player};
 use crate::{Action, menu::Menu};
 use player_ui::SurfaceEvent;
@@ -15,7 +15,47 @@ struct Mapped {
     size: (u32, u32),
     panel: Panel,
     surface: Surface,
-    paint: (Option<usize>, Option<usize>, usize),
+    paint: Paint,
+}
+
+struct Paint {
+    hover: Option<usize>,
+    focus: Option<usize>,
+    scroll: usize,
+    rows: Vec<(String, bool, bool)>,
+}
+
+impl Paint {
+    fn current(menu: &Menu) -> Self {
+        Self {
+            hover: menu.hovered,
+            focus: menu.focus.filter(|_| menu.keyboard_focus),
+            scroll: menu.scroll,
+            rows: menu
+                .rows_cache
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|row| (row.label.clone(), row.selected, row.enabled))
+                .collect(),
+        }
+    }
+
+    fn matches(&self, menu: &Menu) -> bool {
+        self.hover == menu.hovered
+            && self.focus == menu.focus.filter(|_| menu.keyboard_focus)
+            && self.scroll == menu.scroll
+            && self
+                .rows
+                .iter()
+                .map(|(label, selected, enabled)| (label, *selected, *enabled))
+                .eq(menu
+                    .rows_cache
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|row| (&row.label, row.selected, row.enabled)))
+    }
 }
 
 impl Player {
@@ -63,7 +103,7 @@ impl Player {
                     (l.top + f64::from(y)) / l.surface_height,
                 )
             };
-            for input in m.surface.poll(0, 0)? {
+            for input in m.surface.poll(0, 0. ..0.)? {
                 let action = match input {
                     Input::Move(x, y) => {
                         let (x, y) = local(x, y);
@@ -74,6 +114,10 @@ impl Player {
                         Action::Pointer(x, y)
                     }
                     Input::Scroll(n) => Action::Scroll(n),
+                    Input::Key("escape") => {
+                        self.show(Panel::Closed);
+                        return Ok(None);
+                    }
                     Input::Leave if self.menu.panel == panel => {
                         Action::Surface(SurfaceEvent::Leave, 0., 0.)
                     }
@@ -100,12 +144,10 @@ impl Player {
         };
         self.cache_rows();
         let root = self.toolbar_menu();
-        let paint = (
-            root.hovered,
-            root.focus.filter(|_| root.keyboard_focus),
-            root.scroll,
-        );
-        if Some(paint) != old {
+        let new_surface = old.is_none();
+        let paint = if let Some(previous) = old.filter(|p| p.matches(root)) {
+            previous
+        } else {
             let mut image =
                 cairo::ImageSurface::create(cairo::Format::Rgb24, width.into(), height.into())?;
             {
@@ -114,8 +156,9 @@ impl Player {
                 canvas.menu_body(self, root, &l)?;
             }
             surface.paint(&image.data()?)?;
-        }
-        if old.is_none() {
+            Paint::current(root)
+        };
+        if new_surface {
             surface.show()?;
         }
         Ok(Some(Mapped {
@@ -125,5 +168,23 @@ impl Player {
             surface,
             paint,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_rate_changes_invalidate_checkmark_without_pointer_motion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut player = Player::create("popup_refresh", dir.path().into(), vec![]);
+        player.show(Panel::Speed);
+        player.cache_rows();
+        let before = Paint::current(&player.menu);
+        assert!(before.matches(&player.menu));
+        player.change_rate(1.5);
+        player.cache_rows();
+        assert!(!before.matches(&player.menu));
     }
 }

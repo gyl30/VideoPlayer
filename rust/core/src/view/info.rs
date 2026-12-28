@@ -14,15 +14,15 @@ impl Canvas {
         {
             "WEBM".to_owned()
         } else {
-            details.container.clone()
+            details.container.to_uppercase()
         };
         let mut media = vec![container];
         if s.duration > 0. {
             media.push(p.state.duration.clone());
         }
         let mut video = vec![details.video.clone()];
-        if let Some(pic) = &s.picture {
-            video.push(format!("{}x{}", pic.width, pic.height));
+        if let Some((w, h)) = details.dimensions {
+            video.push(format!("{w}x{h}"));
             if let Some(fps) = details.fps {
                 video.push(format!(
                     "{} fps",
@@ -61,7 +61,7 @@ impl Canvas {
             .iter()
             .map(|(name, value)| {
                 format!(
-                    r##"<span foreground="#{accent:06x}" weight="600">{name}</span> {value}"##,
+                    r##"<span foreground="#{accent:06x}" weight="bold">{name}</span> {value}"##,
                     accent = colors.accent,
                     value = gst::glib::markup_escape_text(value)
                 )
@@ -71,6 +71,7 @@ impl Canvas {
         self.set_font_size(13.);
         let label = self.layout.copy();
         label.set_single_paragraph_mode(false);
+        label.set_spacing(-pango::SCALE);
         label.set_width(-1);
         label.set_markup(&markup);
         let max_width = (width - 24.).clamp(1., 460.);
@@ -80,10 +81,10 @@ impl Canvas {
         label.set_width(((w - 30.).max(1.) * f64::from(pango::SCALE)) as i32);
         label.set_wrap(pango::WrapMode::WordChar);
         label.set_height(((height - 50.).max(1.) * f64::from(pango::SCALE)) as i32);
-        let h = f64::from(label.pixel_size().1) + 26.;
+        let h = f64::from(label.pixel_size().1) + 25.;
         self.info_background(&p.lib.theme, w, h)?;
         self.color(colors.text);
-        self.cr.move_to(27., 25.);
+        self.cr.move_to(27., 24.);
         show_layout(&self.cr, &label);
         Ok(())
     }

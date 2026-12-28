@@ -1918,6 +1918,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "copypasta"
+version = "0.10.3"
+dependencies = [
+ "copypasta 0.10.2",
+ "winit",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3742,7 +3750,7 @@ checksum = "015c4ae49e377fa0b8a7ba737541c8868ff9b7683f1a7a97a4e48296a5b3bd35"
 dependencies = [
  "bitflags 2.13.2",
  "clipboard-win 3.1.1",
- "copypasta",
+ "copypasta 0.10.2",
  "crossbeam",
  "crossbeam-channel",
  "educe",
@@ -8062,7 +8070,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb2c33d1082d4fa3e76a0e1cd3024d580e1967bc6bfb9ae0b7774b4b5f1312b"
 dependencies = [
  "accesskit_winit 0.29.2",
- "copypasta",
+ "copypasta 0.10.3",
  "masonry_core",
  "pollster",
  "tracing",
@@ -10024,11 +10032,14 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
+ "uds_windows",
  "unicode-segmentation",
  "url",
  "walkdir",
  "zbus 5.19.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10162,6 +10173,7 @@ dependencies = [
 name = "player-xilem"
 version = "0.1.0"
 dependencies = [
+ "copypasta 0.10.3",
  "masonry_winit",
  "player-core",
  "xilem",

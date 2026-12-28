@@ -1,5 +1,5 @@
 window { background: @frame_color; }
-.controls { padding: 0 12px; background: linear-gradient(to bottom, @seek_row 28px, @base 28px); color: @fg; font-size: 12px; }
+.controls { padding: 0 4px; background: linear-gradient(to bottom, @seek_row 28px, @base 28px); color: @fg; font-size: 12px; }
 button { color: inherit; background: transparent; box-shadow: none; text-shadow: none; border: none; border-radius: 6px; padding: 0; min-width: 0; }
 button.selected, button:hover { background: @hover; }
 button.primary:not(:disabled) { border-radius: 8px; background: @accent; }

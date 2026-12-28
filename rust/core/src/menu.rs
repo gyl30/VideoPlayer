@@ -14,8 +14,6 @@ pub enum Panel {
     #[default]
     Closed,
     OpenMedia,
-    ConfirmClear,
-    Cleared,
     Main,
     List,
     Speed,
@@ -46,24 +44,12 @@ pub(crate) struct ListTool {
     pub slot_from_right: u8,
 }
 
-pub(crate) const LIST_TOOLS: [ListTool; 4] = [
+pub(crate) const LIST_TOOLS: [ListTool; 2] = [
     ListTool {
         label: "管理播放列表",
         panel: Manage,
         icon: player_ui::PlaylistIcon::Manage,
         slot_from_right: 0,
-    },
-    ListTool {
-        label: "批量管理文件",
-        panel: Batch,
-        icon: player_ui::PlaylistIcon::Batch,
-        slot_from_right: 2,
-    },
-    ListTool {
-        label: "打开媒体",
-        panel: OpenMedia,
-        icon: player_ui::PlaylistIcon::Open,
-        slot_from_right: 3,
     },
     ListTool {
         label: "新建播放列表",
@@ -101,8 +87,7 @@ pub enum Choice {
     Branch(usize),
     Play { list: usize, file: usize },
     Recent(usize),
-    Clear { with_progress: bool },
-    UndoClear,
+    Clear,
     ToggleAudio,
     Hardware,
     Deinterlace,
@@ -174,8 +159,18 @@ impl Player {
             .replace("arrow", "");
         if self.text_input() {
             match key.as_str() {
-                "backspace" => {
-                    self.menu.draft.pop();
+                "ctrl+a" => self.menu.select_name = true,
+                "end" | "right" => self.menu.select_name = false,
+                "backspace" | "delete" => {
+                    if std::mem::take(&mut self.menu.select_name) {
+                        self.menu.draft.clear();
+                    } else if key == "backspace" {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        if let Some((start, _)) = self.menu.draft.grapheme_indices(true).next_back()
+                        {
+                            self.menu.draft.truncate(start);
+                        }
+                    }
                     self.menu.rows_cache = None;
                 }
                 "enter" | "return" => self.pick(Choice::ConfirmName),
@@ -221,10 +216,6 @@ impl Player {
             return;
         }
         match player_ui::shortcuts::lookup(&key) {
-            Some(Action::Playlist) => {
-                self.dispatch(Action::Playlist);
-                self.menu.list_keyboard_focus = self.menu.panel == List;
-            }
             Some(Action::Scroll(step)) => self.step_volume(step),
             Some(action) => self.dispatch(action),
             None => {}
@@ -236,6 +227,12 @@ impl Player {
                 && let Some(target) = view::OpenTarget::hit(self.size, x, y)
             {
                 self.dispatch(target.action())
+            }
+            return;
+        }
+        if self.text_input() {
+            if let Some(choice) = view::Layout::name_hit(self, x, y) {
+                self.pick(choice);
             }
             return;
         }
@@ -366,20 +363,19 @@ impl Player {
                             .as_ref()
                             .is_some_and(|s| entry.files.get(*file) == Some(&s.path))
                 }
-                Mark { list, file } => self
-                    .menu
-                    .marked
-                    .contains(&self.lib.lists[*list].files[*file]),
+                Mark { list, file } => self.menu.marked.contains(&(*list, *file)),
                 Switch(i) => source == *i,
                 _ => false,
             };
             let enabled = match &choice {
                 Note => false,
+                ConfirmName => !self.menu.draft.trim().is_empty(),
                 Show(Chapters) => self
                     .session
                     .as_ref()
                     .is_some_and(|s| !s.chapters.is_empty()),
-                Show(Sub) | Do(Action::Screenshot | Action::Step(_)) => self.has_video(),
+                Show(Sub) => self.source_has_video(),
+                Do(Action::Screenshot | Action::Step(_)) => self.has_video(),
                 Show(Audio) => self
                     .session
                     .as_ref()
@@ -417,26 +413,6 @@ impl Player {
                 add("打开文件", Do(Action::Open));
                 add("打开文件夹", Do(Action::Folder));
             }
-            ConfirmClear => {
-                add("取消", Back);
-                add(
-                    "仅清空历史，保留续播进度",
-                    Clear {
-                        with_progress: false,
-                    },
-                );
-                add(
-                    "清空历史及对应的续播进度",
-                    Clear {
-                        with_progress: true,
-                    },
-                );
-            }
-            Cleared => {
-                add("播放历史已清空", Note);
-                add("完成", Show(Closed));
-                add("撤销清空", UndoClear);
-            }
             Main => {
                 add("截图   Ctrl+Shift+S", Do(Action::Screenshot));
                 add("播放顺序", Show(Order));
@@ -454,7 +430,7 @@ impl Player {
             }
             Speed => {
                 for rate in SPEEDS {
-                    add(&format!("{rate}×"), Rate(rate))
+                    add(&format!("{rate}x"), Rate(rate))
                 }
             }
             Panel::Order => {
@@ -558,7 +534,7 @@ impl Player {
                     add(&title, Recent(i));
                 }
                 if any {
-                    add("清空播放历史", Show(ConfirmClear))
+                    add("清空播放历史", Clear)
                 } else {
                     add("暂无播放历史", Note)
                 }
@@ -601,7 +577,13 @@ impl Player {
                 }
             }
             FileContext(i) => {
-                add("从播放列表移除", Remove(i));
+                if self.menu.marked.len() > 1
+                    && self.menu.marked.iter().all(|&(list, _)| list == source)
+                {
+                    add("从播放列表移除所选文件", RemoveMarked);
+                } else {
+                    add("从播放列表移除", Remove(i));
+                }
                 add("返回列表", Back);
             }
             ListContext(i) => {
@@ -658,6 +640,7 @@ impl Player {
                 add("加宽列表", Width(40));
                 add("缩窄列表", Width(-40));
                 add("整理列表文件…", Show(Organize));
+                add("批量管理文件", Show(Batch));
                 if self.lib.lists.len() > 1 {
                     add("删除当前列表…", Show(Delete(i)))
                 }
@@ -665,9 +648,8 @@ impl Player {
                     add(&format!("{}  ({})", list.name, list.files.len()), Switch(j))
                 }
             }
-            Name(_) => {
-                add(&format!("{}▏", self.menu.draft), Note);
-                add("确认   Enter", ConfirmName);
+            Name(index) => {
+                add(if index.is_some() { "保存" } else { "创建" }, ConfirmName);
                 add("取消", Back)
             }
             Delete(i) => {
@@ -722,17 +704,9 @@ impl Player {
                 }
                 self.dispatch(Action::Files(vec![p]))
             }
-            Clear { with_progress } => {
-                let cleared = self.lib.clear_history(with_progress);
+            Clear => {
+                self.lib.clear_history();
                 self.persist();
-                self.show(Cleared);
-                self.menu.cleared_history = cleared;
-            }
-            UndoClear => {
-                self.lib
-                    .undo_clear(std::mem::take(&mut self.menu.cleared_history));
-                self.persist();
-                self.show(History);
             }
             Hardware => {
                 self.lib.hardware = !self.lib.hardware;
@@ -740,6 +714,11 @@ impl Player {
             }
             ToggleAudio => {
                 self.opts.audio_only = !self.opts.audio_only;
+                if let Some(s) = &mut self.session
+                    && let Err(e) = s.set_audio_only(self.opts.audio_only, self.lib.rate())
+                {
+                    self.toast(e.to_string());
+                }
                 self.preview.clear()
             }
             Deinterlace => {
@@ -782,7 +761,7 @@ impl Player {
                 }
                 let paths = match index {
                     Some(i) => [self.lib.lists[browsed].files[i].clone()].into(),
-                    None => std::mem::take(&mut self.menu.marked),
+                    None => self.marked_paths(browsed),
                 };
                 let count = self.lib.transfer(browsed, target, &paths, op);
                 if op == Transfer::Move
@@ -880,9 +859,8 @@ impl Player {
                 self.menu.panel = Manage;
             }
             Mark { list, file } => {
-                let path = &self.lib.lists[list].files[file];
-                if !self.menu.marked.remove(path) {
-                    self.menu.marked.insert(path.clone());
+                if !self.menu.marked.remove(&(list, file)) {
+                    self.menu.marked.insert((list, file));
                 }
                 self.menu.panel = Batch;
             }
@@ -890,7 +868,9 @@ impl Player {
                 if self.menu.marked.len() == self.lib.lists[browsed].files.len() {
                     self.menu.marked.clear();
                 } else {
-                    self.menu.marked = self.lib.lists[browsed].files.iter().cloned().collect();
+                    self.menu.marked = (0..self.lib.lists[browsed].files.len())
+                        .map(|file| (browsed, file))
+                        .collect();
                 }
                 self.menu.panel = Batch;
             }
@@ -898,14 +878,22 @@ impl Player {
                 self.remove_files([self.lib.lists[browsed].files[i].clone()].into());
             }
             RemoveMarked => {
-                let marked = std::mem::take(&mut self.menu.marked);
-                self.remove_files(marked);
+                self.remove_files(self.marked_paths(browsed));
             }
         }
         if self.menu.panel == Closed {
             self.menu = Menu::default();
         }
     }
+    fn marked_paths(&self, list: usize) -> std::collections::HashSet<std::path::PathBuf> {
+        self.menu
+            .marked
+            .iter()
+            .filter(|&&(i, _)| i == list)
+            .filter_map(|&(_, row)| self.lib.lists[list].files.get(row).cloned())
+            .collect()
+    }
+
     fn remove_files(&mut self, paths: std::collections::HashSet<std::path::PathBuf>) {
         let browsed = self.browsed_index();
         self.lib.lists[browsed].remove(&paths);

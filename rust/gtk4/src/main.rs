@@ -1,3 +1,4 @@
+mod help;
 mod title;
 mod volume;
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -148,6 +149,9 @@ fn open(app: &gtk::Application) {
     let seek = seek_slider(&player);
     let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     timeline.set_height_request(28);
+    let inset = (ui::layout::PADDING - ui::layout::TOOL_PADDING) as i32;
+    timeline.set_margin_start(inset);
+    timeline.set_margin_end(inset);
     let elapsed = gtk::Label::new(None);
     let duration = gtk::Label::new(None);
     elapsed.set_width_request(72);
@@ -166,8 +170,9 @@ fn open(app: &gtk::Application) {
     timeline.append(&track);
     timeline.append(&duration);
     controls.append(&timeline);
-    let [left, center, right] =
-        std::array::from_fn(|_| gtk::Box::new(gtk::Orientation::Horizontal, 2));
+    let [left, center, right] = std::array::from_fn(|_| {
+        gtk::Box::new(gtk::Orientation::Horizontal, ui::layout::GAP as i32)
+    });
     let row = gtk::CenterBox::new();
     row.set_start_widget(Some(&left));
     row.set_center_widget(Some(&center));
@@ -180,7 +185,7 @@ fn open(app: &gtk::Application) {
     controls.append(&overlay);
     stage.add_overlay(&controls);
     window.set_child(Some(&stage));
-    window.set_size_request(ui::layout::MIN_WIDTH as i32, 320);
+    window.set_size_request(ui::layout::MIN_WIDTH as i32, ui::layout::MIN_HEIGHT as i32);
     let mut buttons = Vec::new();
     for (row, group) in [&left, &center, &right].into_iter().zip(ui::GROUPS) {
         for &c in group {
@@ -208,6 +213,13 @@ fn open(app: &gtk::Application) {
     });
     window.present();
 
+    #[cfg(target_os = "linux")]
+    let native_help = !window
+        .surface()
+        .is_some_and(|surface| surface.is::<gdk4_x11::X11Surface>());
+    #[cfg(not(target_os = "linux"))]
+    let native_help = true;
+    let mut help = None;
     let weak = window.downgrade();
     let mut previous = player_core::State::default();
     let mut frame_style = ui::title::WindowFrame::default();
@@ -215,6 +227,9 @@ fn open(app: &gtk::Application) {
         let Some(window) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
+        if native_help {
+            help::sync(&mut help, &window, &player);
+        }
         let mut player = player.borrow_mut();
         if video.width() > 0 && video.height() > 0 {
             player.resize_in_window(
@@ -475,19 +490,14 @@ fn bind_controls(
     });
 }
 
-fn bind_input(
-    window: &gtk::ApplicationWindow,
-    video: &gtk::Picture,
-    player: &Session,
-) -> gtk::EventControllerKey {
+fn bind_surface(video: &gtk::Picture, dispatch: impl Fn(Action) + Clone + 'static) {
     let click = gtk::GestureClick::new();
-    let session = player.clone();
+    let send = dispatch.clone();
     click.connect_pressed(move |event, count, x, y| {
         let Some(view) = event.widget() else { return };
         view.grab_focus();
         let (x, y) = (x / view.width() as f64, y / view.height() as f64);
         let modifiers = event.current_event_state();
-        let mut player = session.borrow_mut();
         let event = match event.current_button() {
             3 => E::Context,
             1 if modifiers.contains(gdk::ModifierType::CONTROL_MASK) => E::Toggle,
@@ -496,17 +506,17 @@ fn bind_input(
             1 => E::Down,
             _ => return,
         };
-        player.dispatch(Action::Surface(event, x, y));
+        send(Action::Surface(event, x, y));
         if event == E::Down {
-            player.dispatch(Action::Pointer(x, y));
+            send(Action::Pointer(x, y));
         }
     });
-    let session = player.clone();
+    let send = dispatch.clone();
     click.connect_released(move |event, _, x, y| {
         if event.current_button() == 1
             && let Some(view) = event.widget()
         {
-            session.borrow_mut().dispatch(Action::Surface(
+            send(Action::Surface(
                 E::Up,
                 x / view.width() as f64,
                 y / view.height() as f64,
@@ -517,31 +527,36 @@ fn bind_input(
     video.add_controller(click);
 
     let motion = gtk::EventControllerMotion::new();
-    let session = player.clone();
+    let send = dispatch.clone();
     motion.connect_motion(move |event, x, y| {
         if let Some(view) = event.widget() {
-            session.borrow_mut().dispatch(Action::Surface(
+            send(Action::Surface(
                 E::Move,
                 x / view.width() as f64,
                 y / view.height() as f64,
             ));
         }
     });
-    let session = player.clone();
-    motion.connect_leave(move |_| {
-        session
-            .borrow_mut()
-            .dispatch(Action::Surface(E::Leave, 0., 0.))
-    });
+    let send = dispatch.clone();
+    motion.connect_leave(move |_| send(Action::Surface(E::Leave, 0., 0.)));
     video.add_controller(motion);
 
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-    let session = player.clone();
+    let send = dispatch;
     wheel.connect_scroll(move |_, _, y| {
-        session.borrow_mut().dispatch(Action::Scroll(-y));
+        send(Action::Scroll(-y));
         glib::Propagation::Stop
     });
     video.add_controller(wheel);
+}
+
+fn bind_input(
+    window: &gtk::ApplicationWindow,
+    video: &gtk::Picture,
+    player: &Session,
+) -> gtk::EventControllerKey {
+    let session = player.clone();
+    bind_surface(video, move |action| session.borrow_mut().dispatch(action));
 
     let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     let session = player.clone();

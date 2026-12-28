@@ -64,7 +64,6 @@ impl Preview {
             return;
         }
         let target = (path.to_owned(), second);
-        self.image = None;
         let worker = self.worker.get_or_insert_with(Worker::start);
         let _ = worker.request.send(target.clone());
         self.target = Some(target);

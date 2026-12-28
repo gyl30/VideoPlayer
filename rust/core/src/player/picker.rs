@@ -20,19 +20,27 @@ pub(super) enum Selection {
         target: Option<ListId>,
         paths: Vec<PathBuf>,
     },
-    Saved(anyhow::Result<PathBuf>),
+    Saved(PathBuf),
 }
 
 impl Picker {
-    fn pick(self) -> Option<Vec<PathBuf>> {
-        let dialog = rfd::FileDialog::new();
+    fn pick(self, directory: Option<PathBuf>) -> Option<Vec<PathBuf>> {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = directory {
+            dialog = dialog.set_directory(dir);
+        }
         match self {
-            Self::AppendFolder(_) => dialog.pick_folder().map(|p| vec![p]),
+            Self::AppendFolder(_) => dialog
+                .set_title("打开媒体文件夹")
+                .pick_folder()
+                .map(|p| vec![p]),
             Self::Subtitle => dialog
+                .set_title("载入字幕文件")
                 .add_filter("字幕", library::SUBS)
                 .pick_file()
                 .map(|p| vec![p]),
             Self::AppendFiles(_) => dialog
+                .set_title("打开媒体文件")
                 .add_filter("媒体文件", &[library::VIDEO, library::AUDIO].concat())
                 .add_filter("视频文件", library::VIDEO)
                 .add_filter("音频文件", library::AUDIO)
@@ -104,18 +112,34 @@ impl Player {
         else {
             return self.toast("当前没有可截图的视频画面");
         };
+        let fit = self.fit;
         self.dialog_task(move || {
             let path = screenshot_path(&capture.media)?;
-            Some(Selection::Saved(
-                capture
-                    .picture()
-                    .and_then(|picture| view::screenshot(&picture, &path))
-                    .map(|_| path),
-            ))
+            let sideways = capture.sideways;
+            let result = capture
+                .picture()
+                .and_then(|picture| view::screenshot(&picture, &path, fit, sideways));
+            if let Err(error) = result {
+                rfd::MessageDialog::new()
+                    .set_title("保存截图失败")
+                    .set_description(error.to_string())
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+                return None;
+            }
+            Some(Selection::Saved(path))
         });
     }
     pub(crate) fn choose(&mut self, picker: Picker) {
-        self.dialog_task(move || picker.pick().map(|paths| picker.collect(paths)));
+        let directory = match picker {
+            Picker::Subtitle => self
+                .session
+                .as_ref()
+                .and_then(|s| s.path.parent())
+                .map(Path::to_owned),
+            _ => None,
+        };
+        self.dialog_task(move || picker.pick(directory).map(|paths| picker.collect(paths)));
     }
     fn dialog_task(&mut self, task: impl FnOnce() -> Option<Selection> + Send + 'static) {
         if self.dialog.is_some() {
@@ -131,22 +155,40 @@ impl Player {
     }
 
     pub(crate) fn receive_launch(&mut self, paths: Vec<PathBuf>) {
+        if self.enqueue_launch(paths) {
+            self.open_pending_launches();
+        }
+    }
+
+    fn enqueue_launch(&mut self, paths: Vec<PathBuf>) -> bool {
         self.window_request
             .get_or_insert(crate::WindowRequest::Raise);
         if paths.is_empty() {
-            return;
+            return true;
         }
-        if self.pending_launches.len() >= 64 {
-            return self.toast("待打开的文件请求过多");
+        let bytes = paths.iter().fold(0usize, |total, path| {
+            total
+                .saturating_add(size_of::<PathBuf>())
+                .saturating_add(path.as_os_str().len())
+        });
+        if self.pending_launch_bytes.saturating_add(bytes) > 32 * 1024 * 1024 {
+            self.toast("待打开的文件请求过多");
+            return false;
         }
+        self.pending_launch_bytes += bytes;
         self.pending_launches.push(paths);
-        self.open_pending_launches();
+        true
     }
 
     pub(super) fn poll_launches(&mut self) {
         self.open_pending_launches();
-        for paths in self.desktop.drain() {
-            self.receive_launch(paths);
+        #[cfg(any(unix, windows))]
+        for _ in 0..8 {
+            let Some((paths, reply)) = self.desktop.next_launch() else {
+                break;
+            };
+            reply.finish(self.enqueue_launch(paths));
+            self.open_pending_launches();
         }
     }
 
@@ -156,9 +198,10 @@ impl Player {
         if self.dialog.is_some() || !matches!(self.menu.panel, Panel::Closed | Panel::List) {
             return;
         }
+        self.pending_launch_bytes = 0;
         for paths in std::mem::take(&mut self.pending_launches) {
             let sidebar = self.menu.panel == Panel::List;
-            self.open_files(paths);
+            self.open_media(paths);
             if sidebar && self.menu.panel == Panel::Closed {
                 self.show(Panel::List);
             }
@@ -174,11 +217,13 @@ impl Player {
         self.dialog = None;
         let (target, paths) = match selection {
             Ok(Selection::Open { target, paths }) => (target, paths),
-            Ok(Selection::Saved(Ok(path))) => {
-                return self.toast(format!("截图已保存到 {}", path.display()));
-            }
-            Ok(Selection::Saved(Err(error))) => {
-                return self.toast(format!("保存截图失败  {error}"));
+            Ok(Selection::Saved(path)) => {
+                self.toast(format!("截图已保存到\n{}", path.display()));
+                #[cfg(target_os = "linux")]
+                if let Some(window) = self.x11_parent() {
+                    self.hint_pointer = player_x11::query_pointer_xid(window).ok();
+                }
+                return;
             }
             Err(_) => return,
         };
@@ -201,7 +246,7 @@ impl Player {
         );
         if !files.is_empty() {
             self.append_files(self.lib.list().id, files);
-        } else if self.has_video()
+        } else if self.source_has_video()
             && let Some(path) = subtitle
         {
             self.open_files(vec![path]);
@@ -215,15 +260,13 @@ impl Player {
         let list = &mut self.lib.lists[i];
         let before = list.files.len();
         if list.add(paths).is_none() {
-            return self.toast("未找到支持的媒体文件");
+            return;
         }
         let added = list.files.len() - before;
         if added == 0 {
-            return self.toast("所选文件已在播放列表中");
+            return;
         }
-        let message = format!("已添加 {added} 项到「{}」", list.name);
         self.files_appended(i, before, added);
-        self.save();
-        self.toast(message);
+        self.persist();
     }
 }

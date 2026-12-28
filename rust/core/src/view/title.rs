@@ -44,6 +44,101 @@ impl Marquee {
 }
 
 impl Canvas {
+    pub(super) fn dialog_title(&self, theme: &str, width: f64, hover: bool) -> Result<()> {
+        let layout = Layout::for_theme(theme);
+        let style = Style::for_theme(theme);
+        let window = WindowState {
+            active: true,
+            hover: hover.then_some(Button::Close),
+            ..Default::default()
+        };
+        let h = f64::from(layout.height);
+        self.background(theme, style, width, h, window);
+        let close = layout.dialog_close(width);
+        self.title_button(theme, window, Button::Close, close.start)?;
+        if layout.left {
+            self.layout.set_alignment(pango::Alignment::Center);
+            self.text(
+                "快捷键说明",
+                close.end,
+                h / 2.,
+                width - close.end * 2.,
+                13.,
+                style.text,
+            );
+            self.layout.set_alignment(pango::Alignment::Left);
+        } else {
+            self.bold(true);
+            self.text(
+                "快捷键说明",
+                14. + f64::from(layout.inset),
+                h / 2.,
+                close.start - 24.,
+                if theme == "xp" { 13. } else { 14. },
+                if theme == "dark" {
+                    0xf5f5f5
+                } else {
+                    style.text
+                },
+            );
+            self.bold(false);
+        }
+        Ok(())
+    }
+
+    fn title_button(&self, theme: &str, window: WindowState, button: Button, x: f64) -> Result<()> {
+        let style = Style::for_theme(theme);
+        let layout = Layout::for_theme(theme);
+        let h = f64::from(layout.height);
+        let hover = window.hover == Some(button);
+        let down = window.pressed == Some(button) && hover;
+        let face = match (window.active, hover, down) {
+            (false, _, _) => theme::Face::Inactive,
+            (_, _, true) => theme::Face::Pressed,
+            (_, true, _) => theme::Face::Hovered,
+            _ => theme::Face::Normal,
+        };
+        let mut icon = button.icon(theme, window.maximized);
+        let (size, center) = match theme {
+            "macos" => {
+                self.traffic_light(button, x + 10., face)?;
+                (10, x + 10.)
+            }
+            "xp" => {
+                self.xp_button(button, x, face)?;
+                (14, x + 12.)
+            }
+            _ => {
+                if hover {
+                    let color = match (button, down) {
+                        (Button::Close, true) => style.close_pressed,
+                        (Button::Close, false) => style.close_hover,
+                        (_, true) => style.pressed,
+                        (_, false) => style.hover,
+                    };
+                    if button == Button::Close {
+                        icon = icon.with_color(0xffffff);
+                    }
+                    self.block(x, 0., 44., h, color);
+                }
+                (14, x + 22.)
+            }
+        };
+        let mut rgba = icon.rgba(size);
+        if layout.left {
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel[3] = (u16::from(pixel[3]) * 3 / 5) as u8;
+            }
+        }
+        self.title_icon(
+            rgba,
+            size as i32,
+            center - f64::from(size) / 2.,
+            (h - f64::from(size)) / 2.,
+        )?;
+        Ok(())
+    }
+
     pub(super) fn title_icon(&self, mut rgba: Vec<u8>, size: i32, x: f64, y: f64) -> Result<()> {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             let [r, g, b, a] = *pixel;
@@ -166,52 +261,7 @@ impl TitleBar {
         }
         let mut x = layout.buttons_start(w);
         for button in layout.buttons {
-            let hover = self.window.hover == Some(button);
-            let down = self.window.pressed == Some(button) && hover;
-            let face = match (self.window.active, hover, down) {
-                (false, _, _) => theme::Face::Inactive,
-                (_, _, true) => theme::Face::Pressed,
-                (_, true, _) => theme::Face::Hovered,
-                _ => theme::Face::Normal,
-            };
-            let mut icon = button.icon(&self.theme, self.window.maximized);
-            let (size, center) = match self.theme.as_str() {
-                "macos" => {
-                    c.traffic_light(button, x + 10., face)?;
-                    (10, x + 10.)
-                }
-                "xp" => {
-                    c.xp_button(button, x, face)?;
-                    (14, x + 12.)
-                }
-                _ => {
-                    if hover {
-                        let color = match (button, down) {
-                            (Button::Close, true) => style.close_pressed,
-                            (Button::Close, false) => style.close_hover,
-                            (_, true) => style.pressed,
-                            (_, false) => style.hover,
-                        };
-                        if button == Button::Close {
-                            icon = icon.with_color(0xffffff);
-                        }
-                        c.block(x, 0., 44., h, color);
-                    }
-                    (14, x + 22.)
-                }
-            };
-            let mut rgba = icon.rgba(size);
-            if layout.left {
-                for pixel in rgba.as_chunks_mut::<4>().0 {
-                    pixel[3] = (u16::from(pixel[3]) * 3 / 5) as u8;
-                }
-            }
-            c.title_icon(
-                rgba,
-                size as i32,
-                center - f64::from(size) / 2.,
-                (h - f64::from(size)) / 2.,
-            )?;
+            c.title_button(&self.theme, self.window, button, x)?;
             x += f64::from(layout.button_width(button));
         }
         drop(c);

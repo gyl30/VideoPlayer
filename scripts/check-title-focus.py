@@ -30,7 +30,7 @@ def capture(screen, peer, folder, name, theme):
             check(process.poll() is None, f"{name} 提前退出")
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
             if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "VideoPlayer")
+                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return [screen.create_resource_object("window", int(i)) for i in ids]
 
         win = max(wait(windows), key=lambda w: w.get_geometry().width)

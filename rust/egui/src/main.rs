@@ -175,7 +175,23 @@ impl Viewer {
                     self.player.dispatch(Action::ControlsHover(false));
                     Action::Surface(SurfaceEvent::Leave, 0., 0.)
                 }
-                Event::MouseWheel { delta, .. } => Action::Scroll(delta.y.into()),
+                Event::MouseWheel { delta, .. } => {
+                    let state = self.player.state();
+                    let (rect, _) = self.content(ctx, ctx.content_rect());
+                    if state.controls
+                        && !state.compact
+                        && ctx.pointer_hover_pos().is_some_and(|pos| {
+                            ui::layout::volume_hit(
+                                (pos.x - rect.left()).into(),
+                                (rect.bottom() - pos.y).into(),
+                            )
+                        })
+                    {
+                        Action::VolumeStep(delta.y.into())
+                    } else {
+                        Action::Scroll(delta.y.into())
+                    }
+                }
                 Event::Key {
                     key,
                     pressed: true,
@@ -277,9 +293,11 @@ impl Viewer {
         ui.spacing_mut().item_spacing.y = 15.;
         let seek = ui
             .horizontal(|ui| {
+                let inset = (ui::layout::PADDING - ui::layout::TOOL_PADDING) as f32;
+                ui.add_space(inset);
                 ui.spacing_mut().item_spacing.x = 4.;
                 ui.add_sized([68., 28.], egui::Label::new(elapsed));
-                ui.spacing_mut().slider_width = ui.available_width() - 72.;
+                ui.spacing_mut().slider_width = ui.available_width() - 72. - inset;
                 ui.spacing_mut().interact_size.y = 17.;
                 ui.spacing_mut().slider_rail_height = 4.;
                 ui.visuals_mut().widgets.inactive.bg_fill = rgb(state.colors().slider_groove);
@@ -358,14 +376,22 @@ impl Viewer {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(2., 2.);
-            ui.spacing_mut().item_spacing.x = 2.;
+            ui.spacing_mut().item_spacing.x = ui::layout::GAP as f32;
             let center = ui.max_rect().center().x;
             for c in ui::controls() {
                 if c == Control::Previous {
-                    ui.add_space((center - 97. - ui.cursor().left()).max(0.));
+                    ui.add_space(
+                        (center
+                            - ui::layout::group_width(&ui::TRANSPORT) as f32 / 2.
+                            - ui.cursor().left())
+                        .max(0.),
+                    );
                 }
                 if c == Control::Open {
-                    ui.add_space((ui.available_width() - 142.).max(0.));
+                    ui.add_space(
+                        (ui.available_width() - ui::layout::group_width(&ui::WINDOW) as f32)
+                            .max(0.),
+                    );
                 }
                 let button = match c.icon(&state) {
                     Some(icon) => {
@@ -556,7 +582,7 @@ impl eframe::App for Viewer {
                     let row = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width(), 28.));
                     ui.painter()
                         .rect_filled(row, 0., rgb(self.player.state().colors().seek_row));
-                    let inner = bar.shrink2(egui::vec2(ui::layout::PADDING as f32, 0.));
+                    let inner = bar.shrink2(egui::vec2(ui::layout::TOOL_PADDING as f32, 0.));
                     self.controls(
                         &mut ui
                             .new_child(egui::UiBuilder::new().id_salt("controls").max_rect(inner)),
@@ -578,7 +604,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
             .with_inner_size([1000., 650.])
-            .with_min_inner_size([ui::layout::MIN_WIDTH as f32, 320.]),
+            .with_min_inner_size([ui::layout::MIN_WIDTH as f32, ui::layout::MIN_HEIGHT as f32]),
         ..Default::default()
     };
     eframe::run_native(

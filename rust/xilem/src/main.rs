@@ -187,7 +187,7 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
         })))
         .prop(Padding::from_vh(0., 0.)),
     )
-    .width(54.px())
+    .width((Control::Speed.width() as f32).px())
     .height(36.px());
     let input = app.input.borrow();
     let volume = (!input.compact()).then(|| volume::Meter::new(s));
@@ -197,14 +197,15 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
         control(Control::Mute),
         volume,
     ))
-    .gap(2.px())
+    .gap((ui::layout::GAP as f32).px())
     .cross_axis_alignment(CrossAxisAlignment::Center)
     .main_axis_alignment(MainAxisAlignment::Start)
     .must_fill_major_axis(true)
     .flex(1.);
-    let center = flex_row(ui::TRANSPORT.map(control).into_iter().collect::<Vec<_>>()).gap(2.px());
+    let center = flex_row(ui::TRANSPORT.map(control).into_iter().collect::<Vec<_>>())
+        .gap((ui::layout::GAP as f32).px());
     let right = flex_row(ui::WINDOW.map(control).into_iter().collect::<Vec<_>>())
-        .gap(2.px())
+        .gap((ui::layout::GAP as f32).px())
         .main_axis_alignment(MainAxisAlignment::End)
         .must_fill_major_axis(true)
         .flex(1.);
@@ -230,7 +231,7 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
         .prop(Background::Color(rgb(s.colors().seek_row)));
     let row = sized_box(row)
         .expand_width()
-        .prop(Padding::horizontal(ui::layout::PADDING as f64));
+        .prop(Padding::horizontal(ui::layout::TOOL_PADDING as f64));
     sized_box(flex_col((timeline, row)).gap(15.px()))
         .expand_width()
         .height((ui::layout::BAR_HEIGHT as f32).px())
@@ -360,7 +361,10 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
     let options = WindowOptions::new(app.player.state().window_title())
         .with_decorations(false)
         .with_initial_inner_size(LogicalSize::new(1000., 650.))
-        .with_min_inner_size(LogicalSize::new(500., 320.));
+        .with_min_inner_size(LogicalSize::new(
+            player_core::ui::layout::MIN_WIDTH as f64,
+            player_core::ui::layout::MIN_HEIGHT as f64,
+        ));
     let builder = Xilem::new_simple(app, view, options);
     let events = xilem::EventLoop::with_user_event().build()?;
     let proxy = events.create_proxy();

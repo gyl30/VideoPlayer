@@ -29,7 +29,7 @@ impl Layout {
             let separates = matches!(
                 (&menu.panel, &row.choice),
                 (Panel::Main, Choice::Show(Panel::History))
-                    | (Panel::History, Choice::Show(Panel::ConfirmClear))
+                    | (Panel::History, Choice::Clear)
                     | (Panel::Order, Choice::Do(crate::Action::LoopMark))
                     | (
                         Panel::Picture,
@@ -82,6 +82,32 @@ impl Layout {
     }
 }
 
+struct PopupStyle {
+    background: u32,
+    border: u32,
+    separator: u32,
+    disabled: u32,
+    indicator: u32,
+}
+
+impl PopupStyle {
+    fn new(theme: &str) -> Self {
+        let (background, border, separator, disabled, indicator) = match theme {
+            "macos" => (0xf8f8f8, 0xa6a6a6, 0xd5d5d5, 0x8a8a8a, 0x1d62c4),
+            "xp" => (0xffffff, 0xaca899, 0xaca899, 0x7d7a6c, 0x21a121),
+            "light" => (0xffffff, 0xc4c8cc, 0xe1e4e7, 0x8a8e92, 0x07843f),
+            _ => (0x1f1f1f, 0x2f2f2f, 0x2a2a2a, 0x676767, 0x07c160),
+        };
+        Self {
+            background,
+            border,
+            separator,
+            disabled,
+            indicator,
+        }
+    }
+}
+
 impl Canvas {
     fn rounded_rect(&self, x: f64, y: f64, w: f64, h: f64, radius: f64) {
         use std::f64::consts::FRAC_PI_2;
@@ -99,9 +125,27 @@ impl Canvas {
         self.cr.close_path();
     }
 
+    pub(super) fn emphasize_non_ascii(&self, label: &str) {
+        let attrs = pango::AttrList::new();
+        let mut start = 0;
+        for run in label.split(|c: char| c.is_ascii()) {
+            let end = start + run.len() as u32;
+            if !run.is_empty() {
+                let mut weight = pango::AttrInt::new_weight(pango::Weight::Bold);
+                weight.set_start_index(start);
+                weight.set_end_index(end);
+                attrs.insert(weight);
+            }
+            start = end + 1;
+        }
+        self.layout.set_attributes(Some(&attrs));
+    }
+
     fn popup_row(&self, p: &Player, menu: &Menu, l: &Layout, row: &Row, i: usize) -> Result<()> {
         let colors = p.state.colors();
-        let dark = p.lib.theme == "dark";
+        let theme = p.lib.theme.as_str();
+        let style = PopupStyle::new(theme);
+        let classic = matches!(theme, "xp" | "macos");
         let index = Some(i + menu.first_row());
         let active = row.enabled
             && (menu.hovered == index
@@ -110,26 +154,50 @@ impl Canvas {
         let center = (y + l.row / 2.).floor();
         let right = l.x + l.w;
         if l.separators.contains(&Some(i)) {
-            self.block(l.x + 15., y - 7., l.w - 30., 1., colors.splitter_border);
+            self.block(l.x + 15., y - 7., l.w - 30., 1., style.separator);
         }
-        if active || row.selected {
-            self.rounded_rect(l.x + 8., y + 1., l.w - 16., l.row - 2., 6.);
-            self.color(match (dark, row.selected) {
-                (true, true) => 0x1b3c2b,
-                (true, false) => 0x2a2a2a,
-                (false, _) => colors.selected,
-            });
+        if active || (row.selected && !classic) {
+            let (x_pad, y_pad, radius) = match theme {
+                "macos" => (1., 0., 0.),
+                "xp" => (4., 1., 0.),
+                _ => (8., 1., 6.),
+            };
+            self.rounded_rect(
+                l.x + x_pad,
+                y + y_pad,
+                l.w - 2. * x_pad,
+                l.row - 2. * y_pad,
+                radius,
+            );
+            if theme == "macos" {
+                let gradient = cairo::LinearGradient::new(0., y, 0., y + l.row);
+                gradient.add_color_stop_rgb(0., 74. / 255., 120. / 255., 230. / 255.);
+                gradient.add_color_stop_rgb(1., 31. / 255., 79. / 255., 212. / 255.);
+                self.cr.set_source(&gradient)?;
+            } else {
+                self.color(match (theme, row.selected) {
+                    ("light", true) => 0xd3ecdd,
+                    ("light", false) => 0xe9ebee,
+                    ("xp", _) => 0x316ac5,
+                    (_, true) => 0x1b3c2b,
+                    (_, false) => 0x2a2a2a,
+                });
+            }
             self.cr.fill()?;
         }
         if row.selected {
-            self.color(colors.accent);
+            self.color(if classic && active {
+                0xffffff
+            } else {
+                style.indicator
+            });
             self.cr
                 .arc(l.x + 20., center, 4., 0., std::f64::consts::TAU);
             self.cr.fill()?;
         }
         let color = if !row.enabled {
-            if dark { 0x676767 } else { colors.disabled }
-        } else if dark && (active || row.selected) {
+            style.disabled
+        } else if active && theme != "light" || row.selected && theme == "dark" {
             0xffffff
         } else {
             colors.text
@@ -149,24 +217,44 @@ impl Canvas {
             label = name;
             let key_width = match menu.panel {
                 Panel::Main => 77.,
-                Panel::Order => 7.,
+                Panel::Order => 8.,
                 Panel::Picture | Panel::Sub => 36.,
                 _ => 54.,
             };
-            self.text(key, end - key_width, center, key_width + 3., 12., color);
+            self.text(
+                key,
+                end - key_width,
+                center - 1.,
+                key_width + 3.,
+                12.,
+                color,
+            );
             end -= key_width + 5.;
         }
-        self.bold(!matches!(
+        if !matches!(
             row.choice,
             Choice::Rate(_) | Choice::Recent(_) | Choice::Track(..)
-        ));
-        self.text(label, l.x + indent, center, end - l.x - indent, 12., color);
+        ) {
+            self.emphasize_non_ascii(label);
+        }
+        self.text(
+            label,
+            l.x + indent,
+            if label.is_ascii() {
+                center - 1.
+            } else {
+                center
+            },
+            end - l.x - indent,
+            12.,
+            color,
+        );
         self.bold(false);
         if matches!(row.choice, Choice::Show(panel) if panel.is_submenu()) {
-            self.color_alpha(colors.text, if row.enabled { 170 } else { 95 });
-            self.cr.move_to(right - 16., center - 4.);
-            self.cr.line_to(right - 12., center);
-            self.cr.line_to(right - 16., center + 4.);
+            self.color_alpha(colors.text, 161);
+            self.cr.move_to(right - 16.5, center - 3.5);
+            self.cr.line_to(right - 12.5, center + 0.5);
+            self.cr.line_to(right - 16.5, center + 4.5);
             self.cr.close_path();
             self.cr.fill()?;
         }
@@ -174,12 +262,18 @@ impl Canvas {
     }
 
     pub(super) fn menu(&self, p: &Player, menu: &Menu) -> Result<()> {
+        if let Panel::Name(index) = menu.panel {
+            return self.name_dialog(p, menu, index.is_some());
+        }
         if let Some(main) = menu.main.as_deref()
             && Layout::side_fits(p.size.0 as f64, menu.panel)
         {
             self.menu(p, main)?;
         }
         let l = Layout::for_menu(p, menu);
+        if let Some((source, target)) = menu.transfer_preview() {
+            self.transfer_preview(p, &l, source, target);
+        }
         if p.toolbar_parent(menu.panel).is_none() {
             self.menu_body(p, menu, &l)?;
         }
@@ -227,8 +321,6 @@ impl Canvas {
 
         let title = match menu.panel {
             Panel::OpenMedia => "打开媒体",
-            Panel::Cleared => "最近播放",
-            Panel::ConfirmClear => "清空播放历史？",
             Panel::Main => "更多",
             Panel::Speed => "播放速度",
             Panel::List => "播放列表",
@@ -252,15 +344,14 @@ impl Canvas {
         };
         let popup = l.rows_top == Layout::PADDING;
         if popup {
-            c.rounded_rect(l.x, 0., l.w, h, 8.);
-            c.color(if p.lib.theme == "dark" {
-                0x2f2f2f
-            } else {
-                colors.splitter_border
-            });
+            let style = PopupStyle::new(&p.lib.theme);
+            self.block(l.x, 0., l.w, h, style.background);
+            let radius: f64 = if p.lib.theme == "dark" { 8. } else { 0. };
+            c.rounded_rect(l.x, 0., l.w, h, radius);
+            c.color(style.border);
             c.cr.fill()?;
-            c.rounded_rect(l.x + 1., 1., l.w - 2., h - 2., 7.);
-            c.color(bg);
+            c.rounded_rect(l.x + 1., 1., l.w - 2., h - 2., (radius - 1.).max(0.));
+            c.color(style.background);
             c.cr.fill()?;
         } else {
             c.block(l.x, 0., l.w, h, bg);
@@ -304,9 +395,7 @@ impl Canvas {
             let focused = menu.focus == Some(i + menu.first_row()) && row.enabled;
             let destructive = matches!(
                 row.choice,
-                crate::menu::Choice::Clear { .. }
-                    | crate::menu::Choice::DropList(_)
-                    | crate::menu::Choice::Show(Panel::ConfirmClear)
+                crate::menu::Choice::DropList(_) | crate::menu::Choice::Clear
             );
             if hovered || selected {
                 c.block(l.x + 6., y, l.w - 12., l.row, hover)
@@ -394,8 +483,7 @@ impl Canvas {
 impl Player {
     pub(super) fn toolbar_parent(&self, panel: Panel) -> Option<u32> {
         #[cfg(target_os = "linux")]
-        if !self.state.fullscreen
-            && !self.desktop.popup.disabled
+        if !self.desktop.popup.disabled
             && matches!(panel, Panel::Main | Panel::Speed | Panel::OpenMedia)
         {
             return self.x11_parent();

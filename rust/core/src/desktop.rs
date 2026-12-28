@@ -1,71 +1,18 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::{Path, PathBuf};
 
+mod inhibit;
+
 pub fn is_wayland(window: &(impl HasWindowHandle + ?Sized)) -> bool {
     window
         .window_handle()
         .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
 }
 
-#[cfg(unix)]
-struct Instance {
-    _lock: std::fs::File,
-    socket: std::os::unix::net::UnixDatagram,
-    endpoint: PathBuf,
-}
-#[cfg(unix)]
-impl Instance {
-    fn acquire(dir: &Path, paths: &[PathBuf]) -> anyhow::Result<Self> {
-        use std::{
-            fs::{self, OpenOptions},
-            os::unix::{fs::DirBuilderExt, net::UnixDatagram},
-        };
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("lock"))?;
-        let endpoint = dir.join("open.sock");
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let peer = UnixDatagram::unbound()?;
-                peer.set_nonblocking(true)?;
-                let bytes = serde_json::to_vec(paths)?;
-                anyhow::ensure!(bytes.len() <= 65535, "启动参数过长");
-                for _ in 0..20 {
-                    if peer.send_to(&bytes, &endpoint).is_ok() {
-                        std::process::exit(0)
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                anyhow::bail!("实例未响应")
-            }
-            Err(e) => return Err(e.into()),
-        }
-        if endpoint.exists() {
-            fs::remove_file(&endpoint)?
-        }
-        let socket = UnixDatagram::bind(&endpoint)?;
-        socket.set_nonblocking(true)?;
-        Ok(Self {
-            _lock: lock,
-            socket,
-            endpoint,
-        })
-    }
-}
-#[cfg(unix)]
-impl Drop for Instance {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.endpoint);
-    }
-}
+#[cfg(any(unix, windows))]
+mod instance;
+#[cfg(any(unix, windows))]
+use instance::Instance;
 
 pub fn x11_id(window: &(impl HasWindowHandle + ?Sized)) -> Option<u32> {
     match window.window_handle().ok()?.as_raw() {
@@ -127,6 +74,23 @@ impl crate::Player {
             .is_none_or(|tracker| tracker.accept_scroll(up))
     }
 
+    pub fn attach_x11_window_with_minimum(&mut self, id: u32) {
+        #[cfg(target_os = "linux")]
+        if self.desktop.window_id == Some(id) {
+            return;
+        }
+        self.attach_x11_window(Some(id));
+        #[cfg(target_os = "linux")]
+        if let Some(tracker) = &mut self.desktop.tracker
+            && let Err(error) = tracker.set_minimum_size(
+                player_ui::layout::MIN_WIDTH as u16,
+                player_ui::layout::MIN_HEIGHT as u16,
+            )
+        {
+            eprintln!("设置窗口最小尺寸失败 {error}");
+        }
+    }
+
     pub fn attach_x11_window(&mut self, id: Option<u32>) {
         self.attach_x11_window_with_size(id, None);
     }
@@ -167,6 +131,7 @@ impl crate::Player {
 }
 
 pub struct Desktop {
+    pub(crate) inhibitor: inhibit::Inhibitor,
     #[cfg(target_os = "linux")]
     window_id: Option<u32>,
     #[cfg(target_os = "linux")]
@@ -177,19 +142,20 @@ pub struct Desktop {
     tracker: Option<player_x11::WindowTracker>,
     #[cfg(target_os = "linux")]
     pub service: Option<crate::mpris::Service>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     instance: Instance,
 }
 impl Desktop {
     pub fn new(_id: &str, dir: &Path, paths: &[PathBuf]) -> Self {
         // 转发进程必须先退出，不能接管已运行窗口的总线名。
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let instance = Instance::acquire(dir, paths).unwrap_or_else(|e| {
             eprintln!("无法建立单实例连接 {e}");
             std::process::exit(1)
         });
         Self {
-            #[cfg(unix)]
+            inhibitor: Default::default(),
+            #[cfg(any(unix, windows))]
             instance,
             #[cfg(target_os = "linux")]
             window_id: None,
@@ -203,24 +169,8 @@ impl Desktop {
             service: crate::mpris::Service::new(_id).ok(),
         }
     }
-    pub fn drain(&self) -> Vec<Vec<PathBuf>> {
-        let mut out = vec![];
-        #[cfg(unix)]
-        {
-            let i = &self.instance;
-            let mut buf = [0; 65536];
-            for _ in 0..8 {
-                let Ok(n) = i.socket.recv(&mut buf) else {
-                    break;
-                };
-                if n < buf.len()
-                    && let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(&buf[..n])
-                    && paths.iter().all(|p| p.is_absolute())
-                {
-                    out.push(paths)
-                }
-            }
-        }
-        out
+    #[cfg(any(unix, windows))]
+    pub(crate) fn next_launch(&mut self) -> Option<(Vec<PathBuf>, instance::Reply)> {
+        self.instance.poll()
     }
 }

@@ -1,6 +1,6 @@
 use super::{Choice, Panel, Row};
 use crate::{Player, view::Layout};
-use std::{collections::HashSet, path::PathBuf};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(crate) struct Menu {
@@ -18,9 +18,9 @@ pub(crate) struct Menu {
     pub focus: Option<usize>,
     pub(crate) list_keyboard_focus: bool,
     pub draft: String,
+    pub select_name: bool,
     pub(super) editor: Option<Box<super::editor::Editor>>,
-    pub cleared_history: crate::library::ClearedHistory,
-    pub marked: HashSet<PathBuf>,
+    pub marked: HashSet<(usize, usize)>,
     stack: Vec<(Panel, usize, Option<usize>)>,
 }
 impl Menu {
@@ -131,10 +131,15 @@ impl Player {
                     .editor
                     .get_or_insert_with(|| Box::new(super::editor::Editor::new(&self.lib, list)));
             }
+            Panel::Batch => {
+                let current = self.browsed_index();
+                self.menu.marked.retain(|&(list, _)| list == current);
+            }
             Panel::TransferTo(..) => {}
             _ => self.menu.editor = None,
         }
         if let Panel::Name(index) = panel {
+            self.menu.select_name = index.is_some();
             self.menu.draft = index
                 .map(|i| self.lib.lists[i].name.clone())
                 .unwrap_or_default();
@@ -187,7 +192,7 @@ impl Player {
                         .unwrap_or(initial);
                     self.menu.focus = Some(i);
                     self.menu.fit(cap);
-                } else {
+                } else if panel != Panel::Speed {
                     self.menu.reveal(i, cap);
                 }
             }
@@ -218,6 +223,7 @@ impl Player {
                 shift(focus);
             }
         }
+        shift(&mut self.menu.anchor);
         if self.menu.panel == Panel::List {
             shift(&mut self.menu.focus);
             self.menu.hovered = None;
@@ -316,16 +322,8 @@ impl Player {
     }
     pub(super) fn navigate(&mut self, key: &str) -> bool {
         if self.menu.panel == Panel::Help {
-            let page = Layout::new(self).capacity as isize;
-            match key {
-                "escape" | "esc" => self.back_panel(),
-                "up" | "shift+tab" => self.scroll_help(-1),
-                "down" | "tab" => self.scroll_help(1),
-                "pageup" => self.scroll_help(-page),
-                "pagedown" => self.scroll_help(page),
-                "home" => self.scroll_help(isize::MIN),
-                "end" => self.scroll_help(isize::MAX),
-                _ => {}
+            if matches!(key, "escape" | "esc") {
+                self.back_panel();
             }
             return true;
         }
@@ -337,6 +335,10 @@ impl Player {
             match key {
                 "home" | "end" | "tab" | "shift+tab" | "shift+up" | "shift+down" => {
                     self.menu.list_keyboard_focus = true;
+                }
+                "escape" | "esc" => {
+                    self.set_fullscreen(false);
+                    return true;
                 }
                 "space" | " " => return false,
                 "left" | "right" | "up" | "down" | "pageup" | "pagedown"

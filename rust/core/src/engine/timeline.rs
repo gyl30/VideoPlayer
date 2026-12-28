@@ -29,6 +29,9 @@ pub(super) struct Timeline {
     pending: Option<Request>,
 }
 impl Timeline {
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
     pub fn cancel(&mut self) {
         self.pending = None;
     }

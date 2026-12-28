@@ -60,6 +60,7 @@ impl Original {
 
 pub(crate) struct Capture {
     pub media: PathBuf,
+    pub sideways: bool,
     picture: Arc<Picture>,
     original: Option<Original>,
 }
@@ -68,6 +69,7 @@ impl Session {
     pub fn capture(&self) -> Option<Capture> {
         Some(Capture {
             media: self.path.clone(),
+            sideways: self.details.sideways,
             picture: self.picture.clone()?,
             original: self.original.clone(),
         })

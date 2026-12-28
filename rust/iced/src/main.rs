@@ -101,8 +101,10 @@ fn events(event: Event, status: event::Status, id: window::Id) -> Option<Message
         }
         Event::Touch(iced::touch::Event::FingerLost { .. }) => Some(Message::Blur),
         Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => Some(Message::Modifiers(mods)),
+        Event::Mouse(mouse::Event::WheelScrolled { .. }) if status == event::Status::Captured => {
+            None
+        }
         Event::Keyboard(keyboard::Event::KeyPressed { .. })
-        | Event::Mouse(mouse::Event::WheelScrolled { .. })
             if status == event::Status::Captured =>
         {
             Some(Message::Send(Action::CommitSeek))
@@ -476,7 +478,7 @@ impl Viewer {
         };
         let group = |items: &[Control]| {
             iced::widget::Row::with_children(items.iter().copied().map(control))
-                .spacing(2)
+                .spacing(ui::layout::GAP as f32)
                 .align_y(iced::Center)
         };
         let mut tools = group(&ui::TOOLS);
@@ -505,7 +507,7 @@ impl Viewer {
         let timeline = container(timeline)
             .padding([0, ui::layout::PADDING as u16])
             .style(move |_| container::background(rgb(state.colors().seek_row)));
-        let controls = container(controls).padding([0, ui::layout::PADDING as u16]);
+        let controls = container(controls).padding([0, ui::layout::TOOL_PADDING as u16]);
         let bar = mouse_area(
             container(column![timeline, controls].spacing(15).height(BAR))
                 .style(|theme: &Theme| container::background(theme.palette().background)),
@@ -560,7 +562,10 @@ fn main() -> iced::Result {
             exit_on_close_request: false,
             decorations: false,
             size: Size::new(1000., 650.),
-            min_size: Some(Size::new(ui::layout::MIN_WIDTH as f32, 320.)),
+            min_size: Some(Size::new(
+                ui::layout::MIN_WIDTH as f32,
+                ui::layout::MIN_HEIGHT as f32,
+            )),
             ..window::Settings::default()
         })
         .run()

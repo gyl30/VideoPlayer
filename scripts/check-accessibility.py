@@ -30,7 +30,7 @@ def exercise(folder, name):
             desktop = Atspi.get_desktop(0)
             desktop.clear_cache()
             items = {(n.get_role(), n.get_name()): n for n in walk(desktop)}
-            if all((Atspi.Role.PUSH_BUTTON, text) in items for text in ("最小化", "最大化", "关闭", "播放")):
+            if all((Atspi.Role.PUSH_BUTTON, text) in items for text in ("最小化", "最大化", "关闭", "播放/暂停")):
                 return items
         except GLib.Error:
             return None
@@ -47,6 +47,13 @@ def exercise(folder, name):
                 volume = items[(Atspi.Role.SLIDER, "音量")]
                 check(volume.set_current_value(137), "无法设置音量")
                 wait(volume.get_current_value, lambda value: value == 137)
+                check(items[(Atspi.Role.PUSH_BUTTON, "更多")].do_action(0), "无法打开菜单")
+                key = (Atspi.Role.MENU_ITEM, "快捷键说明   ?")
+                menu = wait(controls, lambda nodes: nodes and key in nodes)
+                check(menu[key].do_action(0), "无法激活帮助菜单项")
+                help_nodes = wait(controls, lambda nodes: nodes and any("Ctrl+O" in label for _, label in nodes if label))
+                check(help_nodes[(Atspi.Role.PUSH_BUTTON, "关闭快捷键说明")].do_action(0), "无法关闭帮助框")
+                items = wait(controls, lambda nodes: nodes and not any("Ctrl+O" in label for _, label in nodes if label))
             close = items[(Atspi.Role.PUSH_BUTTON, "关闭")]
             check(close.do_action(0), "无法触发关闭")
             check(process.wait(timeout=5) == 0, "关闭后退出异常")

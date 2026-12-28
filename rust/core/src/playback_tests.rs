@@ -175,14 +175,14 @@ fn muted_volume_steps_from_silence_and_persists_while_idle() {
     assert_eq!(p.state().slider_volume(), 100);
     assert_eq!(p.state().volume_boost(), 0.5);
     p.dispatch(Action::Mute);
-    p.dispatch(Action::Scroll(1.));
+    p.dispatch(Action::VolumeStep(1.));
     assert_eq!(p.state().volume, 5);
     assert!(!p.state().muted);
     for step in [0., f64::NAN, f64::INFINITY] {
-        p.dispatch(Action::Scroll(step));
+        p.dispatch(Action::VolumeStep(step));
         assert_eq!(p.state().volume, 5);
     }
-    p.dispatch(Action::Scroll(-1.));
+    p.dispatch(Action::VolumeStep(-1.));
     wait_for(&mut p, |_| Library::load(tmp.path()).volume == 0);
     p.dispatch(Action::Mute);
     assert_eq!(p.state().volume, 125);
@@ -209,9 +209,21 @@ fn resumes_the_selected_file_and_preserves_pause_on_step() {
     });
     p.dispatch(Action::Toggle);
     p.dispatch(Action::Seek(0.25));
-    wait_for(&mut p, |p| (p.times().0 - 15.).abs() < 0.02);
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| (t - 15.).abs() < 0.02)
+    });
     p.dispatch(Action::Key(".".into()));
-    wait_for(&mut p, |p| (15.04..15.14).contains(&p.times().0));
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| (15.04..15.14).contains(&t))
+    });
     assert!(p.state().paused);
     p.dispatch(Action::Key(",".into()));
     wait_for(&mut p, |p| (p.times().0 - 15.).abs() < 0.04);
@@ -258,11 +270,11 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     assert!(rows[1].label.starts_with("英语") && rows[1].label.ends_with("（OPUS · 1 声道）"));
     p.show(Panel::Closed);
     p.dispatch(Action::Faster);
-    assert_eq!(p.state().rate, "1.25×")
+    assert_eq!(p.state().rate, "1.25x")
 }
 
 #[test]
-fn exact_rates_survive_restart_and_step_to_the_adjacent_preset() {
+fn speed_resets_on_restart_without_affecting_other_settings() {
     let dir = tempfile::tempdir().unwrap();
     let open = || Player::create("rate", dir.path().into(), vec![]);
     std::fs::write(
@@ -271,31 +283,31 @@ fn exact_rates_survive_restart_and_step_to_the_adjacent_preset() {
     )
     .unwrap();
     let mut p = open();
-    assert_eq!(p.state().rate, "1.5×");
+    assert_eq!(p.state().rate, "1x");
     let rate = 1.0050000000000001;
     p.change_rate(rate);
     p.dispatch(Action::Speed);
-    assert_eq!(p.state().rate, "1.01×");
+    assert_eq!(p.state().rate, "1.01x");
     assert!(p.rows().iter().all(|row| !row.selected));
     drop(p);
 
     let mut p = open();
-    assert_eq!(p.lib.rate(), rate);
-    assert_eq!(p.state().rate, "1.01×");
+    assert_eq!(p.state().rate, "1x");
+    p.change_rate(rate);
     assert_eq!(p.state().volume, 41);
     p.dispatch(Action::Slower);
-    assert_eq!(p.state().rate, "1×");
+    assert_eq!(p.state().rate, "1x");
     p.change_rate(1.1);
     p.dispatch(Action::Faster);
-    assert_eq!(p.state().rate, "1.25×");
+    assert_eq!(p.state().rate, "1.25x");
     p.dispatch(Action::Speed);
     assert!(
         p.rows()
             .iter()
-            .any(|row| row.selected && row.label == "1.25×")
+            .any(|row| row.selected && row.label == "1.25x")
     );
     drop(p);
-    assert_eq!(open().state().rate, "1.25×");
+    assert_eq!(open().state().rate, "1x");
 }
 
 #[test]
@@ -334,10 +346,19 @@ fn external_subtitles_are_composited() {
             .all(|px| px[1] < 40 && px[2] > 180)
     );
     let output = tmp.path().join("截图.png");
-    view::screenshot(&clean, &output).unwrap();
-    let png =
-        cairo::ImageSurface::create_from_png(&mut std::fs::File::open(output).unwrap()).unwrap();
-    assert_eq!((png.width(), png.height()), (160, 90));
+    for (fit, sideways, dimensions) in [
+        (0, false, (160, 90)),
+        (1, false, (120, 90)),
+        (1, true, (160, 120)),
+        (2, false, (160, 90)),
+        (3, false, (212, 90)),
+        (5, false, (160, 90)),
+    ] {
+        view::screenshot(&clean, &output, fit, sideways).unwrap();
+        let png = cairo::ImageSurface::create_from_png(&mut std::fs::File::open(&output).unwrap())
+            .unwrap();
+        assert_eq!((png.width(), png.height()), dimensions);
+    }
     p.dispatch(Action::Key("Ctrl+T".into()));
     assert!(Library::load(tmp.path()).hide_subs);
     wait_for(&mut p, |p| {
@@ -364,7 +385,7 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
     p.dispatch(Action::Toggle);
     p.dispatch(Action::Playlist);
     let row = |i: u32| Action::Pointer(0.8, (60. + 32. * f64::from(i)) / 540.);
-    p.dispatch(Action::Pointer(0.903, 29. / 540.));
+    p.show(Panel::Batch);
     assert_eq!(p.menu.panel, Panel::Batch);
     p.dispatch(row(3));
     p.dispatch(row(5));
@@ -372,7 +393,7 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
     assert_eq!(p.lib.list().files, paths[1..2]);
     assert_eq!(p.lib.list().selected, 0);
     assert!(p.has_video() && p.state.paused);
-    p.dispatch(Action::Pointer(0.903, 29. / 540.));
+    p.show(Panel::Batch);
     p.dispatch(row(1));
     p.dispatch(row(0));
     assert!(p.lib.list().files.is_empty());
@@ -399,7 +420,13 @@ fn steps_across_variable_frame_intervals() {
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 9.);
     p.dispatch(Action::Toggle);
     p.seek(4.8);
-    let at = |p: &Player, t: f64| (p.times().0 - t).abs() < 0.01;
+    let at = |p: &Player, t: f64| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|v| (v - t).abs() < 0.01)
+    };
     wait_for(&mut p, |p| at(p, 4.8));
     let bright = |p: &Player| p.session.as_ref().unwrap().picture.as_ref().unwrap().bgra[0] > 128;
     let mut expected = bright(&p);
@@ -463,7 +490,7 @@ fn chapters_and_ab_loop_follow_playback() {
 }
 
 #[test]
-fn history_confirmation_preserves_all_resume_positions() {
+fn history_clears_only_recorded_resume_positions() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("history_check", dir.path().into(), vec![]);
     let file = dir.path().join("● test.webm");
@@ -475,27 +502,12 @@ fn history_confirmation_preserves_all_resume_positions() {
     p.lib.lists.push(other);
     p.key("Ctrl+H");
     assert!(!p.rows()[0].selected);
-    for key in ["End", "Enter", "Enter"] {
-        p.key(key);
-    }
-    assert_eq!(p.menu.panel, Panel::History);
-    assert_eq!(p.lib.history.paths.len(), 1);
-    for key in ["Enter", "Down", "Enter"] {
-        p.key(key);
-    }
+    keys(&mut p, &["End", "Enter"]);
     let lib = Library::load(dir.path());
     assert!(lib.history.paths.is_empty());
-    assert_eq!(lib.lists[0].positions[&file], 18);
+    assert!(!lib.lists[0].positions.contains_key(&file));
     assert_eq!(lib.lists[1].positions.values().next(), Some(&35));
-    assert_eq!(p.menu.panel, Panel::Cleared);
-    p.key("Down");
-    p.key("Enter");
-    assert_eq!(Library::load(dir.path()).history.paths, vec![file]);
-    for key in ["End", "Enter", "Down", "Enter", "Escape"] {
-        p.key(key);
-    }
-    assert!(p.menu.cleared_history.history.paths.is_empty());
-    assert!(Library::load(dir.path()).history.paths.is_empty());
+    assert_eq!(p.menu.panel, Panel::Closed);
 }
 
 #[test]
@@ -526,7 +538,7 @@ fn help_blocks_window_controls_but_keeps_desktop_playback_commands() {
 fn menu_has_read_only_help_and_restores_parent_focus() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_check", dir.path().into(), vec![]);
-    p.key("F10");
+    p.dispatch(Action::Menu);
     p.key("End");
     p.key("Up");
     let history = p.menu.focus.unwrap();
@@ -543,6 +555,8 @@ fn menu_has_read_only_help_and_restores_parent_focus() {
     assert_eq!(p.menu.panel, Panel::Help);
     assert!(p.dialog.is_none());
     p.key("PageDown");
+    assert_eq!(p.menu.scroll, 0);
+    p.dispatch(Action::Scroll(-1.));
     assert!(p.menu.scroll > 0);
     p.key("Escape");
     p.dispatch(Action::OpenMenu);
@@ -554,7 +568,7 @@ fn menu_has_read_only_help_and_restores_parent_focus() {
 fn resize_and_wheel_keep_keyboard_focus_visible() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_resize", dir.path().into(), vec![]);
-    p.key("F10");
+    p.dispatch(Action::Menu);
     p.key("End");
     p.resize(500, 258);
     let cap = view::Layout::new(&p).capacity;
@@ -563,6 +577,8 @@ fn resize_and_wheel_keep_keyboard_focus_visible() {
     p.dispatch(Action::Scroll(1.));
     assert!((p.menu.scroll..p.menu.scroll + cap).contains(&p.menu.focus.unwrap()));
     p.key("Escape");
+    p.key("Tab");
+    assert_eq!(p.state.focus, Some(crate::Control::Stop));
     p.key("Tab");
     assert_eq!(p.state.focus, Some(crate::Control::Speed));
     p.key("Enter");
@@ -619,7 +635,8 @@ fn shuffle_history_follows_manual_playback_and_resets_on_mode_change() {
 
     // 退出随机播放后点选最后一项，再切回随机播放时从当前文件开始新一轮。
     p.dispatch(Action::CycleOrder);
-    for key in ["Ctrl+P", "End", "Enter", "Escape"] {
+    p.dispatch(Action::Playlist);
+    for key in ["End", "Enter", "Escape"] {
         p.dispatch(Action::Key(key.into()));
     }
     assert_eq!(p.state().title, "d.webm");
@@ -752,7 +769,8 @@ fn append_targets_the_original_list_while_playing() {
     let position = p.times().0;
     p.lib.lists.push(library::List::new("目标".into()));
     let target = p.lib.lists[1].id;
-    keys(&mut p, &["Ctrl+P", "Home", "Enter", "End", "Right"]);
+    p.dispatch(Action::Playlist);
+    keys(&mut p, &["Home", "Enter", "End", "Right"]);
     assert_eq!(p.menu.panel, Panel::ListActions(1));
     let rows = p.rows();
     let Choice::Pick(folder @ Picker::AppendFolder(_)) = rows[1].choice else {
@@ -811,9 +829,19 @@ fn copy_then_move_preserves_playback_and_tracks_the_destination() {
     p.seek(3.);
     wait_for(&mut p, |p| (p.times().0 - 3.).abs() < 0.01);
     p.lib.lists.push(library::List::new("目标".into()));
+    p.dispatch(Action::Playlist);
     keys(
         &mut p,
-        &["Ctrl+P", "Right", "Home", "Down", "Down", "Enter", "Enter"],
+        &[
+            "Tab",
+            "Shift+Tab",
+            "Right",
+            "Home",
+            "Down",
+            "Down",
+            "Enter",
+            "Enter",
+        ],
     );
     assert_eq!(p.lib.lists[1].files, std::slice::from_ref(&a));
     assert_eq!(p.lib.list().files.len(), 3);
@@ -821,8 +849,8 @@ fn copy_then_move_preserves_playback_and_tracks_the_destination() {
     keys(
         &mut p,
         &[
-            "Home", "Down", "Enter", "End", "Enter", "Up", "Up", "Enter", "Home", "Down", "Down",
-            "Down", "Enter", "Enter",
+            "Home", "Enter", "End", "Up", "Up", "Up", "Enter", "End", "Enter", "Up", "Up", "Enter",
+            "Home", "Down", "Down", "Down", "Enter", "Enter",
         ],
     );
     assert_eq!(p.lib.active, 1);
@@ -836,7 +864,7 @@ fn copy_then_move_preserves_playback_and_tracks_the_destination() {
 }
 
 #[test]
-fn recent_uses_last_playlist_and_undo_restores_its_progress() {
+fn recent_uses_last_playlist_and_clearing_removes_progress_across_lists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.webm");
     fixture(&path, &RED.replace("buffers=120", "buffers=900"));
@@ -853,16 +881,16 @@ fn recent_uses_last_playlist_and_undo_restores_its_progress() {
     let mut p = Player::create("history_source", dir.path().into(), vec![]);
     keys(&mut p, &["Ctrl+H"]);
     assert!(p.rows()[0].label.contains("00:00:23"));
-    keys(&mut p, &["End", "Enter", "End", "Enter"]);
-    let saved = Library::load(dir.path());
-    assert!(saved.history.paths.is_empty());
-    assert!(saved.lists.iter().all(|l| l.positions.is_empty()));
-    keys(&mut p, &["Down", "Enter", "Home", "Enter"]);
+    keys(&mut p, &["Home", "Enter"]);
     wait_for(&mut p, |p| {
         p.has_video() && (23.0..24.).contains(&p.times().0)
     });
     assert_eq!(p.lib.active, 1);
     assert_eq!(p.lib.lists[0].positions[&path], 12);
+    keys(&mut p, &["Ctrl+H", "End", "Enter"]);
+    let saved = Library::load(dir.path());
+    assert!(saved.history.paths.is_empty());
+    assert!(saved.lists.iter().all(|l| l.positions.is_empty()));
 }
 
 #[test]
@@ -876,8 +904,8 @@ fn browsing_lists_keeps_navigation_progress_and_eos_with_the_playing_list() {
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
     p.dispatch(Action::Toggle);
     p.seek(15.);
-    wait_for(&mut p, |p| (p.times().0 - 15.).abs() < 0.02);
-    keys(&mut p, &["Ctrl+P", "Home", "Enter", "Enter"]);
+    p.dispatch(Action::Playlist);
+    keys(&mut p, &["Home", "Enter", "Enter"]);
     p.dispatch(Action::Text("浏览".into()));
     keys(&mut p, &["Enter"]);
     assert_eq!(p.lib.list().name, "浏览");
@@ -924,11 +952,10 @@ fn deleting_the_playing_list_rebinds_to_an_existing_copy() {
     let mut other = library::List::new("备份".into());
     other.files = vec![b, a.clone()];
     p.lib.lists.push(other);
+    p.dispatch(Action::Playlist);
     keys(
         &mut p,
-        &[
-            "Ctrl+P", "Home", "Enter", "End", "Up", "Up", "Enter", "Down", "Enter",
-        ],
+        &["Home", "Enter", "End", "Up", "Up", "Enter", "Down", "Enter"],
     );
     assert_eq!(p.lib.lists.len(), 1);
     assert_eq!(p.lib.list().files[p.lib.list().selected], a);
@@ -1290,7 +1317,8 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
     let rows = p.rows();
     assert!(rows[p.menu.pinned() + 1].selected);
     assert!(!rows[p.menu.pinned() + 3].selected);
-    keys(&mut p, &["Ctrl+P", "Ctrl+P"]);
+    p.dispatch(Action::Playlist);
+    p.dispatch(Action::Playlist);
     assert_eq!(p.menu.focused_file(), Some((1, 1)));
     keys(&mut p, &["Ctrl+A"]);
     assert_eq!(p.menu.focused_file(), Some((1, 1)));
@@ -1423,10 +1451,10 @@ fn forwarded_file_waits_for_playlist_name_and_uses_the_confirmed_list() {
     assert!(p.text_input());
 
     let request = serde_json::to_vec(&[&file]).unwrap();
-    std::os::unix::net::UnixDatagram::unbound()
-        .unwrap()
-        .send_to(&request, dir.path().join("open.sock"))
-        .unwrap();
+    use std::io::Write;
+    let mut client = std::os::unix::net::UnixStream::connect(dir.path().join("open.sock")).unwrap();
+    client.write_all(&request).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
     p.tick();
     assert!(matches!(
         p.take_window_request(),
@@ -1455,4 +1483,128 @@ fn stop_after_open_uri_applies_to_the_new_track_in_the_same_tick() {
     p.tick();
     assert!(!p.state().playing);
     assert!(p.session.is_none());
+}
+
+#[test]
+fn repeated_skips_accumulate_and_stop_one_second_before_overshoot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let media = tmp.path().join("skip.webm");
+    fixture(&media, &RED.replace("buffers=120", "buffers=600"));
+    let mut p = Player::create("skip", tmp.path().into(), vec![media.clone()]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 39.);
+    p.dispatch(Action::Pause);
+    p.seek(5.);
+    for expected in [20., 35., 39.] {
+        p.dispatch(Action::Forward);
+        assert_eq!(p.times().0, expected);
+    }
+    assert_eq!(Library::load(tmp.path()).list().positions[&media], 5);
+    p.dispatch(Action::Step(false));
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| (t - 39.).abs() < 0.02)
+    });
+    assert!(p.state.paused);
+    assert!(
+        !Library::load(tmp.path())
+            .list()
+            .positions
+            .contains_key(&media)
+    );
+    p.dispatch(Action::Back);
+    p.dispatch(Action::Seek(0.5));
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| (t - 20.).abs() < 0.02)
+    });
+}
+
+#[test]
+fn manual_open_reports_a_bad_track_but_automatic_playback_skips_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [a, bad, b] = ["a.webm", "bad.webm", "b.webm"].map(|file| tmp.path().join(file));
+    fixture(&a, RED);
+    std::fs::write(&bad, b"bad").unwrap();
+    std::fs::copy(&a, &b).unwrap();
+    let mut p = Player::create("bad_track", tmp.path().into(), vec![a, bad, b]);
+    p.dispatch(Action::CycleOrder);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Next);
+    wait_for(&mut p, |p| !p.state.playing);
+    assert!(p.hint.as_ref().is_some_and(|(s, _)| s.contains("失败")));
+    p.choose_file(0);
+    wait_for(&mut p, |p| p.has_video());
+    p.dispatch(Action::Seek(0.98));
+    wait_for(&mut p, |p| p.has_video() && p.state.title == "b.webm");
+}
+
+#[test]
+fn audio_only_accepts_external_subtitles_and_restores_the_paused_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let media = tmp.path().join("movie.webm");
+    let sub = tmp.path().join("other.srt");
+    fixture(&media, RED);
+    std::fs::write(media.with_extension("srt"), "time --> invalid").unwrap();
+    std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:05,000\nHello\n").unwrap();
+    let mut p = Player::create("audio_only", tmp.path().into(), vec![media]);
+    wait_for(&mut p, |p| p.has_video());
+    assert!(p.subtitle_files.is_empty());
+    p.dispatch(Action::Pause);
+    p.pick(crate::menu::Choice::ToggleAudio);
+    assert!(!p.has_video());
+    assert!(p.session.as_ref().unwrap().picture.is_none());
+    p.dispatch(Action::DropFiles(vec![sub.clone()]));
+    wait_for(&mut p, |p| {
+        p.source_has_video() && p.session.as_ref().unwrap().has_text()
+    });
+    assert_eq!(p.subtitle_files, [sub]);
+    p.pick(crate::menu::Choice::ToggleAudio);
+    wait_for(&mut p, |p| p.has_video());
+    assert!(p.state.paused);
+}
+
+#[test]
+fn pending_rewind_wins_over_end_of_stream() {
+    let tmp = tempfile::tempdir().unwrap();
+    let media = tmp.path().join("rewind.webm");
+    fixture(&media, &RED.replace("buffers=120", "buffers=600"));
+    let mut p = Player::create("rewind", tmp.path().into(), vec![media]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 39.);
+    p.seek(39.);
+    p.dispatch(Action::Back);
+    p.event(Event::End);
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .and_then(|s| s.shown_start)
+            .is_some_and(|t| (24.0..25.0).contains(&t))
+    });
+    assert!(p.state().playing && !p.state().paused);
+}
+
+#[cfg(unix)]
+#[test]
+fn full_launch_queue_rejects_the_forwarding_instance() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Player::create("full_queue", tmp.path().into(), vec![]);
+    p.dispatch(Action::Help);
+    p.pending_launch_bytes = 32 * 1024 * 1024;
+    let mut client = UnixStream::connect(tmp.path().join("open.sock")).unwrap();
+    client.write_all(br#"["/next.webm"]"#).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    p.tick();
+    let mut ack = [1];
+    client.read_exact(&mut ack).unwrap();
+    assert_eq!(ack, [0]);
+    assert!(p.pending_launches.is_empty());
 }

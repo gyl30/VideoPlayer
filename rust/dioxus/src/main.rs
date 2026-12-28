@@ -10,13 +10,21 @@ fn main() {
     let window = desktop::WindowBuilder::new()
         .with_title("VideoPlayer · dioxus")
         .with_decorations(false)
-        .with_min_inner_size(desktop::LogicalSize::new(500., 320.))
+        .with_min_inner_size(desktop::LogicalSize::new(
+            player_core::ui::layout::MIN_WIDTH as f64,
+            player_core::ui::layout::MIN_HEIGHT as f64,
+        ))
         .with_inner_size(desktop::LogicalSize::new(
             web::WINDOW_SIZE.0,
             web::WINDOW_SIZE.1,
         ));
     LaunchBuilder::desktop()
-        .with_cfg(desktop::Config::new().with_window(window).with_menu(None))
+        .with_cfg(
+            desktop::Config::new()
+                .with_disable_dma_buf_on_wayland(false)
+                .with_window(window)
+                .with_menu(None),
+        )
         .launch(app);
 }
 

@@ -148,6 +148,17 @@ impl Layout {
         }
     }
 
+    pub fn dialog_close(self, width: f64) -> std::ops::Range<f64> {
+        let size = f64::from(self.close_width);
+        let inset = f64::from(self.inset);
+        let x = if self.left {
+            inset
+        } else {
+            width - inset - size
+        };
+        x..x + size
+    }
+
     pub fn buttons_width(self) -> u32 {
         2 * self.button_width + self.close_width
     }

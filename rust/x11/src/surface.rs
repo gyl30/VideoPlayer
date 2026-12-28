@@ -99,17 +99,29 @@ impl Surface {
                 if margin > 8 {
                     return Err("缩放后的窗口使用画面内菜单".into());
                 }
-                let y = parent_rect
-                    .height
-                    .checked_sub(bottom)
-                    .and_then(|y| y.checked_sub(margin))
-                    .and_then(|y| y.checked_sub(height))
-                    .ok_or("菜单高度超出窗口")?;
-                (
-                    parent,
-                    left.checked_add(margin).ok_or("无效位置")?.try_into()?,
-                    y.try_into()?,
-                )
+                let x = left.checked_add(margin).ok_or("无效位置")?.try_into()?;
+                let y = i32::from(parent_rect.height)
+                    - i32::from(bottom)
+                    - i32::from(margin)
+                    - i32::from(height);
+                if y >= 0 {
+                    (parent, x, y.try_into()?)
+                } else {
+                    let origin = conn.translate_coordinates(parent, root, x, 0)?.reply()?;
+                    let bounds = conn.get_geometry(root)?.reply()?;
+                    let top = i32::from(origin.dst_y) + y;
+                    let limit = bounds
+                        .height
+                        .checked_sub(height)
+                        .ok_or("菜单高度超出屏幕")?;
+                    conn.change_window_attributes(
+                        parent,
+                        &ChangeWindowAttributesAux::new()
+                            .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE),
+                    )?
+                    .check()?;
+                    (root, origin.dst_x, top.clamp(0, limit.into()).try_into()?)
+                }
             }
         };
         let id = conn.generate_id()?;
@@ -136,6 +148,9 @@ impl Surface {
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &CreateWindowAux::new()
+                .override_redirect(u32::from(
+                    owner == root && matches!(placement, Placement::Toolbar { .. }),
+                ))
                 .colormap(screen.default_colormap)
                 .border_pixel(0)
                 .background_pixmap(pixmap)
@@ -230,7 +245,7 @@ impl Surface {
         Ok(())
     }
 
-    pub fn poll(&mut self, title_height: i16, close_width: i16) -> Result<Vec<Input>> {
+    pub fn poll(&mut self, title_height: i16, close: std::ops::Range<f64>) -> Result<Vec<Input>> {
         let mut inputs = Vec::new();
         for _ in 0..256 {
             let Some(event) = self.conn.poll_for_event()? else {
@@ -256,9 +271,7 @@ impl Surface {
                     }));
                 }
                 Event::ButtonPress(e) => match e.detail {
-                    1 if e.event_y < title_height
-                        && e.event_x < self.size.0 as i16 - close_width =>
-                    {
+                    1 if e.event_y < title_height && !close.contains(&f64::from(e.event_x)) => {
                         self.drag = Some((e.event_x, e.event_y));
                     }
                     1 => inputs.push(Input::Press(e.event_x, e.event_y)),
@@ -287,6 +300,10 @@ impl Surface {
                 {
                     inputs.push(Input::Key("escape"))
                 }
+                Event::ConfigureNotify(e) if e.window != self.id => {
+                    inputs.push(Input::Key("escape"))
+                }
+                Event::FocusOut(_) | Event::UnmapNotify(_) => inputs.push(Input::Key("escape")),
                 Event::DestroyNotify(_) => inputs.push(Input::Key("escape")),
                 Event::Error(e) => return Err(format!("浮动窗口错误 {e:?}").into()),
                 _ => {}

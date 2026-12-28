@@ -42,20 +42,6 @@ impl History {
             }
         }
     }
-
-    pub fn restore(&mut self, previous: Self) {
-        for path in previous.paths {
-            if self.paths.len() >= 100 {
-                break;
-            }
-            if !self.paths.contains(&path) {
-                if let Some(id) = previous.sources.get(&path) {
-                    self.sources.insert(path.clone(), *id);
-                }
-                self.paths.push(path);
-            }
-        }
-    }
 }
 
 impl Library {
@@ -82,28 +68,13 @@ impl Library {
             .map(|(i, _)| i)
     }
 
-    pub fn clear_history(&mut self, with_progress: bool) -> ClearedHistory {
-        let history = std::mem::take(&mut self.history);
-        let mut positions = Vec::new();
-        if with_progress {
-            for list in &mut self.lists {
-                for path in &history.paths {
-                    if let Some(t) = list.positions.remove(path) {
-                        positions.push((list.id, path.clone(), t));
-                    }
-                }
+    pub fn clear_history(&mut self) {
+        for list in &mut self.lists {
+            for path in &self.history.paths {
+                list.positions.remove(path);
             }
         }
-        ClearedHistory { history, positions }
-    }
-
-    pub fn undo_clear(&mut self, cleared: ClearedHistory) {
-        self.history.restore(cleared.history);
-        for (id, path, position) in cleared.positions {
-            if let Some(i) = self.index_of(id) {
-                self.lists[i].positions.entry(path).or_insert(position);
-            }
-        }
+        self.history = History::default();
     }
 
     // 只调整播放归属，保持现有解码会话和暂停状态。
@@ -138,20 +109,6 @@ impl Library {
         let count = files.len();
         let before = self.lists[to].files.len();
         if op == Transfer::Move {
-            let source = self.lists[from].id;
-            for path in &files {
-                if let Some(position) = self.lists[from].positions.remove(path) {
-                    self.lists[to]
-                        .positions
-                        .entry(path.clone())
-                        .or_insert(position);
-                }
-                if let Some(id) = self.history.sources.get_mut(path)
-                    && *id == source
-                {
-                    *id = target;
-                }
-            }
             self.lists[from].remove(marked);
         }
         self.lists[to].add(files);
@@ -160,12 +117,6 @@ impl Library {
             Transfer::Copy => self.lists[to].files.len() - before,
         }
     }
-}
-
-#[derive(Default)]
-pub struct ClearedHistory {
-    pub history: History,
-    pub positions: Vec<(ListId, PathBuf, u64)>,
 }
 
 #[cfg(test)]
@@ -264,17 +215,13 @@ mod tests {
                     .cloned()
                     .collect();
                 assert_eq!(lib.list().files, source, "VP_UI_SEED={seed}");
-                assert_eq!(lib.list().positions.len(), source.len());
+                assert_eq!(lib.list().positions.len(), files.len());
                 for path in &marked {
-                    let expected_id = if op == Transfer::Move { id } else { source_id };
-                    assert_eq!(lib.history.sources[path], expected_id, "VP_UI_SEED={seed}");
-                    let position = existing
-                        .get(path)
-                        .copied()
-                        .or((op == Transfer::Move).then_some(17));
+                    assert_eq!(lib.history.sources[path], source_id, "VP_UI_SEED={seed}");
+                    assert_eq!(lib.list().positions[path], 17, "VP_UI_SEED={seed}");
                     assert_eq!(
-                        lib.lists[1].positions.get(path).copied(),
-                        position,
+                        lib.lists[1].positions.get(path),
+                        existing.get(path),
                         "VP_UI_SEED={seed}"
                     );
                 }

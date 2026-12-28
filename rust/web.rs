@@ -18,6 +18,7 @@ pub enum Input {
     Hover(f64),
     Leave,
     Scroll(f64),
+    VolumeStep(f64),
     Key(String, String),
 }
 
@@ -37,6 +38,7 @@ impl Input {
             Self::Hover(x) => Action::Hover(x.clamp(0., 1.)),
             Self::Leave => Action::Leave,
             Self::Scroll(y) => Action::Scroll(y),
+            Self::VolumeStep(y) => Action::VolumeStep(y),
             Self::Key(_, text) if player.text_input() && !text.is_empty() => Action::Text(text),
             Self::Key(key, _) => Action::Key(key),
         };

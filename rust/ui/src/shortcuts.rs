@@ -37,10 +37,6 @@ const BINDINGS: &[Binding] = &[
 ];
 
 const EXTRA: &[(&str, Action)] = &[
-    ("F10", Menu),
-    ("Ctrl+P", Playlist),
-    ("Ctrl+Shift+O", Folder),
-    ("M", Mute),
     ("MediaPlayPause", Toggle),
     ("MediaPause", Pause),
     ("MediaStop", Stop),
@@ -88,7 +84,6 @@ pub fn lookup(normalized: &str) -> Option<Action> {
         "media stop" | "audiostop" | "xf86audiostop" => "MediaStop",
         "media previous" | "audioprev" | "xf86audioprev" => "MediaTrackPrevious",
         "media next" | "audionext" | "xf86audionext" => "MediaTrackNext",
-        "shift+ctrl+o" => "Ctrl+Shift+O",
         "shift+ctrl+s" => "Ctrl+Shift+S",
         "bracketleft" | "openbracket" => "[",
         "bracketright" | "closebracket" => "]",
@@ -141,14 +136,16 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_the_main_commands_and_keeps_extra_shortcuts_available() {
+    fn help_and_extra_bindings_match_the_player_shortcuts() {
         let rows: Vec<_> = help().collect();
         assert_eq!(rows.len(), 18);
         assert_eq!(rows[13], "快退 / 快进 15 秒   Left / Right");
         assert_eq!(rows[16], "切换全屏   F / F11 / 双击画面");
         assert_eq!(rows[17], "退出全屏   Esc");
         assert!(matches!(lookup("←"), Some(Back)));
-        assert!(matches!(lookup("ctrl+p"), Some(Playlist)));
+        for key in ["ctrl+p", "ctrl+shift+o", "m", "f10"] {
+            assert!(lookup(key).is_none());
+        }
         assert!(matches!(lookup("xf86audiopause"), Some(Pause)));
     }
 

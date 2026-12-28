@@ -55,6 +55,13 @@ impl Widget<Message, Theme, Renderer> for Meter<'_> {
         let drag = tree.state.downcast_mut::<Drag>();
         let bounds = layout.bounds();
         let point = match event {
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let (mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. }) =
+                    *delta;
+                shell.publish(Message::Send(Action::VolumeStep(y.into())));
+                shell.capture_event();
+                return;
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
                 if cursor.is_over(bounds) =>
             {

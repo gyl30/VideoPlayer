@@ -17,7 +17,12 @@ pub(super) struct Dialog {
 }
 
 impl Dialog {
-    pub(super) fn open(parent: WindowId, actions: Actions, first: Frame, title: u32) -> Self {
+    pub(super) fn open(
+        parent: WindowId,
+        actions: Actions,
+        first: Frame,
+        title: super::ui::title::Layout,
+    ) -> Self {
         let size = Size::new(first.width.into(), first.height.into());
         let mut config = WindowConfig::default()
             .title("快捷键说明")
@@ -62,7 +67,9 @@ impl Dialog {
                         if let Event::PointerDown(e) = event
                             && e.button.is_primary()
                         {
-                            if e.pos.y < f64::from(title) && e.pos.x < size.width - 44. {
+                            if e.pos.y < f64::from(title.height)
+                                && !title.dialog_close(size.width).contains(&e.pos.x)
+                            {
                                 action::drag_window();
                             } else {
                                 let (x, y) = pos(e.pos);
