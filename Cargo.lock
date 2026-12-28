@@ -3746,7 +3746,7 @@ dependencies = [
  "crossbeam",
  "crossbeam-channel",
  "educe",
- "floem-winit",
+ "floem-winit 0.29.6",
  "floem_reactive",
  "floem_renderer",
  "floem_tiny_skia_renderer",
@@ -3832,6 +3832,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "floem-winit"
+version = "0.29.6"
+dependencies = [
+ "floem-winit 0.29.5",
+ "raw-window-handle 0.6.2",
+]
+
+[[package]]
 name = "floem_reactive"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3848,7 +3856,7 @@ checksum = "e5557d9d94ee5c7f65c6d84f416591b92ae50fa1e173dea021cfc2399edc3235"
 dependencies = [
  "cosmic-text 0.12.1",
  "crossbeam",
- "floem-winit",
+ "floem-winit 0.29.6",
  "futures",
  "image",
  "parking_lot",
@@ -10059,6 +10067,7 @@ name = "player-floem"
 version = "0.1.0"
 dependencies = [
  "floem",
+ "floem-winit 0.29.6",
  "floem_renderer",
  "player-accessibility",
  "player-core",

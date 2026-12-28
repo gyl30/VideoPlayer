@@ -369,11 +369,8 @@ impl Session {
                 return;
             }
             #[cfg(target_os = "linux")]
-            if cursor_visible != state.controls
-                && let Some(xid) = xid(window)
-                && let Err(e) = player_x11::set_cursor_visible_xid(xid, state.controls)
-            {
-                eprintln!("更新窗口光标失败 {e}");
+            if cursor_visible != state.controls {
+                floem_winit::window::set_cursor_visible(window, state.controls);
             }
             if panel
                 .state

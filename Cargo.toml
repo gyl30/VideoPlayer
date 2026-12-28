@@ -23,3 +23,6 @@ opt-level = 2
 
 [profile.dev]
 debug = 0
+
+[patch.crates-io]
+floem-winit = { path = "rust/floem/window" }
