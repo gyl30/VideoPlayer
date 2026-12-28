@@ -313,7 +313,8 @@ fn main() -> Result<(), slint::PlatformError> {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    let timer = Timer::default();
+    let timer = Rc::new(Timer::default());
+    let clock = Rc::downgrade(&timer);
     let weak = viewer.as_weak();
     let mut previous = player_core::State::default();
     let mut width = 0;
@@ -321,7 +322,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut caption = None;
     let mut images = std::collections::HashMap::new();
     viewer.set_volume_left(ui::layout::VOLUME_LEFT as i32);
-    timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
+    timer.start(TimerMode::Repeated, Duration::from_millis(1), move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut player = player.borrow_mut();
         player.resize(ui.get_video_width() as u32, ui.get_video_height() as u32);
@@ -329,6 +330,12 @@ fn main() -> Result<(), slint::PlatformError> {
             player.dispatch(action);
         }
         player.tick();
+        let interval = player.refresh_interval();
+        if let Some(timer) = clock.upgrade()
+            && timer.interval() != interval
+        {
+            timer.set_interval(interval);
+        }
         if ui.get_full() != player.state().fullscreen {
             input.borrow_mut().pointer.cancel(|a| player.dispatch(a));
         }

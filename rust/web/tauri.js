@@ -42,8 +42,10 @@ async function updateToolbar(state) {
 
 let previous = {};
 async function refresh() {
+    let delay = 50;
     try {
-        const [state, maximized] = await invoke("state");
+        const [state, maximized, interval] = await invoke("state");
+        delay = interval;
         header.hidden = state.fullscreen;
         if (state.title !== previous.title)
             filename.title = state.title;
@@ -98,7 +100,7 @@ async function refresh() {
         }
         previous = state;
     } finally {
-        setTimeout(refresh, 33);
+        setTimeout(refresh, delay);
     }
 }
 refresh();

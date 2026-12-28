@@ -7,7 +7,6 @@ use player_core::{
     Action, Control, Player, Presentation, Texture,
     ui::{self, SurfaceEvent},
 };
-use std::time::Duration;
 
 struct Viewer {
     player: Player,
@@ -476,7 +475,7 @@ impl eframe::App for Viewer {
             None => {}
         }
         self.window(ctx, frame);
-        ctx.request_repaint_after(Duration::from_millis(33));
+        ctx.request_repaint_after(self.player.refresh_interval());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

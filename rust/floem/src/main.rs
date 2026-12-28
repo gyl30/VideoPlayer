@@ -2,7 +2,7 @@
 mod drops;
 mod title;
 mod volume;
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use floem::{
     Application, ViewId, WindowIdExt,
@@ -227,7 +227,7 @@ impl Session {
     }
 
     fn schedule(mut self, window: WindowId, panel: Panel) {
-        exec_after(Duration::from_millis(33), move |_| {
+        exec_after(self.player.refresh_interval(), move |_| {
             if self
                 .normal
                 .as_ref()

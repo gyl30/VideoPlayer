@@ -16,7 +16,6 @@ use player_core::{
     Action, Control, Player,
     ui::{self, SurfaceEvent},
 };
-use std::time::Duration;
 
 const WINDOW_SIZE: (u16, u16) = (1080, 680);
 const INITIAL_SIZE: Size = Size::new(WINDOW_SIZE.0 as f32, WINDOW_SIZE.1 as f32);
@@ -572,7 +571,7 @@ impl Viewer {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            time::every(Duration::from_millis(33)).map(|_| Message::Tick),
+            time::every(self.player.refresh_interval()).map(|_| Message::Tick),
             event::listen_with(events),
         ])
     }

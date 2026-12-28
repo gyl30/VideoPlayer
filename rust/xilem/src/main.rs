@@ -356,11 +356,19 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
         flex_col((bar, video.flex(1.))).gap(0.px()),
         task(
             |proxy| async move {
-                while proxy.message(()).is_ok() {
-                    xilem::tokio::time::sleep(Duration::from_millis(33)).await;
+                loop {
+                    let (reply, interval) = xilem::tokio::sync::oneshot::channel();
+                    if proxy.message(reply).is_err() {
+                        break;
+                    }
+                    let Ok(delay) = interval.await else { break };
+                    xilem::tokio::time::sleep(delay).await;
                 }
             },
-            |app: &mut App, ()| app.update(),
+            |app: &mut App, reply: xilem::tokio::sync::oneshot::Sender<Duration>| {
+                app.update();
+                let _ = reply.send(app.player.refresh_interval());
+            },
         ),
     )
 }

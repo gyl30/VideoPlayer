@@ -60,15 +60,19 @@ fn window_action(window: tauri::Window, action: web::WindowAction) -> Result<(),
 }
 
 #[tauri::command]
-fn state(session: Session<'_>, window: tauri::Window) -> (State, bool) {
-    let (state, request) = {
+fn state(session: Session<'_>, window: tauri::Window) -> (State, bool, u64) {
+    let (state, request, interval) = {
         let mut player = session.lock().unwrap();
         player.attach_x11_window_with_size(player_core::x11_id(&window), Some(web::WINDOW_SIZE));
         player.tick();
         if player.state().on_top && player_core::is_wayland(&window) {
             player.on_top_failed();
         }
-        (player.state().clone(), player.take_window_request())
+        (
+            player.state().clone(),
+            player.take_window_request(),
+            player.refresh_interval().as_millis() as u64,
+        )
     };
     match request {
         Some(player_core::WindowRequest::Raise) => {
@@ -77,7 +81,7 @@ fn state(session: Session<'_>, window: tauri::Window) -> (State, bool) {
         }
         Some(player_core::WindowRequest::Quit) => {
             let _ = window.destroy();
-            return (state, false);
+            return (state, false, interval);
         }
         None => {}
     }
@@ -91,7 +95,7 @@ fn state(session: Session<'_>, window: tauri::Window) -> (State, bool) {
     if window.is_always_on_top().ok() != Some(state.on_top) {
         let _ = window.set_always_on_top(state.on_top);
     }
-    (state, window.is_maximized().unwrap_or(false))
+    (state, window.is_maximized().unwrap_or(false), interval)
 }
 
 fn main() -> tauri::Result<()> {

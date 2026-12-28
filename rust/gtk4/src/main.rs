@@ -1,6 +1,10 @@
 mod title;
 mod volume;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use player_core::{
@@ -209,13 +213,9 @@ fn open(app: &gtk::Application) {
     });
     window.present();
 
-    let weak = window.downgrade();
     let mut previous = player_core::State::default();
     let mut frame_style = ui::title::WindowFrame::default();
-    let timer = glib::timeout_add_local(Duration::from_millis(33), move || {
-        let Some(window) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
+    drive(&window, move |window| {
         let mut player = player.borrow_mut();
         if video.width() > 0 && video.height() > 0 {
             player.resize_in_window(
@@ -249,13 +249,14 @@ fn open(app: &gtk::Application) {
         }
         let request = player.take_window_request();
         let frame = player.presentation();
+        let fast_refresh = player.refresh_interval() < Duration::from_millis(30);
         let state = player.state().clone();
         drop(player);
         match request {
             Some(player_core::WindowRequest::Raise) => window.present(),
             Some(player_core::WindowRequest::Quit) => {
                 window.destroy();
-                return glib::ControlFlow::Break;
+                return false;
             }
             None => {}
         }
@@ -282,7 +283,7 @@ fn open(app: &gtk::Application) {
         if previous.fullscreen != state.fullscreen {
             window.set_fullscreened(state.fullscreen);
         }
-        let frame = title.update(&state, &previous, &window);
+        let frame = title.update(&state, &previous, window);
         if frame.width != frame_style.width {
             let inset = frame.width as i32;
             stage.set_margin_start(inset);
@@ -402,6 +403,36 @@ fn open(app: &gtk::Application) {
         }
         seek.set_value(state.progress);
         previous = state;
+        fast_refresh
+    });
+}
+
+fn drive(
+    window: &gtk::ApplicationWindow,
+    refresh: impl FnMut(&gtk::ApplicationWindow) -> bool + 'static,
+) {
+    let refresh = Rc::new(RefCell::new(refresh));
+    let weak = window.downgrade();
+    let last_frame = Rc::new(Cell::new(None::<Instant>));
+    // 最小化后 GTK 可能暂停帧时钟，仍需响应桌面控制和播放结束事件。
+    let fallback = Duration::from_millis(33);
+    let timer = glib::timeout_add_local(fallback, move || {
+        let Some(window) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if last_frame.get().is_some_and(|t| t.elapsed() < 2 * fallback) {
+            return glib::ControlFlow::Continue;
+        }
+        if refresh.borrow_mut()(&window) && last_frame.get().is_none() {
+            last_frame.set(Some(Instant::now()));
+            let refresh = refresh.clone();
+            let last_frame = last_frame.clone();
+            window.add_tick_callback(move |window, _| {
+                let fast_refresh = refresh.borrow_mut()(window);
+                last_frame.set(fast_refresh.then(Instant::now));
+                fast_refresh.into()
+            });
+        }
         glib::ControlFlow::Continue
     });
     let timer_slot = RefCell::new(Some(timer));

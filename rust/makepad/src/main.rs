@@ -206,7 +206,7 @@ impl AppMain for App {
         }
         self.ui.handle_event(cx, event, &mut Scope::empty());
         match event {
-            Event::Startup => self.timer = cx.start_interval(0.033),
+            Event::Startup => self.timer = cx.start_timeout(0.001),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Event::WindowCloseRequested(request) if self.player.handle_close_request() => {
                 request.accept_close.set(false);
@@ -317,6 +317,7 @@ impl AppMain for App {
         }
         if self.timer.is_event(event).is_some() {
             self.refresh(cx);
+            self.timer = cx.start_timeout(self.player.refresh_interval().as_secs_f64());
         }
     }
 }

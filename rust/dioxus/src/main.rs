@@ -4,7 +4,6 @@ mod web;
 use dioxus::html::HasFileData;
 use dioxus::{desktop, prelude::*};
 use player_core::{Action, Player};
-use std::time::Duration;
 
 fn main() {
     let window = desktop::WindowBuilder::new()
@@ -79,18 +78,12 @@ fn app() -> Element {
                     .map_err(|e| eprintln!("初始化拖放失败 {e}"))
                     .ok()
             });
-            let period = Duration::from_millis(33);
-            #[cfg(not(target_os = "linux"))]
-            let mut timer = {
-                let mut timer = tokio::time::interval(period);
-                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                timer
-            };
             loop {
+                let period = player.peek().refresh_interval();
                 #[cfg(target_os = "linux")]
                 glib::timeout_future(period).await;
                 #[cfg(not(target_os = "linux"))]
-                timer.tick().await;
+                tokio::time::sleep(period).await;
                 let snapshot = {
                     let mut session = player.write();
                     session.attach_x11_window_with_size(

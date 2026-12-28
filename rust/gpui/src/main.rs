@@ -8,7 +8,7 @@ use player_core::{
     Action, Control, Player,
     ui::{self, SurfaceEvent},
 };
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc};
 
 const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
 fn track(value: f32, colors: ui::Colors, volume: Option<(u32, u32)>) -> impl IntoElement {
@@ -119,16 +119,11 @@ impl Viewer {
         })
         .detach();
         cx.spawn_in(window, async move |view, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                if view
-                    .update_in(cx, |view, window, cx| view.tick(window, cx))
-                    .is_err()
-                {
-                    break;
-                }
+            while let Ok(interval) = view.update_in(cx, |view, window, cx| {
+                view.tick(window, cx);
+                view.player.refresh_interval()
+            }) {
+                cx.background_executor().timer(interval).await;
             }
         })
         .detach();

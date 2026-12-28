@@ -54,6 +54,31 @@ impl Interaction {
     }
 }
 impl Player {
+    /// 没有原生帧时钟的前端用此间隔安排下一次刷新。
+    pub fn refresh_interval(&self) -> Duration {
+        let moving = self.last_motion.elapsed() < Duration::from_millis(300);
+        let active = self.interaction.scrub.is_some()
+            || self.interaction.slide.is_some()
+            || (self.preview.fraction.is_some() && moving)
+            || self.deferred_seek.is_some();
+        if active {
+            return Duration::from_millis(13);
+        }
+        if self.state.video && !self.state.paused {
+            let fps = self
+                .session
+                .as_ref()
+                .and_then(|s| s.details.fps)
+                .unwrap_or(30.);
+            let ms = (800. / (fps * self.lib.rate())).clamp(12., 33.);
+            return Duration::from_millis(ms as u64);
+        }
+        if self.state.menu_open || moving {
+            return Duration::from_millis(25);
+        }
+        Duration::from_millis(50)
+    }
+
     pub(crate) fn replace_panel(&mut self, target: Panel) {
         let was_open = self.menu.panel.is_playlist();
         if self.menu.panel == Panel::List && !target.is_playlist() {

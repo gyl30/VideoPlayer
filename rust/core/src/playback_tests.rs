@@ -193,6 +193,26 @@ fn muted_volume_steps_from_silence_and_persists_while_idle() {
 const RED: &str = "videotestsrc num-buffers=120 pattern=red ! video/x-raw,width=160,height=90,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink name=file";
 
 #[test]
+fn refresh_tracks_video_rate_and_paused_scrubbing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("60fps.webm");
+    fixture(&video, &RED.replace("framerate=15", "framerate=60"));
+    let mut p = Player::create("cadence", tmp.path().to_owned(), vec![video]);
+    wait_for(&mut p, |p| p.state().video && p.state().can_seek);
+    let playing = p.refresh_interval();
+    assert!(playing <= Duration::from_secs_f64(1. / 60.));
+    p.dispatch(Action::Slower);
+    assert!(p.refresh_interval() > playing);
+    p.dispatch(Action::Pause);
+    let paused = p.refresh_interval();
+    assert!(paused > playing);
+    p.dispatch(Action::Scrub(0.5));
+    assert!(p.refresh_interval() < paused);
+    p.dispatch(Action::CancelSeek);
+    assert!(p.refresh_interval() > playing);
+}
+
+#[test]
 fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("preview.webm");
