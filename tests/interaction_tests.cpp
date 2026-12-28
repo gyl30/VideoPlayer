@@ -24,8 +24,8 @@ class interaction_tests : public QObject
     void empty_state_follows_playback();
     void double_click_toggles_fullscreen();
     void double_click_without_video_is_ignored();
-    void fullscreen_controls_hide_when_idle();
-    void fullscreen_controls_stay_while_focused();
+    void fullscreen_controls_only_at_bottom();
+    void fullscreen_seek_drag_keeps_controls();
     void fullscreen_returns_controls();
     void fullscreen_keeps_window_and_layout();
     void fullscreen_playlist_slides_in();
@@ -54,6 +54,7 @@ class interaction_tests : public QObject
     void double_click_video();
     static QMenu *open_context_menu(QWidget *target);
     void enter_fullscreen();
+    void hover_fullscreen_controls();
     [[nodiscard]] QPushButton *button(const QString &tool_tip) const;
     [[nodiscard]] QWidget *child(const char *name) const { return window_->findChild<QWidget *>(name); }
     [[nodiscard]] bool playing() const { return window_->findChild<QSlider *>("seekSlider")->isEnabled(); }
@@ -129,6 +130,15 @@ void interaction_tests::enter_fullscreen()
     QCOMPARE(video_->window(), window_.get());
 }
 
+void interaction_tests::hover_fullscreen_controls()
+{
+    // 上一个用例的光标可能仍停在底栏内，先移入画面，确保触发真实的跨区移动。
+    QTest::mouseMove(window_.get(), QPoint(40, 40));
+    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 500);
+    QTest::mouseMove(window_.get(), panel_->geometry().center());
+    QTRY_VERIFY_WITH_TIMEOUT(panel_->isVisible(), 500);
+}
+
 void interaction_tests::empty_state_follows_playback()
 {
     QWidget *guide = child("emptyState");
@@ -162,38 +172,54 @@ void interaction_tests::double_click_without_video_is_ignored()
     QVERIFY(window_->isVisible() && !window_->isFullScreen());
 }
 
-void interaction_tests::fullscreen_controls_hide_when_idle()
+void interaction_tests::fullscreen_controls_only_at_bottom()
 {
     enter_fullscreen();
     QWidget *fullscreen = video_->window();
     QCOMPARE(panel_->window(), fullscreen);
-    QVERIFY(panel_->isVisible());
+    QVERIFY(!panel_->isVisible());
     QCOMPARE(panel_->geometry().bottom(), fullscreen->rect().bottom());
     QCOMPARE(panel_->width(), fullscreen->width());
-
     QTest::mouseMove(fullscreen, QPoint(20, 20));
-    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 5000);
-    QCOMPARE(fullscreen->cursor().shape(), Qt::BlankCursor);
+    QTRY_COMPARE_WITH_TIMEOUT(fullscreen->cursor().shape(), Qt::BlankCursor, 5000);
 
     QTest::mouseMove(fullscreen, QPoint(60, 60));
+    QTRY_VERIFY(fullscreen->cursor().shape() != Qt::BlankCursor);
+    QTest::mouseClick(fullscreen, Qt::LeftButton, Qt::NoModifier, QPoint(60, 60));
+    QTest::keyClick(fullscreen, Qt::Key_Space);
+    QCoreApplication::processEvents();
+    QVERIFY(!panel_->isVisible());
+
+    const QPoint edge(fullscreen->width() / 2, panel_->y());
+    QTest::mouseMove(fullscreen, edge - QPoint(0, 1));
+    QVERIFY(!panel_->isVisible());
+    QTest::mouseMove(fullscreen, edge);
     QTRY_VERIFY(panel_->isVisible());
-    QVERIFY(fullscreen->cursor().shape() != Qt::BlankCursor);
-
-    // 光标停在控制栏上时不隐藏。
     QTest::mouseMove(fullscreen, panel_->geometry().center());
-    QTest::qWait(3500);
-    QVERIFY(panel_->isVisible());
-}
-
-void interaction_tests::fullscreen_controls_stay_while_focused()
-{
-    QPushButton *stop = button("停止");
-    enter_fullscreen();
-    QTest::mouseMove(video_->window(), QPoint(20, 20));
+    auto *stop = button("停止");
     stop->setFocus(Qt::TabFocusReason);
     QVERIFY(stop->hasFocus());
     QTest::qWait(3500);
     QVERIFY(panel_->isVisible());
+    QTest::mouseMove(fullscreen, edge - QPoint(0, 1));
+    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 500);
+}
+
+void interaction_tests::fullscreen_seek_drag_keeps_controls()
+{
+    enter_fullscreen();
+    hover_fullscreen_controls();
+    auto *slider = window_->findChild<QSlider *>("seekSlider");
+    QVERIFY(slider);
+    QTest::mousePress(slider, Qt::LeftButton);
+    QVERIFY(slider->isSliderDown());
+    const QPoint outside(slider->width() / 3, -80);
+    QMouseEvent move(QEvent::MouseMove, outside, slider->mapToGlobal(outside), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(slider, &move);
+    QVERIFY(panel_->isVisible());
+    QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier, outside);
+    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 500);
+    QVERIFY(!slider->isSliderDown());
 }
 
 void interaction_tests::fullscreen_returns_controls()
@@ -262,22 +288,25 @@ void interaction_tests::fullscreen_playlist_slides_in()
     QVERIFY(!toggle->isChecked());
 
     // 列表盖在画面右侧，不改变画面大小。
+    hover_fullscreen_controls();
     toggle->click();
     QVERIFY(toggle->isChecked());
     QTRY_COMPARE(list->geometry(), QRect(fullscreen->width() - 260, 0, 260, panel_->y()));
     QVERIFY(list->isVisible());
     QCOMPARE(video_->size(), video_size);
 
-    // 与控制栏一起隐藏和恢复，光标停在列表上时不隐藏。
-    QTest::mouseMove(fullscreen, QPoint(20, 20));
-    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 5000);
-    QVERIFY(!list->isVisible());
-    QVERIFY(toggle->isChecked());
-    QTest::mouseMove(fullscreen, list->geometry().center());
-    QTRY_VERIFY(list->isVisible());
-    QTest::qWait(3500);
+    // 从底部移入侧栏只保留侧栏，离开后须从底部重新唤出。
+    const QPoint inside_list = list->geometry().center();
+    QTest::mouseMove(fullscreen, inside_list);
+    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 500);
     QVERIFY(list->isVisible());
-
+    QTest::mouseMove(fullscreen, QPoint(20, 20));
+    QTRY_VERIFY_WITH_TIMEOUT(!list->isVisible(), 500);
+    QVERIFY(toggle->isChecked());
+    QTest::mouseMove(fullscreen, inside_list);
+    QVERIFY(!list->isVisible() && !panel_->isVisible());
+    QTest::mouseMove(fullscreen, panel_->geometry().center());
+    QTRY_VERIFY(list->isVisible() && panel_->isVisible());
     toggle->click();
     QTRY_VERIFY(!list->isVisible());
 
@@ -529,6 +558,7 @@ void interaction_tests::seek_shows_hovered_time()
     QTest::keyClick(window_.get(), Qt::Key_F);
     QVERIFY(window_->isFullScreen());
     QCOMPARE(slider->window(), window_.get());
+    hover_fullscreen_controls();
     QLabel *fullscreen_tip = hover(0.25);
     QVERIFY(fullscreen_tip != nullptr && fullscreen_tip->isVisible());
     QCOMPARE(fullscreen_tip->text(), QString("00:00:15"));

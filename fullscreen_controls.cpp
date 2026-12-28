@@ -1,4 +1,3 @@
-#include <QAbstractButton>
 #include <QApplication>
 #include <QCursor>
 #include <QMouseEvent>
@@ -17,7 +16,7 @@ fullscreen_controls::fullscreen_controls(QWidget *window, QWidget *panel, QWidge
 {
     idle_timer_.setSingleShot(true);
     idle_timer_.setInterval(k_idle_timeout_ms);
-    connect(&idle_timer_, &QTimer::timeout, this, &fullscreen_controls::hide_when_idle);
+    connect(&idle_timer_, &QTimer::timeout, this, &fullscreen_controls::hide_idle_cursor);
 
     drawer_animation_.setDuration(k_drawer_animation_ms);
     drawer_animation_.setEasingCurve(QEasingCurve::OutCubic);
@@ -29,12 +28,18 @@ fullscreen_controls::fullscreen_controls(QWidget *window, QWidget *panel, QWidge
                 drawer_position_ = value.toDouble();
                 place_controls();
             });
-    connect(&drawer_animation_, &QVariantAnimation::finished, this, [this]() { drawer_->setVisible(drawer_open_ && panel_->isVisible()); });
+    connect(&drawer_animation_, &QVariantAnimation::finished, this, [this]()
+    {
+        if (!drawer_open_)
+        {
+            drawer_->hide();
+        }
+    });
 
     drawer_->setParent(panel_->parentWidget());
-    panel_->raise();
+    panel_->hide();
     place_controls();
-    show_controls();
+    idle_timer_.start();
     // 鼠标可能位于任意子控件上，在应用层统一观察。
     qApp->installEventFilter(this);
 }
@@ -52,25 +57,46 @@ bool fullscreen_controls::eventFilter(QObject *watched, QEvent *event)
             }
             break;
         case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
         {
-            // 控件显示或隐藏时系统会补发位置不变的移动事件，不算用户操作。
-            const QPoint position = static_cast<QMouseEvent *>(event)->globalPosition().toPoint();
-            if (position != cursor_position_)
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            const QPoint position = mouse->globalPosition().toPoint();
+            // 控件显隐会补发位置不变的移动事件，不应唤醒光标。
+            if (event->type() == QEvent::MouseMove && position == cursor_position_)
             {
-                cursor_position_ = position;
-                window_->unsetCursor();
-                show_controls();
+                break;
+            }
+            cursor_position_ = position;
+            window_->unsetCursor();
+            idle_timer_.start();
+            if (event->type() == QEvent::MouseButtonRelease)
+            {
+                // 先让进度条和音量条完成拖动，再根据松开位置收起控制栏。
+                QTimer::singleShot(0, this, &fullscreen_controls::update_hover);
+            }
+            else if (mouse->buttons() == Qt::NoButton)
+            {
+                update_hover();
             }
             break;
         }
-        case QEvent::MouseButtonPress:
-            window_->unsetCursor();
-            show_controls();
+        case QEvent::Leave:
+            if (watched == window_)
+            {
+                cursor_position_ = QCursor::pos();
+                update_hover();
+            }
             break;
-        case QEvent::ShortcutOverride:
-            // 快捷键会截走按键事件，此事件先于快捷键到达。
-            show_controls();
+        case QEvent::Hide:
+        {
+            const auto *widget = qobject_cast<QWidget *>(watched);
+            if (widget && (widget->windowType() == Qt::Popup || widget->isModal()))
+            {
+                QTimer::singleShot(0, this, &fullscreen_controls::update_hover);
+            }
             break;
+        }
         default:
             break;
     }
@@ -91,45 +117,47 @@ void fullscreen_controls::set_drawer_open(bool open)
     drawer_animation_.setStartValue(drawer_position_);
     drawer_animation_.setEndValue(open ? 1.0 : 0.0);
     drawer_animation_.start();
-    show_controls();
-}
-
-void fullscreen_controls::show_controls()
-{
-    if (panel_->isHidden())
-    {
-        panel_->show();
-        panel_->raise();
-    }
-    if (drawer_open_ && drawer_->isHidden())
+    if (open)
     {
         drawer_->show();
         drawer_->raise();
     }
-    idle_timer_.start();
 }
 
-void fullscreen_controls::hide_when_idle()
+void fullscreen_controls::update_hover()
 {
-    if (in_use())
+    if (QApplication::activePopupWidget() || QApplication::activeModalWidget() || QApplication::mouseButtons() != Qt::NoButton)
+    {
+        return;
+    }
+
+    // 面板隐藏后仍保留实际几何范围，进度条和按钮共用同一个触发区域。
+    const QPoint cursor = panel_->parentWidget()->mapFromGlobal(cursor_position_);
+    const bool bottom = panel_->geometry().contains(cursor);
+    if (bottom && panel_->isHidden())
+    {
+        panel_->show();
+        panel_->raise();
+    }
+    else if (!bottom)
+    {
+        panel_->hide();
+    }
+
+    // 只有从底部唤出的侧栏才能继续悬停，经过隐藏侧栏的位置不会触发它。
+    if (drawer_open_)
+    {
+        drawer_->setVisible(bottom || (drawer_->isVisible() && drawer_->geometry().contains(cursor)));
+    }
+}
+
+void fullscreen_controls::hide_idle_cursor()
+{
+    if (panel_->isVisible() || drawer_->isVisible() || QApplication::activePopupWidget() || QApplication::activeModalWidget() ||
+        QApplication::mouseButtons() != Qt::NoButton)
     {
         idle_timer_.start();
         return;
     }
-    panel_->hide();
-    drawer_->hide();
     window_->setCursor(Qt::BlankCursor);
-}
-
-bool fullscreen_controls::in_use() const
-{
-    if (QApplication::activePopupWidget() != nullptr || QApplication::activeModalWidget() != nullptr || QApplication::mouseButtons() != Qt::NoButton)
-    {
-        return true;
-    }
-    const QWidget *focused = QApplication::focusWidget();
-    const bool button_focused =
-        qobject_cast<const QAbstractButton *>(focused) != nullptr && (panel_->isAncestorOf(focused) || drawer_->isAncestorOf(focused));
-    const QPoint cursor = window_->mapFromGlobal(QCursor::pos());
-    return button_focused || panel_->geometry().contains(cursor) || (drawer_open_ && drawer_->geometry().contains(cursor));
 }

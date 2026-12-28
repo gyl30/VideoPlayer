@@ -8,7 +8,7 @@
 
 class QWidget;
 
-// 全屏期间把控制栏浮在窗口底部，侧栏可从右侧滑出，无操作一段时间后连同光标一起隐藏。
+// 全屏时仅在鼠标移到底部时浮出控制栏。光标的空闲计时独立于控制栏。
 class fullscreen_controls : public QObject
 {
     Q_OBJECT
@@ -25,9 +25,8 @@ class fullscreen_controls : public QObject
 
    private:
     void place_controls();
-    void show_controls();
-    void hide_when_idle();
-    [[nodiscard]] bool in_use() const;
+    void update_hover();
+    void hide_idle_cursor();
 
    private:
     QWidget *window_;
