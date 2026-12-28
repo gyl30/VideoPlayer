@@ -192,6 +192,7 @@ void video_sync_thread::run()
         {
             if (!frame_queue_->empty())
             {
+                late_frames_.fetch_add(1, std::memory_order_relaxed);
                 LOG_WARN("dropping video frame pts {:.3f} diff {:.3f}", pts, final_diff);
                 continue;
             }
@@ -210,6 +211,7 @@ void video_sync_thread::run()
         {
             display_frame = deinterlacer_.process(std::move(display_frame));
         }
+        output_frames_.fetch_add(1, std::memory_order_relaxed);
         emit frame_ready(std::move(display_frame));
     }
     LOG_INFO("video sync thread run loop finished");

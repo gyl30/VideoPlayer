@@ -104,6 +104,7 @@ class player_tests : public QObject
     void broken_timestamps_data();
     void broken_timestamps();
     void declared_long_frame();
+    void statistics_ignore_seek_and_control_frames();
     void absurd_duration();
     void no_playable_stream();
     void negative_current_row();
@@ -419,6 +420,39 @@ void player_tests::declared_long_frame()
     sync.stop();
     QVERIFY(sync.wait(1000));
     QCOMPARE(shown_count, 1);
+}
+
+void player_tests::statistics_ignore_seek_and_control_frames()
+{
+    safe_queue<std::shared_ptr<media_frame>> frames;
+    safe_queue<std::shared_ptr<media_packet>> packets;
+    av_clock clock;
+    clock.pause();
+    clock.set(1.0, packets.serial());
+    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock);
+
+    auto stale = std::make_shared<media_frame>();
+    stale->set_serial(-1);
+    QVERIFY(frames.push(stale));
+    QVERIFY(frames.push(media_frame::create_flush()));
+    // 时钟固定在第 1 秒，首帧迟到一秒，第二帧正常输出。
+    for (int pts : {0, 1})
+    {
+        auto frame = std::make_shared<media_frame>();
+        AVFrame *raw = frame->raw();
+        raw->format = AV_PIX_FMT_YUV420P;
+        raw->width = 16;
+        raw->height = 16;
+        raw->pts = pts;
+        QVERIFY(av_frame_get_buffer(raw, 0) >= 0);
+        QVERIFY(frames.push(frame));
+    }
+    QVERIFY(frames.push(media_frame::create_eof()));
+    QVERIFY(frames.push(nullptr));
+    sync.start();
+    QVERIFY(sync.wait(2000));
+    QCOMPARE(sync.late_frames(), 1u);
+    QCOMPARE(sync.output_frames(), 1u);
 }
 
 void player_tests::absurd_duration()

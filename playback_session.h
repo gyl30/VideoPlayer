@@ -30,6 +30,19 @@ struct playback_options
     bool deinterlace = true;
 };
 
+struct playback_statistics
+{
+    quint64 output_frames = 0;
+    quint64 late_frames = 0;
+    struct queue_usage
+    {
+        size_t count;
+        size_t capacity;
+    };
+    queue_usage video;
+    queue_usage audio;
+};
+
 struct audio_track
 {
     int stream_index = -1;
@@ -55,6 +68,7 @@ class playback_session : public QObject
     [[nodiscard]] bool using_hardware_decode() const { return video_decoder_.using_hardware_decode(); }
     [[nodiscard]] double position() const { return std::min(clock_.get(), k_max_media_seconds); }
     [[nodiscard]] bool finished() const;
+    [[nodiscard]] playback_statistics statistics() const;
     // 可切换的音轨，没有声音输出时为空。
     [[nodiscard]] QList<audio_track> audio_tracks() const;
     // 同名的字幕文件在前，内嵌的字幕在后。

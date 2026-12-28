@@ -32,6 +32,10 @@ class video_sync_thread : public QThread
     [[nodiscard]] std::optional<double> shown_frame_start() const;
     [[nodiscard]] bool finished() const;
 
+    // 按播放会话累计。跳转淘汰的旧帧、刷新和结束标记都不参与统计。
+    [[nodiscard]] quint64 output_frames() const { return output_frames_.load(std::memory_order_relaxed); }
+    [[nodiscard]] quint64 late_frames() const { return late_frames_.load(std::memory_order_relaxed); }
+
    protected:
     void run() override;
 
@@ -42,6 +46,8 @@ class video_sync_thread : public QThread
     double frame_position(const media_frame &frame);
 
    private:
+    std::atomic<quint64> output_frames_{0};
+    std::atomic<quint64> late_frames_{0};
     std::atomic<int> finished_serial_{-1};
     // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
     std::atomic<int> shown_serial_{-1};

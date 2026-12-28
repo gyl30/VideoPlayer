@@ -236,6 +236,14 @@ QList<audio_track> playback_session::playable_audio_tracks() const
     return tracks;
 }
 
+playback_statistics playback_session::statistics() const
+{
+    return {sync_thread_ ? sync_thread_->output_frames() : 0,
+            sync_thread_ ? sync_thread_->late_frames() : 0,
+            {video_frames_.size(), video_frames_.capacity()},
+            {audio_frames_.size(), audio_frames_.capacity()}};
+}
+
 bool playback_session::finished() const
 {
     return demuxer_.eof_reached() && (sync_thread_ == nullptr || sync_thread_->finished()) &&

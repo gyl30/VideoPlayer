@@ -70,7 +70,9 @@ class safe_queue
 
     void reset() { abort_flag_.store(false); }
 
-    [[nodiscard]] size_t size()
+    [[nodiscard]] size_t capacity() const { return max_size_; }
+
+    [[nodiscard]] size_t size() const
     {
         std::lock_guard<std::mutex> lock(mutex_);
         return queue_.size();
@@ -94,7 +96,7 @@ class safe_queue
 
    private:
     std::queue<T> queue_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     size_t max_size_{0};
     std::atomic<bool> abort_flag_{false};
     std::condition_variable cond_not_full_;

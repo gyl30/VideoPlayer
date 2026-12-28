@@ -187,15 +187,6 @@ QSlider#seekSlider::handle:horizontal:focus {
     border-color: #1a1a1a;
 }
 
-QFrame#mediaInfoOverlay {
-    background: rgba(255, 255, 255, 240);
-    border: 1px solid rgba(0, 0, 0, 40);
-}
-
-QLabel#mediaInfoOverlayLabel {
-    color: #1a1a1a;
-}
-
 QPushButton#windowButton:focus,
 QPushButton#closeButton:focus,
 QPushButton#playlistHeaderButton:focus,

@@ -249,16 +249,6 @@ QSlider#seekSlider::handle:horizontal:focus {
     border: 1px solid #000000;
 }
 
-QFrame#mediaInfoOverlay {
-    background: #ffffe1;
-    border: 1px solid #000000;
-    border-radius: 0;
-}
-
-QLabel#mediaInfoOverlayLabel {
-    color: #000000;
-}
-
 /* 普通按钮。获得焦点时边框加粗，用外边距抵消，避免尺寸跳动。 */
 QPushButton#emptyStatePrimary,
 QDialog QPushButton,

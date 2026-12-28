@@ -35,6 +35,7 @@ class interaction_tests : public QObject
     void playback_context_menu();
     void playback_menu_lists_actions();
     void playback_menu_toggles_match_shortcuts();
+    void media_info_tracks_playback();
     void starts_without_focused_button();
     void seek_focus_is_visible();
     void seek_shows_hovered_time();
@@ -409,6 +410,42 @@ void interaction_tests::playback_menu_lists_actions()
     QCOMPARE(names, expected);
     QVERIFY(!menu->actions().at(1)->isEnabled());
     menu->close();
+}
+
+void interaction_tests::media_info_tracks_playback()
+{
+    auto *info = child("mediaInfoOverlay");
+    auto *close = window_->findChild<QPushButton *>("mediaInfoClose");
+    QVERIFY(info && close);
+    const auto toggle = [this]() { QTest::keyClick(window_.get(), Qt::Key_I, Qt::ControlModifier); };
+    toggle();
+    QVERIFY(!info->isVisible());
+    play();
+    QTRY_VERIFY(info->isVisible());
+    const auto text = info->accessibleDescription();
+    QVERIFY(text.contains("video.mkv"));
+    QVERIFY(text.contains("64 × 48 @ 10 fps"));
+    QVERIFY(text.contains("视频队列"));
+    QVERIFY(!text.contains("音频队列"));
+    QTRY_VERIFY(info->accessibleDescription() != text);
+    QTest::keyClick(window_.get(), Qt::Key_Space);
+    window_->set_playback_rate(1.5);
+    window_->set_volume(47);
+    QTRY_VERIFY(info->accessibleDescription().contains("47% / 1.5x"));
+
+    window_->resize(window_->minimumSize());
+    button("显示播放列表")->click();
+    QTRY_VERIFY(info->parentWidget()->rect().contains(info->geometry()));
+    QTest::mouseDClick(info, Qt::LeftButton);
+    QTest::mouseRelease(info, Qt::LeftButton);
+    QTRY_VERIFY(window_->isFullScreen());
+    QTRY_VERIFY(info->isVisible() && close->isVisible());
+    close->click();
+    QVERIFY(!info->isVisible());
+    toggle();
+    QVERIFY(info->isVisible());
+    button("停止")->click();
+    QVERIFY(!info->isVisible());
 }
 
 void interaction_tests::playback_menu_toggles_match_shortcuts()

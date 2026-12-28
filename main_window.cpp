@@ -678,6 +678,7 @@ void main_window::create_menus()
     connect(playback_menu_->addAction("快捷键说明\t?"), &QAction::triggered, this, &main_window::show_shortcuts_help);
     connect(screenshot_action_, &QAction::triggered, this, &main_window::on_save_screenshot);
     connect(media_info_action_, &QAction::toggled, this, &main_window::update_media_info_overlay);
+    connect(media_info_overlay_, &media_info_overlay::close_requested, media_info_action_, &QAction::trigger);
     connect(audio_only_action, &QAction::toggled, this, &main_window::on_audio_only_toggled);
     connect(hardware_decode_action_, &QAction::toggled, this, &main_window::on_hardware_decode_toggled);
 }
@@ -1053,8 +1054,8 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
             return true;
         }
     }
-    if (watched == video_widget_ && event->type() == QEvent::MouseButtonDblClick && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton &&
-        fullscreen_action_->isEnabled())
+    if ((watched == video_widget_ || watched == media_info_overlay_) && event->type() == QEvent::MouseButtonDblClick &&
+        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && fullscreen_action_->isEnabled())
     {
         // 等双击事件处理完再切换窗口状态。
         QMetaObject::invokeMethod(this, &main_window::on_toggle_fullscreen, Qt::QueuedConnection);
@@ -1428,7 +1429,8 @@ void main_window::update_media_info_overlay()
     const bool visible = media_info_action_->isChecked() && has_video() && !audio_only_mode_;
     if (visible)
     {
-        media_info_overlay_->set_media(*session_, current_media_path_, playback_rate_);
+        media_info_overlay_->set_media(*session_, current_media_path_);
+        media_info_overlay_->refresh(*session_, position(), playback_rate_, volume_meter_->value());
     }
     media_info_overlay_->setVisible(visible);
     media_info_overlay_->place(video_frame_->rect());
@@ -2797,6 +2799,10 @@ void main_window::on_update_ui()
     }
 
     const double current = position();
+    if (media_info_overlay_->isVisible())
+    {
+        media_info_overlay_->refresh(*session_, current, playback_rate_, volume_meter_->value());
+    }
     if (!slider_seek_->isSliderDown())
     {
         update_seek_display(duration_ > 0.0 ? std::clamp(current, 0.0, duration_) : current);
