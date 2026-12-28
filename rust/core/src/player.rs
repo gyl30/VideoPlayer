@@ -335,7 +335,7 @@ impl Player {
         }
         self.ab = Loop::Off;
         self.interaction.scrub = None;
-        self.preview.clear();
+        self.preview = Preview::default();
         self.state.title.clear();
         self.dirty = true;
     }

@@ -193,6 +193,43 @@ fn muted_volume_steps_from_silence_and_persists_while_idle() {
 const RED: &str = "videotestsrc num-buffers=120 pattern=red ! video/x-raw,width=160,height=90,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink name=file";
 
 #[test]
+fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("preview.webm");
+    fixture(&video, &RED.replace("160,height=90", "640,height=360"));
+    let other = tmp.path().join("other.webm");
+    fixture(&other, &RED.replace("red", "blue"));
+    let mut p = Player::create("preview", tmp.path().to_owned(), vec![video, other]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 >= 7.9);
+    p.dispatch(Action::Hover(0.25));
+    wait_for(&mut p, |p| p.preview.image().is_some());
+
+    p.dispatch(Action::Hover(0.75));
+    assert!(p.preview.image().is_none(), "不应在新时间下显示上次的图");
+    for i in 0..1000 {
+        p.dispatch(Action::Hover(i as f64 / 1000.));
+    }
+    p.dispatch(Action::Hover(0.5));
+    wait_for(&mut p, |p| p.preview.image().is_some_and(|(t, _)| *t == 4));
+
+    p.dispatch(Action::Leave);
+    assert!(p.preview.image().is_none());
+    p.dispatch(Action::Hover(0.25));
+    let (t, pic) = p.preview.image().expect("再次悬停应立即显示已解码的预览");
+    assert_eq!(*t, 2);
+    assert_eq!((pic.width, pic.height), (208, 117));
+    assert!(pic.bgra[2] > 210 && pic.bgra[0] < 40);
+
+    p.dispatch(Action::Next);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 >= 7.9);
+    p.dispatch(Action::Hover(0.25));
+    assert!(p.preview.image().is_none());
+    wait_for(&mut p, |p| p.preview.image().is_some());
+    let (_, pic) = p.preview.image().unwrap();
+    assert!(pic.bgra[0] > 210 && pic.bgra[2] < 40);
+}
+
+#[test]
 fn resumes_the_selected_file_and_preserves_pause_on_step() {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("resume.webm");
@@ -231,11 +268,9 @@ fn resumes_the_selected_file_and_preserves_pause_on_step() {
     wait_for(&mut p, |p| (p.times().0 - 15.).abs() < 0.04);
     p.dispatch(Action::Hover(0.1));
     p.dispatch(Action::Hover(0.5));
-    wait_for(&mut p, |p| {
-        p.preview.image.as_ref().is_some_and(|(t, _)| *t == 30)
-    });
+    wait_for(&mut p, |p| p.preview.image().is_some_and(|(t, _)| *t == 30));
     p.dispatch(Action::Leave);
-    assert!(p.preview.image.is_none());
+    assert!(p.preview.image().is_none());
 }
 #[test]
 fn audio_has_no_fullscreen_and_can_change_tracks() {

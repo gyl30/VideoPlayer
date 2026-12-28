@@ -352,6 +352,23 @@ fn surface(p: &Picture) -> Result<ImageSurface> {
         p.width * 4,
     )?)
 }
+const PREVIEW_WIDTH: f64 = 208.;
+const PREVIEW_HEIGHT: f64 = 117.;
+
+pub(crate) fn thumbnail(pic: Picture) -> Option<Picture> {
+    let (w, h) = picture_size(&pic, PREVIEW_WIDTH, PREVIEW_HEIGHT, 0);
+    let (width, height) = (w.round().max(1.) as i32, h.round().max(1.) as i32);
+    let mut image = ImageSurface::create(Format::Rgb24, width, height).ok()?;
+    let (w, h) = (f64::from(width), f64::from(height));
+    Canvas::new(&image).ok()?.paint(&pic, w, h, w, h).ok()?;
+    let bgra = crate::engine::Pixels::Owned(image.data().ok()?.to_vec());
+    Some(Picture {
+        width,
+        height,
+        bgra,
+    })
+}
+
 fn forced_ratio(fit: usize) -> Option<f64> {
     match fit {
         1 => Some(4. / 3.),
@@ -541,9 +558,13 @@ impl Canvas {
         self.block(left, top, tw, th, border);
         self.block(left + 1., top + 1., tw - 2., th - 2., bg);
         self.text(&label, left + 9., top + th / 2., tw - 18., 13., fg);
-        if let Some((_, pic)) = &p.preview.image {
-            let (pw, ph) =
-                picture_size(pic, (w - 2.).clamp(1., 208.), (top - 4.).clamp(1., 117.), 0);
+        if let Some((_, pic)) = p.preview.image() {
+            let (pw, ph) = picture_size(
+                pic,
+                (w - 2.).clamp(1., PREVIEW_WIDTH),
+                (top - 4.).clamp(1., PREVIEW_HEIGHT),
+                0,
+            );
             let (pw, ph) = (pw.round().max(1.), ph.round().max(1.));
             let x = (left + (tw - pw - 2.) * 0.5).clamp(0., (w - pw - 2.).max(0.));
             self.cr.save()?;

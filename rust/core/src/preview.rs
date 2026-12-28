@@ -1,80 +1,115 @@
 use crate::{
     engine::{Options, Picture, Session},
     library::Library,
+    view,
 };
 use std::{
-    path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    collections::VecDeque,
+    path::Path,
+    sync::mpsc::{self, Receiver, SyncSender},
 };
 
-type Request = (PathBuf, u64);
 struct Worker {
-    request: Sender<Request>,
-    result: Receiver<(Request, Picture)>,
+    request: SyncSender<u64>,
+    result: Receiver<Option<Picture>>,
+    decoding: Option<u64>,
 }
+
 impl Worker {
-    fn start() -> Self {
-        let (request, input) = mpsc::channel::<Request>();
+    fn start(path: &Path) -> Self {
+        let path = path.to_owned();
+        let (request, input) = mpsc::sync_channel(1);
         let (output, result) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let mut video: Option<Session> = None;
-            while let Ok(mut req) = input.recv() {
-                if let Some(latest) = input.try_iter().last() {
-                    req = latest
-                }
-                if video.as_ref().is_none_or(|s| s.path != req.0) {
-                    video = Session::open(
-                        req.0.clone(),
-                        None,
-                        &Library::default(),
-                        &Options::default(),
-                        true,
-                        true,
-                    )
-                    .ok();
-                }
-                if let Some(pic) = video.as_mut().and_then(|v| v.thumbnail(req.1 as f64))
-                    && output.send((req, pic)).is_err()
-                {
+            let Ok(mut video) = Session::open(
+                path,
+                None,
+                &Library::default(),
+                &Options::default(),
+                true,
+                true,
+            ) else {
+                return;
+            };
+            while let Ok(second) = input.recv() {
+                let image = video.thumbnail(second as f64).and_then(view::thumbnail);
+                if output.send(image).is_err() {
                     break;
                 }
             }
         });
-        Self { request, result }
+        Self {
+            request,
+            result,
+            decoding: None,
+        }
+    }
+
+    fn request(&mut self, second: u64) {
+        if self.decoding.is_none() && self.request.try_send(second).is_ok() {
+            self.decoding = Some(second);
+        }
     }
 }
+
 #[derive(Default)]
 pub struct Preview {
     pub fraction: Option<f64>,
     worker: Option<Worker>,
-    target: Option<Request>,
-    pub image: Option<(u64, Picture)>,
+    target: Option<u64>,
+    cache: VecDeque<(u64, Picture)>,
 }
+
 impl Preview {
     pub fn clear(&mut self) {
-        *self = Self::default()
+        self.fraction = None;
+        self.target = None;
+        if self.worker.as_ref().is_some_and(|w| w.decoding.is_none()) {
+            self.worker = None;
+        }
     }
+
+    pub fn image(&self) -> Option<&(u64, Picture)> {
+        let second = self.target?;
+        self.cache.iter().find(|(t, _)| *t == second)
+    }
+
     pub fn request(&mut self, path: &Path, t: f64) {
         let second = t.round() as u64;
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|(file, time)| file == path && *time == second)
-        {
+        if self.target.replace(second) == Some(second) || self.image().is_some() {
             return;
         }
-        let target = (path.to_owned(), second);
-        let worker = self.worker.get_or_insert_with(Worker::start);
-        let _ = worker.request.send(target.clone());
-        self.target = Some(target);
+        self.worker
+            .get_or_insert_with(|| Worker::start(path))
+            .request(second);
     }
+
     pub fn poll(&mut self) -> bool {
-        if let Some(w) = &self.worker
-            && let Ok((target, pic)) = w.result.try_recv()
-            && Some(&target) == self.target.as_ref()
-        {
-            self.image = Some((target.1, pic));
-            return true;
+        let missing = self.image().is_none();
+        let Some(worker) = &mut self.worker else {
+            return false;
+        };
+        let image = match worker.result.try_recv() {
+            Ok(image) => image,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.worker = None;
+                return false;
+            }
+        };
+        let decoded = worker.decoding.take();
+        let Some(second) = self.target else {
+            self.worker = None;
+            return false;
+        };
+        if decoded == Some(second) {
+            if let Some(image) = image {
+                self.cache.push_front((second, image));
+                self.cache.truncate(8);
+                return true;
+            }
+        } else if missing {
+            worker.request(second);
         }
         false
     }
