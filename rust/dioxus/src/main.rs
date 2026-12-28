@@ -131,7 +131,7 @@ fn app() -> Element {
                 if snapshot.fullscreen != state.peek().fullscreen {
                     window.set_fullscreen(snapshot.fullscreen);
                 }
-                if (state.peek().help_open && !snapshot.help_open)
+                if (state.peek().modal && !snapshot.modal)
                     || (state.peek().fullscreen && !snapshot.fullscreen)
                 {
                     window.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
@@ -163,7 +163,7 @@ fn app() -> Element {
                 player.write().dispatch(Action::DropFiles(files));
             },
             canvas {
-                role: "img", aria_live: "polite", aria_label: "{status.accessible_text}",
+                role: "img", "data-cursor": "{status.cursor_visible}", aria_live: "polite", aria_label: "{status.accessible_text}",
                 onmounted: move |_| async move {
                     let mut eval = document::eval(concat!(
                         include_str!("../../web/canvas.js"),
@@ -188,6 +188,7 @@ fn app() -> Element {
                 class: if status.controls { "" } else { "is-hidden" },
                 style: web::theme(&status.theme),
                 "data-menu": "{status.menu_open}",
+                "data-boost": (status.volume > 100).to_string(),
                 "data-fullscreen": "{status.fullscreen}",
                 div { class: "timeline",
                     time { "{elapsed}" }
@@ -221,6 +222,7 @@ fn app() -> Element {
                                     style: "--level:{status.volume}%",
                                     title: "音量 {status.volume}%", value: "{status.volume}",
                                 }
+                                span { class: "percent", "{status.volume}%" }
                             }
                         }
                     }

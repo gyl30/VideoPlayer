@@ -1,4 +1,3 @@
-mod dialog;
 #[path = "../../desktop/drops.rs"]
 mod drops;
 mod title;
@@ -13,7 +12,7 @@ use floem::{
     event::{Event, EventListener},
     ext_event::create_ext_action,
     keyboard::{Key, KeyEvent},
-    kurbo::{Point, Rect, Size},
+    kurbo::{Circle, Point, Rect, Size},
     new_window,
     peniko::{Blob, Format, Image},
     prelude::*,
@@ -36,9 +35,6 @@ type Actions = RwSignal<Option<Vec<Input>>>;
 
 enum Input {
     Command(Action),
-    Dialog(Action),
-    #[cfg(target_os = "linux")]
-    DialogOpened(u32),
     Key(KeyEvent),
 }
 
@@ -111,6 +107,9 @@ impl View for Marks {
         self.state.with_untracked(|state| {
             let colors = state.colors();
             let accent = rgb(colors.accent);
+            let handle_x = 7. + state.progress * (rect.width() - 14.).max(0.);
+            let center = (handle_x, rect.height() / 2.);
+            cx.fill(&Circle::new(center, 5.), rgb(0xffffff), 0.);
             if let Some((a, b)) = state.timeline.a.zip(state.timeline.b) {
                 cx.fill(&Rect::new(x(a), 0., x(b).max(x(a) + 2.), 2.), accent, 0.);
             }
@@ -138,7 +137,6 @@ struct Session {
     frame: Option<Image>,
     size: Size,
     normal: Option<SuspendedWindow>,
-    dialog: Option<dialog::Dialog>,
 }
 
 struct SuspendedWindow {
@@ -185,6 +183,7 @@ struct Panel {
     dropped: RwSignal<drops::FileDrop>,
     frame: RwSignal<Option<Image>>,
     picture: ViewId,
+    bar_width: RwSignal<u32>,
     composing: RwSignal<bool>,
     focused: RwSignal<bool>,
     maximized: RwSignal<bool>,
@@ -217,12 +216,7 @@ impl Session {
 
     fn raise(&self, window: WindowId) {
         #[cfg(target_os = "linux")]
-        if let Some(id) = xid(self
-            .dialog
-            .as_ref()
-            .and_then(dialog::Dialog::window)
-            .unwrap_or(window))
-        {
+        if let Some(id) = xid(window) {
             match player_x11::activate(id) {
                 Ok(()) => return,
                 Err(error) => eprintln!("激活播放器窗口失败 {error}"),
@@ -254,7 +248,7 @@ impl Session {
                 .state
                 .with_untracked(|state| (state.fullscreen, state.on_top));
             #[cfg(target_os = "linux")]
-            let cursor_visible = panel.state.with_untracked(|state| state.controls);
+            let cursor_visible = panel.state.with_untracked(|state| state.cursor_visible);
             #[cfg(target_os = "linux")]
             if let Some(target) = &mut self.drop_target {
                 match target.poll(player_core::accepts_drop) {
@@ -266,20 +260,18 @@ impl Session {
             if let Some(action) = panel.dropped.try_update(drops::FileDrop::take).flatten() {
                 self.player.dispatch(action);
             }
-            let redraw_dialog = !actions.is_empty();
             for input in actions {
                 match input {
-                    #[cfg(target_os = "linux")]
-                    Input::DialogOpened(id) => self.player.watch_winit_buttons(id),
-                    Input::Command(_) if self.dialog.is_some() => {}
-                    Input::Dialog(_) if !self.player.state().help_open => {}
-                    Input::Dialog(action) | Input::Command(action) => self.player.dispatch(action),
+                    Input::Command(action) => self.player.dispatch(action),
                     Input::Key(key) => handle_key(&mut self.player, key),
                 }
             }
             let picture = panel.picture.layout_rect();
             let size = picture.size();
             if size.width > 0. && size.height > 0. {
+                if panel.bar_width.get_untracked() != size.width as u32 {
+                    panel.bar_width.set(size.width as u32);
+                }
                 let window_width = size.width + 2. * picture.x0;
                 self.player.resize_in_window(
                     size.width as u32,
@@ -291,10 +283,7 @@ impl Session {
             let title =
                 (!flags.0 && !cfg!(target_os = "macos")).then(|| panel.maximized.get_untracked());
             match self.access.update(self.player.state(), title) {
-                Some(Accessible::Player(Action::Help)) if self.dialog.is_some() => {
-                    self.player.dispatch(Action::Help)
-                }
-                Some(_) if self.dialog.is_some() => {}
+                Some(Accessible::Window(_)) if self.player.state().modal => {}
                 Some(Accessible::Player(action)) => self.player.dispatch(action),
                 Some(Accessible::Window(button)) => title::activate(window, button),
                 None => {}
@@ -317,27 +306,6 @@ impl Session {
                     return;
                 }
                 None => {}
-            }
-            if !self.player.state().help_open {
-                if self.dialog.take().is_some() {
-                    floem::action::focus_window();
-                }
-            } else if self.dialog.is_none() || redraw_dialog {
-                match self.player.detached_help_frame() {
-                    Ok(first) => {
-                        if let Some(dialog) = &self.dialog {
-                            dialog.refresh(first);
-                        } else {
-                            let title = ui::title::Layout::for_theme(&self.player.state().theme);
-                            self.dialog =
-                                Some(dialog::Dialog::open(window, panel.actions, first, title));
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("绘制快捷键说明失败 {error}");
-                        self.player.handle_close_request();
-                    }
-                }
             }
             if let Some(frame) = self.player.frame() {
                 self.frame = Some(image(frame));
@@ -371,8 +339,8 @@ impl Session {
                 return;
             }
             #[cfg(target_os = "linux")]
-            if cursor_visible != state.controls {
-                floem_winit::window::set_cursor_visible(window, state.controls);
+            if cursor_visible != state.cursor_visible {
+                floem_winit::window::set_cursor_visible(window, state.cursor_visible);
             }
             if panel
                 .state
@@ -427,6 +395,7 @@ impl Session {
             dropped: create_rw_signal(Default::default()),
             frame: create_rw_signal(self.frame.clone()),
             picture: ViewId::new(),
+            bar_width: create_rw_signal(1000),
             composing: create_rw_signal(false),
             focused: create_rw_signal(false),
             maximized: create_rw_signal(window.is_maximized()),
@@ -598,7 +567,7 @@ fn controls(panel: Panel) -> impl IntoView {
     let item = move |c: Control| {
         let icon = floem::reactive::create_memo(move |_| state.with(|s| c.icon(s)));
         let content = if c == Control::Speed {
-            label(move || state.with(|s| s.rate.clone()))
+            label(move || state.with(|s| s.rate_label()))
                 .style(|s| s.font_size(13.))
                 .into_any()
         } else {
@@ -617,17 +586,14 @@ fn controls(panel: Panel) -> impl IntoView {
                         let colors = s.colors();
                         style
                             .width(c.width() as f64)
-                            .height(36.)
+                            .height(c.height() as f64)
                             .border_radius(6.)
                             .items_center()
                             .justify_center()
-                            .apply_if(c.enabled(s), |s| {
-                                s.cursor(floem::style::CursorStyle::Pointer)
-                                    .hover(|s| s.background(rgb(colors.selected)))
-                            })
-                            .apply_if(c == Control::Toggle && c.enabled(s), |s| {
-                                s.background(rgb(colors.accent))
-                                    .hover(|s| s.background(rgb(colors.accent)))
+                            .apply_if(c.enabled(s), |style| {
+                                style
+                                    .cursor(floem::style::CursorStyle::Pointer)
+                                    .hover(|style| style.background(rgb(s.controls_style().hover)))
                             })
                             .apply_if(c == Control::Playlist && s.playlist_open, |s| {
                                 s.background(rgb(colors.selected))
@@ -654,7 +620,13 @@ fn controls(panel: Panel) -> impl IntoView {
         .slider_style(move |s| {
             s.accent_bar_color(rgb(palette().2))
                 .handle_radius(7.)
-                .handle_color(floem::peniko::Brush::Solid(rgb(palette().2)))
+                .handle_color(floem::peniko::Brush::Solid(rgb(state.with(|s| {
+                    if s.can_seek {
+                        s.colors().accent
+                    } else {
+                        s.colors().slider_groove
+                    }
+                }))))
                 .bar_height(4.)
                 .accent_bar_height(4.)
                 .bar_color(rgb(state.with(|s| s.colors().slider_groove)))
@@ -702,23 +674,28 @@ fn controls(panel: Panel) -> impl IntoView {
     ))
     .style(|s| s.width(0.).flex_grow(1_f32).height(22.));
     let volume = volume::meter(panel);
-    let [stop, speed, mute] = ui::TOOLS.map(item);
-    let [previous, back, play, forward, next] = ui::TRANSPORT.map(item);
-    let [open, playlist, menu, fullscreen] = ui::WINDOW.map(item);
-    let left = h_stack((stop, speed, mute, volume)).style(|s| {
+    let percent = label(move || state.with(|s| format!("{}%", s.volume))).style(move |s| {
+        s.width(ui::layout::PERCENT_WIDTH as f64)
+            .padding_left(6.)
+            .font_size(12.)
+            .color(rgb(state.with(|s| s.volume_text_color())))
+            .apply_if(state.with(|s| s.compact), |s| s.hide())
+    });
+    let left = h_stack((item(Control::Mute), volume, percent)).style(|s| {
         s.items_center()
             .gap(ui::layout::GAP as f64)
             .width(0.)
             .flex_grow(1_f32)
     });
-    let center =
-        h_stack((previous, back, play, forward, next)).style(|s| s.gap(ui::layout::GAP as f64));
-    let right = h_stack((open, playlist, menu, fullscreen)).style(|s| {
-        s.gap(ui::layout::GAP as f64)
-            .width(0.)
-            .flex_grow(1_f32)
-            .justify_end()
+    let [stop, previous, back, play, forward, next, speed] = std::array::from_fn(|i| {
+        item(ui::TRANSPORT[i]).style(move |s| {
+            s.margin_left(ui::layout::transport_gaps(panel.bar_width.get())[i] as f64)
+        })
     });
+    let center = h_stack((stop, previous, back, play, forward, next, speed))
+        .style(|s| s.items_center().padding_left(10.));
+    let right = h_stack((item(Control::Open), item(Control::Playlist)))
+        .style(|s| s.gap(6.).width(0.).flex_grow(1_f32).justify_end());
     let clock = move |end: bool| {
         label(move || {
             state.with(|s| {
@@ -734,19 +711,26 @@ fn controls(panel: Panel) -> impl IntoView {
                 .padding_horiz(ui::layout::PADDING as f64)
                 .height(28.)
                 .items_center()
-                .background(rgb(state.with(|s| s.colors().seek_row)))
         }),
         h_stack((left, center, right)).style(|s| {
             s.width_full()
                 .padding_horiz(ui::layout::TOOL_PADDING as f64)
                 .items_center()
-                .margin_top(15.)
+                .margin_top(9.)
         }),
     ))
     .style(move |s| {
         s.width_full()
             .height(ui::layout::BAR_HEIGHT as f64)
-            .background(rgb(palette().0))
+            .background(state.with(|s| {
+                let style = s.controls_style();
+                floem::peniko::Gradient::new_linear((0., 0.), (0., ui::layout::BAR_HEIGHT as f64))
+                    .with_stops([
+                        (0., rgb(style.edge)),
+                        (1. / 96., rgb(style.top)),
+                        (1., rgb(style.bottom)),
+                    ])
+            }))
             .color(rgb(palette().1))
             .apply_if(state.with(|s| s.fullscreen), |s| {
                 s.absolute().inset_bottom(0.)
@@ -770,8 +754,7 @@ fn main() {
     // SAFETY: 此时仍处在单线程入口，尚未启动 GStreamer、桌面服务和 UI 线程。
     unsafe { std::env::set_var("FLOEM_FORCE_TINY_SKIA", "1") };
 
-    let mut player = Player::new("floem");
-    player.use_frontend_help();
+    let player = Player::new("floem");
     let session = Session {
         player,
         #[cfg(target_os = "linux")]
@@ -780,7 +763,6 @@ fn main() {
         frame: None,
         size: Size::new(1000., 650.),
         normal: None,
-        dialog: None,
     };
     let config = session.config();
     Application::new()

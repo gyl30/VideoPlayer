@@ -83,9 +83,17 @@ pub fn toolbar(s: &State) -> [Vec<Button>; 3] {
 }
 
 pub fn theme(name: &str) -> String {
+    let ui::ControlsStyle {
+        top,
+        bottom,
+        edge,
+        hover,
+        fill,
+        handle,
+        percent,
+        boost,
+    } = ui::ControlsStyle::for_theme(name);
     let ui::Colors {
-        background,
-        seek_row,
         slider_groove,
         text,
         accent,
@@ -95,7 +103,7 @@ pub fn theme(name: &str) -> String {
         ..
     } = ui::Colors::for_theme(name);
     format!(
-        "--base:#{background:06x};--seek-row:#{seek_row:06x};--groove:#{slider_groove:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x};--warning:#{warning:06x}"
+        "--base:#{bottom:06x};--seek-row:#{top:06x};--bar-edge:#{edge:06x};--bar-hover:#{hover:06x};--groove:#{slider_groove:06x};--fg:#{text:06x};--accent:#{accent:06x};--hover:#{selected:06x};--button-text:#{on_accent:06x};--warning:#{warning:06x};--volume-fill:#{fill:06x};--volume-handle:#{handle:06x};--volume-text:#{percent:06x};--boost-color:#{boost:06x}"
     )
 }
 

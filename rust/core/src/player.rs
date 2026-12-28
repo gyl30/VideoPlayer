@@ -10,7 +10,7 @@ use crate::{
     subtitle::ExternalSubtitle,
     view,
 };
-pub(crate) use picker::Picker;
+pub(crate) use picker::{MediaBrowser, Picker, browser};
 use std::{
     path::PathBuf,
     sync::mpsc,
@@ -61,6 +61,7 @@ pub struct Player {
     pub(crate) dir: PathBuf,
     pub(crate) desktop: Desktop,
     pub(crate) window_request: Option<crate::WindowRequest>,
+    pub(crate) browser: Option<MediaBrowser>,
     dialog: Option<mpsc::Receiver<picker::Selection>>,
     pending_launches: Vec<Vec<PathBuf>>,
     pending_launch_bytes: usize,
@@ -112,6 +113,7 @@ impl Player {
             dirty: true,
             preview: Preview::default(),
             size: (960, 540),
+            browser: None,
             dialog: None,
             pending_launches: Vec::new(),
             pending_launch_bytes: 0,
@@ -142,6 +144,8 @@ impl Player {
     }
     pub fn text_input(&self) -> bool {
         matches!(self.menu.panel, Panel::Name(_))
+            || self.menu.panel == Panel::Help && self.menu.help.searching()
+            || self.browser.as_ref().is_some_and(MediaBrowser::editing)
     }
     pub fn resize(&mut self, w: u32, h: u32) {
         self.resize_in_window(w, h, w);
@@ -196,9 +200,14 @@ impl Player {
         let video = self.has_video();
         let list = self.navigation_list().map(|i| &self.lib.lists[i]);
         let can_play = self.session.is_some() || self.play_target().is_some();
+        let visible = self.controls_visible();
         let state = &mut self.state;
-        state.menu_open = self.menu.panel != Panel::Closed;
+        state.menu_open = self.menu.panel != Panel::Closed || self.browser.is_some();
         state.help_open = self.menu.panel == Panel::Help;
+        state.modal = state.help_open
+            || self.menu.editor.is_some()
+            || self.browser.is_some()
+            || matches!(self.menu.panel, Panel::Name(_));
         state.muted = self.lib.volume == 0;
         state.video = video;
         state.can_play = can_play;
@@ -221,13 +230,18 @@ impl Player {
         state.volume = self.lib.volume;
         state.theme.clone_from(&self.lib.theme);
         state.rate = rate_label(self.lib.rate());
-        let visible = !state.fullscreen
-            || self.last_motion.elapsed() < Duration::from_secs(3)
-            || !matches!(self.menu.panel, Panel::Closed | Panel::List)
-            || state.focus.is_some()
-            || self.interaction.controls_hover
-            || self.interaction.controls_focus
-            || self.interaction.scrub.is_some();
+        state.cursor_visible = visible
+            || state.menu_open && !state.playlist_open
+            || self.interaction.over_drawer
+            || self.last_motion.elapsed() < Duration::from_secs(3);
+        if self
+            .interaction
+            .volume_hint
+            .is_some_and(|t| visible || t.elapsed() >= Duration::from_millis(1100))
+        {
+            self.interaction.volume_hint = None;
+            self.dirty = true;
+        }
         self.dirty |= state.controls != visible;
         state.controls = visible;
         state.editing = editing;
@@ -601,6 +615,9 @@ impl Player {
         }
         if let Some(s) = &mut self.session {
             self.dirty |= s.update_picture();
+            if self.info && s.picture.is_some() && !self.opts.audio_only {
+                self.dirty |= s.refresh_statistics();
+            }
             let playing = !s.paused;
             let save = playing && self.saved_second.abs_diff(s.position as u64) >= 5;
             if let Loop::Range(a, b) = self.ab
@@ -782,8 +799,9 @@ impl Player {
         }
         self.lib.volume = value;
         self.volume_changed = Some(Instant::now());
-        if value > 100 {
-            self.toast(format!("音量放大到 {value}%"));
+        if self.state.fullscreen && !self.state.controls {
+            self.interaction.volume_hint = self.volume_changed;
+            self.dirty = true;
         }
         self.apply();
     }
@@ -794,6 +812,16 @@ impl Player {
     }
     pub fn dispatch(&mut self, a: Action) {
         use Action::*;
+        if self.menu.panel == Panel::Organize && !matches!(a, DropFiles(_)) {
+            self.manager_action(a);
+            self.sync();
+            return;
+        }
+        if self.browser.is_some() {
+            self.browser_action(a);
+            self.sync();
+            return;
+        }
         if self.dialog.is_some()
             && !matches!(a, ControlsHover(_) | ControlsFocus(_) | Leave | CancelSeek)
         {
@@ -823,7 +851,9 @@ impl Player {
             self.sync();
             return;
         }
-        if self.text_input() && !matches!(a, Key(_) | Text(_) | Pointer(..)) {
+        if matches!(self.menu.panel, Panel::Name(_))
+            && !matches!(a, Key(_) | Text(_) | Pointer(..) | ActivateRow(..))
+        {
             return;
         }
         if self.menu.help.has_native_window() && matches!(a, Surface(..) | Pointer(..) | Scroll(_))
@@ -834,6 +864,7 @@ impl Player {
             && !matches!(
                 a,
                 Key(_)
+                    | Text(_)
                     | Pointer(..)
                     | Surface(..)
                     | Scroll(_)
@@ -853,7 +884,8 @@ impl Player {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn desktop_command(&mut self, action: Action) {
-        if (self.dialog.is_some()
+        if (self.browser.is_some()
+            || self.dialog.is_some()
             || matches!(
                 self.menu.panel,
                 Panel::Help | Panel::Name(_) | Panel::Organize | Panel::Delete(_)
@@ -887,7 +919,12 @@ impl Player {
             _ => {}
         }
         let (t, d) = self.times();
-        self.last_motion = Instant::now();
+        if matches!(
+            a,
+            Motion | Pointer(..) | Surface(..) | ControlsHover(_) | Hover(_) | Scrub(_)
+        ) {
+            self.last_motion = Instant::now();
+        }
         if matches!(a, Pointer(..) | Seek(_) | Scrub(_) | Volume(_)) {
             self.state.focus = None;
         }
@@ -912,17 +949,8 @@ impl Player {
         match a {
             Hint(c) if self.menu.panel == Panel::Closed => self.toast(c.tooltip(&self.state)),
             Hint(_) => {}
-            Surface(player_ui::SurfaceEvent::Move, ..)
-                if self.menu.panel == Panel::Closed && self.session.is_some() =>
-            {
-                self.state.controls = true;
-                return;
-            }
-            Motion => {
-                self.state.controls = true;
-                return;
-            }
-            ControlsHover(over) => self.interaction.controls_hover = over,
+            Motion => {}
+            ControlsHover(over) => self.hover_controls(over),
             ControlsFocus(focused) => self.interaction.controls_focus = focused,
             Surface(event, x, y) => self.surface_event(event, x, y),
             Scrub(f) if f.is_finite() && d > 0. => {
@@ -977,7 +1005,6 @@ impl Player {
             ExitFullscreen => self.set_fullscreen(false),
             SubtitleDelay(delta) => self.shift(false, delta),
             AudioDelay(delta) => self.shift(true, delta),
-            OpenMenu => self.show(Panel::OpenMedia),
             Info => {
                 self.info = !self.info;
                 self.dirty = true;
@@ -1012,10 +1039,8 @@ impl Player {
             Step(forward) => self.step(forward),
             LoopMark => self.mark(),
             Screenshot => self.screenshot(),
-            Open => self.choose(Picker::AppendFiles(self.lib.lists[self.browsed_index()].id)),
-            Folder => self.choose(Picker::AppendFolder(
-                self.lib.lists[self.browsed_index()].id,
-            )),
+            OpenMenu | Open => self.choose(Picker::Media(self.lib.lists[self.browsed_index()].id)),
+            Folder => self.choose(Picker::Append(self.lib.lists[self.browsed_index()].id)),
             Files(p) => self.open_files(p),
             DropFiles(p) => self.drop_files(p),
             Toggle | Play | Pause => {
@@ -1060,7 +1085,10 @@ impl Player {
             }
             Speed => self.show(Panel::Speed),
             Playlist => self.show(Panel::List),
-            Menu => self.show(Panel::Main),
+            Menu => {
+                self.interaction.menu_origin = None;
+                self.show(Panel::Main);
+            }
             Fullscreen => {
                 if self.state.fullscreen || self.has_video() {
                     self.set_fullscreen(!self.state.fullscreen)
@@ -1074,7 +1102,9 @@ impl Player {
             }
             Key(k) => self.key(&k),
             Text(s) => {
-                if self.text_input() {
+                if self.menu.panel == Panel::Help {
+                    self.help_text(&s);
+                } else if matches!(self.menu.panel, Panel::Name(_)) {
                     let mut input = s.chars().filter(|c| !c.is_control()).peekable();
                     if input.peek().is_some() && std::mem::take(&mut self.menu.select_name) {
                         self.menu.draft.clear();

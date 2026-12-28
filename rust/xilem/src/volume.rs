@@ -24,16 +24,20 @@ use xilem::{
 pub(super) struct Meter {
     value: u32,
     level: f64,
-    boost: f64,
+    fill: u32,
+    handle: u32,
+    width: u32,
     colors: Colors,
 }
 
 impl Meter {
-    pub(super) fn new(state: &State) -> Self {
+    pub(super) fn new(state: &State, width: u32) -> Self {
         Self {
             value: state.volume,
             level: state.slider_volume() as f64 / 100.,
-            boost: state.volume_boost(),
+            fill: state.volume_fill(),
+            handle: state.volume_handle(),
+            width: layout::volume_width(width),
             colors: state.colors(),
         }
     }
@@ -59,6 +63,9 @@ impl View<App, (), ViewCtx> for Meter {
     ) {
         if self != prev {
             *element.widget = *self;
+            if self.width != prev.width {
+                element.ctx.request_layout();
+            }
             element.ctx.request_render();
         }
     }
@@ -144,7 +151,7 @@ impl Widget for Meter {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _: &mut PropertiesMut<'_>, event: &Update) {
-        if matches!(event, Update::FocusChanged(_)) {
+        if matches!(event, Update::FocusChanged(_) | Update::HoveredChanged(_)) {
             ctx.request_render();
         }
     }
@@ -155,27 +162,26 @@ impl Widget for Meter {
         _: &mut PropertiesMut<'_>,
         bc: &BoxConstraints,
     ) -> Size {
-        bc.constrain((layout::VOLUME_WIDTH as f64, 24.))
+        bc.constrain((self.width as f64, 32.))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, scene: &mut Scene) {
         let size = ctx.size();
-        let width = (size.width - 10.).max(1.);
+        let width = (size.width - 14.).max(1.);
         let y = size.height / 2.;
-        for (level, color) in [
-            (1., self.colors.slider_groove),
-            (self.level, self.colors.accent),
-            (self.boost, self.colors.warning),
-        ] {
+        for (level, color) in [(1., self.colors.slider_groove), (self.level, self.fill)] {
             if level > 0. {
-                let rect = Rect::new(5., y - 2., 5. + width * level, y + 2.);
+                let rect = Rect::new(7., y - 2., 7. + width * level, y + 2.);
                 fill(scene, &rect.to_rounded_rect(2.), rgb(color));
             }
         }
         fill(
             scene,
-            &Circle::new((5. + width * self.level, y), 5.),
-            rgb(0xffffff),
+            &Circle::new(
+                (7. + width * self.level, y),
+                if ctx.is_hovered() { 6.5 } else { 5. },
+            ),
+            rgb(self.handle),
         );
         if ctx.is_focus_target() {
             stroke(

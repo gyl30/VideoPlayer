@@ -1,38 +1,29 @@
-use super::{Action, Color32, Key, Player, egui, rgb, ui};
+use super::{Action, Key, Player, egui, rgb, ui};
 
-pub fn show(ui: &mut egui::Ui, player: &mut Player) {
+pub fn show(ui: &mut egui::Ui, player: &mut Player, width: u32) {
     use egui::accesskit::Action as Access;
     let state = player.state();
     let mut value = state.volume;
-    ui.spacing_mut().slider_width = ui::layout::VOLUME_WIDTH as f32;
-    ui.spacing_mut().slider_rail_height = 4.;
-    ui.spacing_mut().interact_size.y = 13.;
-    ui.visuals_mut().widgets.inactive.fg_stroke = egui::Stroke::new(1., Color32::WHITE);
-    ui.visuals_mut().widgets.inactive.bg_fill = rgb(state.colors().slider_groove);
-    let slider = ui
-        .add(
-            egui::Slider::new(&mut value, 0..=100)
-                .clamping(egui::SliderClamping::Never)
-                .smart_aim(false)
-                .show_value(false)
-                .trailing_fill(true),
-        )
-        .on_hover_text(format!("音量 {}%", state.volume));
-    if state.volume > 100 {
-        let rect = slider.rect;
-        let groove = rect.shrink(5.);
-        let warning = egui::Rect::from_min_size(
-            egui::pos2(groove.left(), rect.center().y - 2.),
-            egui::vec2(groove.width() * state.volume_boost() as f32, 4.),
-        );
-        ui.painter()
-            .rect_filled(warning, 2., rgb(state.colors().warning));
-        ui.painter().circle_filled(
-            egui::pos2(groove.right(), rect.center().y),
-            5.,
-            Color32::WHITE,
-        );
-    }
+    let width = ui::layout::volume_width(width) as f32;
+    let (rect, slider) =
+        ui.allocate_exact_size(egui::vec2(width, 32.), egui::Sense::click_and_drag());
+    let slider = slider
+        .on_hover_text("音量，用滚轮或上下键可放大到 150%")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    slider.widget_info(|| egui::WidgetInfo::slider(true, value as f64, "音量"));
+    let left = egui::pos2(rect.left() + 7., rect.center().y - 2.);
+    let groove = |scale| egui::Rect::from_min_size(left, egui::vec2((width - 14.) * scale, 4.));
+    let fill = groove(state.slider_volume() as f32 / 100.);
+    ui.painter()
+        .rect_filled(groove(1.), 2., rgb(state.colors().slider_groove));
+    ui.painter().rect_filled(fill, 2., rgb(state.volume_fill()));
+    let radius = if slider.hovered() || slider.dragged() {
+        6.5
+    } else {
+        5.
+    };
+    ui.painter()
+        .circle_filled(fill.right_center(), radius, rgb(state.volume_handle()));
     ui.ctx().accesskit_node_builder(slider.id, |node| {
         node.set_label("音量");
         node.set_value(format!("{}%", state.volume));

@@ -171,10 +171,8 @@ impl ffi::Controller {
             background,
             text: foreground,
             accent,
-            selected: hover,
             seek_row,
             slider_groove,
-            warning,
             ..
         } = state.colors();
         let mut buttons = Vec::new();
@@ -184,14 +182,21 @@ impl ffi::Controller {
                     let icon = c.icon(state);
                     buttons.push(ffi::Button {
                         group,
-                        width: c.width(),
-                        primary: c == Control::Toggle,
+                        // 桥接窗口按固定 4px 排列，按钮宽度需含其余间距。
+                        width: match c {
+                            Control::Mute => 52,
+                            Control::Stop => 58,
+                            Control::Previous | Control::Toggle | Control::Next => 60,
+                            Control::Playlist => 46,
+                            _ => c.width(),
+                        },
+                        primary: false,
                         playlist: c == Control::Playlist,
                         pressed: c == Control::Playlist && state.playlist_open,
                         enabled: c.enabled(state),
                         label: c.tooltip(state),
                         text: if icon.is_none() {
-                            state.rate.clone()
+                            state.rate_label()
                         } else {
                             String::new()
                         },
@@ -224,13 +229,22 @@ impl ffi::Controller {
             loop_a: state.timeline.a.unwrap_or(-1.),
             loop_b: state.timeline.b.unwrap_or(-1.),
             buttons,
-            background,
-            seek_row,
+            // 现有桥接窗口只支持两行纯色，分别采样对应梯度的中点。
+            background: if state.theme == "macos" {
+                0xbdbdbd
+            } else {
+                background
+            },
+            seek_row: if state.theme == "macos" {
+                0xd0d0d0
+            } else {
+                seek_row
+            },
             slider_groove,
-            warning,
+            warning: state.controls_style().boost,
             foreground,
             accent,
-            hover,
+            hover: state.controls_style().hover,
             progress: state.progress,
             volume: state.volume,
             can_seek: state.can_seek,

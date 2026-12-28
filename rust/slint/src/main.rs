@@ -13,33 +13,39 @@ slint::slint! {
         in property <color> bg;
         in property <color> fg;
         in property <color> accent;
-        in property <color> on-accent;
+        in property <color> edge;
         in property <color> hover;
         in property <color> track;
-        in property <color> warning;
+        in property <color> selected;
         in property <color> row;
     }
     export struct ButtonData {
-        label: string, icon: image, text: string, primary: bool, active: bool,
+        label: string, icon: image, text: string, height: int, active: bool,
         focused: bool, selected: bool, left: int, size: int, icon-size: int,
     }
     component Tool inherits Rectangle {
         in property <ButtonData> item;
         callback clicked;
         width: item.size * 1px;
-        height: 36px;
+        height: item.height * 1px;
         border-radius: 6px;
         border-width: item.focused ? 2px : 0px;
-        border-color: item.primary ? Palette.on-accent : Palette.accent;
-        background: item.primary && item.active ? Palette.accent : item.selected || (tap.has-hover && item.active) ? Palette.hover : transparent;
+        border-color: Palette.accent;
+        background: tap.has-hover && item.active ? Palette.hover : item.selected ? Palette.selected : transparent;
         accessible-role: button;
         accessible-label: item.label;
         accessible-enabled: item.active;
         accessible-action-default => { if root.item.active { root.clicked(); } }
-        if item.text == "": Image { source: root.item.icon; width:item.icon-size * 1px; height:self.width; }
+        Image {
+            source: root.item.icon;
+            width: root.item.icon-size * 1px; height: self.width;
+            x: root.item.text == "" ? (parent.width - self.width) / 2 : parent.width - self.width - 3px;
+        }
         if item.text != "": Text {
+            x: 1px; width: parent.width - root.item.icon-size * 1px - 4px;
             text: root.item.text;
             font-size: 13px;
+            font-weight: 600;
             color: Palette.fg;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -56,7 +62,9 @@ slint::slint! {
         in property <float> value;
         in property <float> maximum;
         in property <float> full: maximum;
-        in property <float> boost: 0;
+        in property <color> fill-color: Palette.accent;
+        in property <color> handle-color: white;
+        private property <length> inset: continuous ? 7px : 0px;
         in property <float> step: 1;
         private property <float> fill: min(1, value * maximum / full);
         in property <[float]> chapters;
@@ -77,29 +85,23 @@ slint::slint! {
         in property <bool> continuous: false;
         height: 22px;
         Rectangle {
-            height: 4px;
+            height: 4px; width: root.width - 2 * root.inset;
             background: Palette.track;
             border-radius: 3px;
             Rectangle {
                 x: 0;
                 width: root.fill * parent.width;
                 border-radius: 3px;
-                background: Palette.accent;
-            }
-            if root.boost > 0: Rectangle {
-                x: 0;
-                width: root.boost * parent.width;
-                border-radius: 3px;
-                background: Palette.warning;
+                background: root.fill-color;
             }
         }
         Rectangle {
-            width: 12px; height: 12px;
-            x: root.fill * (root.width - self.width);
-            border-radius: 6px;
-            background: white;
+            width: root.continuous ? (hit.has-hover ? 13px : 10px) : 14px; height: self.width;
+            x: root.continuous ? 7px + root.fill * (root.width - 14px) - self.width / 2 : root.fill * (root.width - self.width);
+            border-radius: self.width / 2;
+            background: root.handle-color;
             border-color: root.enabled ? Palette.accent : Palette.track;
-            border-width: 2px;
+            border-width: root.continuous ? 0px : 2px;
         }
         for chapter in root.chapters: Rectangle {
             visible: root.enabled && chapter > 0;
@@ -119,7 +121,7 @@ slint::slint! {
         hit := TouchArea {
             enabled:root.enabled;
             mouse-cursor: pointer;
-            private property <float> ratio: clamp((self.mouse-x - 6px) / (self.width - 12px), 0, 1);
+            private property <float> ratio: clamp((self.mouse-x - 7px) / (self.width - 14px), 0, 1);
             pointer-event(event) => {
                 if root.continuous && ((event.kind == PointerEventKind.down && event.button == PointerEventButton.left)
                     || (event.kind == PointerEventKind.move && self.pressed)) {
@@ -172,7 +174,10 @@ slint::slint! {
         in property <[ButtonData]> buttons;
         in property <int> volume-left;
         in property <int> volume;
-        in property <float> volume-boost;
+        in property <int> volume-width;
+        in property <color> volume-fill;
+        in property <color> volume-handle;
+        in property <color> volume-text;
         in property <float> progress;
         in property <bool> can-seek;
         in property <bool> controls;
@@ -212,10 +217,10 @@ slint::slint! {
             width: screen.width;
             height: root.controls ? 96px : 0px;
             visible: root.controls;
-            background: Palette.bg;
-            Rectangle { y:0; height:28px; background: Palette.row; }
+            background: @linear-gradient(180deg, Palette.row, Palette.bg);
+            Rectangle { y:0; height:1px; background: Palette.edge; }
             HorizontalLayout {
-                height:22px; y:3px; padding-left:12px; padding-right:12px;
+                height:22px; y:3px; padding-left:16px; padding-right:16px;
                 Text {text:root.elapsed; width:72px; color:Palette.fg; font-size:12px; vertical-alignment:center;}
                 Track {
                     accessible-label: "播放进度（百分比）";
@@ -229,16 +234,20 @@ slint::slint! {
                 Text {text:root.duration; width:72px; color:Palette.fg; font-size:12px; horizontal-alignment:right; vertical-alignment:center;}
             }
             for b[i] in root.buttons: Tool {
-                item:b; x:b.left * 1px; y:43px;
+                item:b; x:b.left * 1px; y:61px - self.height / 2;
                 clicked => {root.send(i);}
             }
             if root.width >= 680px: Track {
-                x:root.volume-left * 1px; y:50px; width:72px;
+                x:root.volume-left * 1px; y:45px; width:root.volume-width * 1px; height:32px;
                 accessible-label: "音量";
-                maximum:150; full:100; step:5; boost:root.volume-boost;
+                maximum:150; full:100; step:5; fill-color: root.volume-fill; handle-color: root.volume-handle;
                 continuous:true;
                 value:root.volume / 150;
                 seek(pos) => {root.set-volume(round(pos * 150));}
+            }
+            if root.width >= 680px: Text {
+                x:(root.volume-left + root.volume-width + 4) * 1px; y:45px; width:42px; height:32px;
+                text: root.volume + "%"; color:root.volume-text; font-size:12px; horizontal-alignment:center; vertical-alignment:center;
             }
         }
     }
@@ -311,9 +320,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut title_bar = player_core::TitleBar::default();
     let mut caption = None;
     let mut images = std::collections::HashMap::new();
-    viewer.set_volume_left(
-        (ui::layout::TOOL_PADDING + ui::layout::group_width(&ui::TOOLS) + ui::layout::GAP) as i32,
-    );
+    viewer.set_volume_left(ui::layout::VOLUME_LEFT as i32);
     timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut player = player.borrow_mut();
@@ -427,27 +434,26 @@ fn main() -> Result<(), slint::PlatformError> {
                 .map(|(c, x)| ButtonData {
                     active: c.enabled(&state),
                     focused: state.focus == Some(c),
-                    primary: c == Control::Toggle,
+                    height: c.height() as i32,
                     selected: c == Control::Playlist && state.playlist_open,
                     left: x as i32,
                     size: c.width() as i32,
                     icon_size: c.icon_size() as i32,
                     label: c.tooltip(&state).into(),
-                    icon: c
-                        .icon(&state)
-                        .map(|icon| {
-                            images
-                                .entry(icon)
-                                .or_insert_with(|| {
-                                    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                                        &icon.rgba(c.icon_size()),
-                                        c.icon_size(),
-                                        c.icon_size(),
-                                    ))
-                                })
-                                .clone()
-                        })
-                        .unwrap_or_default(),
+                    icon: {
+                        let icon = c.glyph(&state);
+                        let size = c.icon_size();
+                        images
+                            .entry(icon)
+                            .or_insert_with(|| {
+                                Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+                                    &icon.rgba(size),
+                                    size,
+                                    size,
+                                ))
+                            })
+                            .clone()
+                    },
                     text: if c == Control::Speed {
                         state.rate.as_str().into()
                     } else {
@@ -457,22 +463,26 @@ fn main() -> Result<(), slint::PlatformError> {
                 .collect::<Vec<_>>();
             ui.set_buttons(Rc::new(slint::VecModel::from(buttons)).into());
         }
+        let rgb = |color| slint::Color::from_argb_encoded(0xff000000 | color);
         ui.set_volume(state.volume as i32);
-        ui.set_volume_boost(state.volume_boost() as f32);
+        ui.set_volume_width(ui::layout::volume_width(width) as i32);
+        ui.set_volume_fill(rgb(state.volume_fill()));
+        ui.set_volume_handle(rgb(state.volume_handle()));
+        ui.set_volume_text(rgb(state.volume_text_color()));
         ui.set_progress(state.progress as f32);
 
         ui.set_controls(state.controls);
-        let (bg, fg, accent, hover) = player_core::palette(&state.theme);
+        let (_, fg, accent, selected) = player_core::palette(&state.theme);
+        let style = state.controls_style();
         let palette = ui.global::<Palette>();
-        let rgb = |color| slint::Color::from_argb_encoded(0xff000000 | color);
-        palette.set_bg(rgb(bg));
+        palette.set_bg(rgb(style.bottom));
         palette.set_fg(rgb(fg));
         palette.set_accent(rgb(accent));
-        palette.set_on_accent(rgb(state.colors().on_accent));
-        palette.set_hover(rgb(hover));
+        palette.set_edge(rgb(style.edge));
+        palette.set_hover(rgb(style.hover));
         palette.set_track(rgb(state.colors().slider_groove));
-        palette.set_warning(rgb(state.colors().warning));
-        palette.set_row(rgb(state.colors().seek_row));
+        palette.set_selected(rgb(selected));
+        palette.set_row(rgb(style.top));
         ui.set_top(state.on_top);
         if ui.get_full() != state.fullscreen {
             ui.set_full(state.fullscreen);

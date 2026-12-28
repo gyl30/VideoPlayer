@@ -13,13 +13,14 @@ pub(crate) struct Menu {
     pub(crate) history_width: f64,
     pub(crate) help: crate::view::HelpWindow,
     pub(crate) main: Option<Box<Menu>>,
+    pub(crate) sidebar: Option<Box<Menu>>,
     pub(super) pending: Option<(usize, std::time::Instant)>,
     pub anchor: Option<usize>,
     pub focus: Option<usize>,
     pub(crate) list_keyboard_focus: bool,
     pub draft: String,
     pub select_name: bool,
-    pub(super) editor: Option<Box<super::editor::Editor>>,
+    pub(crate) editor: Option<Box<super::editor::Editor>>,
     pub marked: HashSet<(usize, usize)>,
     stack: Vec<(Panel, usize, Option<usize>)>,
 }
@@ -52,12 +53,6 @@ impl Menu {
                 let last = rows.len().saturating_sub(self.pinned() + capacity);
                 self.scroll = self.scroll.min(last);
             }
-            return;
-        }
-        if self.panel == Panel::Help {
-            self.scroll = self
-                .scroll
-                .min(player_ui::shortcuts::help().len().saturating_sub(capacity));
             return;
         }
         let anchor = self
@@ -115,9 +110,33 @@ impl Player {
     }
 
     fn enter(&mut self, panel: Panel) {
+        // 保留弹窗下面的列表与滚动位置，避免每一帧都重新生成所有文件行。
+        if matches!(panel, Panel::Name(_) | Panel::Organize) {
+            if self.menu.sidebar.is_none() {
+                let mut sidebar = Menu {
+                    panel: Panel::List,
+                    ..Menu::default()
+                };
+                if self.menu.panel == Panel::List {
+                    sidebar.rows_cache = self.menu.rows_cache.take();
+                    sidebar.scroll = self.menu.scroll;
+                    sidebar.marked.clone_from(&self.menu.marked);
+                }
+                sidebar
+                    .rows_cache
+                    .get_or_insert_with(|| self.rows_for(Panel::List));
+                self.menu.sidebar = Some(Box::new(sidebar));
+            }
+        } else {
+            self.menu.sidebar = None;
+        }
         self.menu.cancel_hover();
         self.menu.hovered = None;
-        self.menu.help = Default::default();
+        self.menu.help = if panel == Panel::Help {
+            crate::view::HelpWindow::new(&self.lib.theme)
+        } else {
+            Default::default()
+        };
         self.menu.keyboard_focus = false;
         self.menu.list_bar = Default::default();
         self.menu.panel = panel;
@@ -135,7 +154,7 @@ impl Player {
                 let current = self.browsed_index();
                 self.menu.marked.retain(|&(list, _)| list == current);
             }
-            Panel::TransferTo(..) => {}
+            Panel::Name(None) if self.menu.editor.is_some() => {}
             _ => self.menu.editor = None,
         }
         if let Panel::Name(index) = panel {
@@ -276,7 +295,7 @@ impl Player {
         let count = self.menu.rows_cache.as_ref().unwrap().len();
         let cap = Layout::new(self).capacity;
         if self.menu.panel == Panel::Help {
-            self.scroll_help(if down { 3 } else { -3 });
+            self.wheel_help(down);
             return;
         }
         if self.menu.panel == Panel::List {
@@ -315,15 +334,12 @@ impl Player {
             self.menu.rows_cache = Some(self.rows())
         }
     }
-    fn scroll_help(&mut self, amount: isize) {
-        self.menu.scroll = self.menu.scroll.saturating_add_signed(amount);
-        self.menu.fit(Layout::new(self).capacity);
-        self.dirty = true;
-    }
     pub(super) fn navigate(&mut self, key: &str) -> bool {
         if self.menu.panel == Panel::Help {
             if matches!(key, "escape" | "esc") {
                 self.back_panel();
+            } else {
+                self.help_key(key);
             }
             return true;
         }

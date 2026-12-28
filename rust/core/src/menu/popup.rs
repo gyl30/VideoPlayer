@@ -4,10 +4,7 @@ use std::time::{Duration, Instant};
 
 impl Panel {
     pub(crate) fn is_popup(self) -> bool {
-        matches!(
-            self,
-            Self::Main | Self::OpenMedia | Self::Speed | Self::History
-        ) || self.is_submenu()
+        matches!(self, Self::Main | Self::Speed | Self::History) || self.is_submenu()
     }
 
     pub(crate) fn is_submenu(self) -> bool {

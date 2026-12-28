@@ -34,7 +34,7 @@ fn connect(endpoint: &Path) -> std::io::Result<UnixStream> {
     use socket2::{Domain, SockAddr, Socket, Type};
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
     socket.connect_timeout(&SockAddr::unix(endpoint)?, Duration::from_millis(500))?;
-    Ok(socket.into())
+    Ok(std::os::fd::OwnedFd::from(socket).into())
 }
 
 #[cfg(windows)]

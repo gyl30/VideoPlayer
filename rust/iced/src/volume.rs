@@ -9,11 +9,11 @@ use iced::{
 };
 use player_core::State;
 
-pub fn meter(state: &State) -> Element<'_, Message> {
-    Element::new(Meter(state))
+pub fn meter(state: &State, width: u32) -> Element<'_, Message> {
+    Element::new(Meter(state, width))
 }
 
-struct Meter<'a>(&'a State);
+struct Meter<'a>(&'a State, u32);
 
 #[derive(Default)]
 enum Drag {
@@ -33,7 +33,7 @@ impl Widget<Message, Theme, Renderer> for Meter<'_> {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new((ui::layout::VOLUME_WIDTH as f32).into(), 20.0.into())
+        Size::new((self.1 as f32).into(), 32.0.into())
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
@@ -112,12 +112,12 @@ impl Widget<Message, Theme, Renderer> for Meter<'_> {
         _: &Theme,
         _: &renderer::Style,
         layout: Layout<'_>,
-        _: mouse::Cursor,
+        cursor: mouse::Cursor,
         _: &Rectangle,
     ) {
         let bounds = layout.bounds();
         let colors = self.0.colors();
-        let width = (bounds.width - 10.).max(1.);
+        let width = (bounds.width - 14.).max(1.);
         let level = width * self.0.slider_volume() as f32 / 100.;
         let mut fill = |x, w, h: f32, color| {
             renderer.fill_quad(
@@ -132,9 +132,14 @@ impl Widget<Message, Theme, Renderer> for Meter<'_> {
                 rgb(color),
             );
         };
-        fill(5., width, 4., colors.slider_groove);
-        fill(5., level, 4., colors.accent);
-        fill(5., width * self.0.volume_boost() as f32, 4., colors.warning);
-        fill(level, 10., 10., 0xffffff);
+        fill(7., width, 4., colors.slider_groove);
+        fill(7., level, 4., self.0.volume_fill());
+        let radius = if cursor.is_over(bounds) { 6.5 } else { 5. };
+        fill(
+            7. + level - radius,
+            2. * radius,
+            2. * radius,
+            self.0.volume_handle(),
+        );
     }
 }

@@ -38,7 +38,7 @@ function attachCanvas(send, read) {
     footer.onfocusout = () => send({ ControlsFocus: false });
     // 原生 range 保留 150 的读屏范围，指针只覆盖滑块两端圆心之间的 0 至 100。
     const setVolume = e => {
-        const fraction = (e.offsetX - 5) / (volume.clientWidth - 10);
+        const fraction = (e.offsetX - 7) / (volume.clientWidth - 14);
         const value = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
         volume.valueAsNumber = value;
         volume.style.setProperty("--level", value + "%");

@@ -143,6 +143,7 @@ impl Viewer {
         if !files.is_empty() {
             self.player.dispatch(Action::DropFiles(files));
         }
+        let text_input = self.player.text_input();
         for event in events {
             let action = match event {
                 Event::PointerMoved(pos) => {
@@ -184,6 +185,7 @@ impl Viewer {
                             ui::layout::volume_hit(
                                 (pos.x - rect.left()).into(),
                                 (rect.bottom() - pos.y).into(),
+                                rect.width() as u32,
                             )
                         })
                     {
@@ -236,7 +238,7 @@ impl Viewer {
                 Event::Text(text)
                 | Event::Paste(text)
                 | Event::Ime(egui::ImeEvent::Commit(text))
-                    if self.player.text_input() =>
+                    if text_input && self.player.text_input() =>
                 {
                     Action::Text(text)
                 }
@@ -275,11 +277,11 @@ impl Viewer {
             } else {
                 egui::Visuals::light()
             };
-            let (bg, fg, accent, hover) = player_core::palette(&self.theme);
+            let (bg, fg, accent, _) = player_core::palette(&self.theme);
             visuals.handle_shape = egui::style::HandleShape::Circle;
             visuals.panel_fill = rgb(bg);
             visuals.override_text_color = Some(rgb(fg));
-            visuals.widgets.hovered.weak_bg_fill = rgb(hover);
+            visuals.widgets.hovered.weak_bg_fill = rgb(state.controls_style().hover);
             visuals.selection.bg_fill = rgb(accent);
             ctx.set_visuals(visuals);
         }
@@ -290,7 +292,7 @@ impl Viewer {
         let (elapsed, duration) = state.times();
         let mut position = state.progress;
         ui.spacing_mut().interact_size.y = 28.;
-        ui.spacing_mut().item_spacing.y = 15.;
+        ui.spacing_mut().item_spacing.y = 9.;
         let seek = ui
             .horizontal(|ui| {
                 let inset = (ui::layout::PADDING - ui::layout::TOOL_PADDING) as f32;
@@ -376,53 +378,36 @@ impl Viewer {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(2., 2.);
-            ui.spacing_mut().item_spacing.x = ui::layout::GAP as f32;
-            let center = ui.max_rect().center().x;
-            for c in ui::controls() {
-                if c == Control::Previous {
-                    ui.add_space(
-                        (center
-                            - ui::layout::group_width(&ui::TRANSPORT) as f32 / 2.
-                            - ui.cursor().left())
-                        .max(0.),
-                    );
+            ui.set_height(48.);
+            let left = ui.max_rect().left() - ui::layout::TOOL_PADDING as f32;
+            let width = ui.max_rect().width() as u32 + 2 * ui::layout::TOOL_PADDING;
+            ui.spacing_mut().item_spacing.x = 0.;
+            for (c, x) in ui::layout::positions(width) {
+                ui.add_space((left + x as f32 - ui.cursor().left()).max(0.));
+                let icon = c.glyph(&state);
+                let size = c.icon_size();
+                let tex = self.icons.entry(icon).or_insert_with(|| {
+                    ui.ctx().load_texture(
+                        "icon",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [size as usize; 2],
+                            &icon.rgba(size),
+                        ),
+                        TextureOptions::LINEAR,
+                    )
+                });
+                let image = egui::Image::new((tex.id(), egui::Vec2::splat(size as f32)));
+                let button = if c == Control::Speed {
+                    egui::Button::new((&state.rate, image))
+                } else {
+                    egui::Button::image(image)
                 }
-                if c == Control::Open {
-                    ui.add_space(
-                        (ui.available_width() - ui::layout::group_width(&ui::WINDOW) as f32)
-                            .max(0.),
-                    );
-                }
-                let button = match c.icon(&state) {
-                    Some(icon) => {
-                        let size = c.icon_size();
-                        let tex = self.icons.entry(icon).or_insert_with(|| {
-                            ui.ctx().load_texture(
-                                "icon",
-                                egui::ColorImage::from_rgba_unmultiplied(
-                                    [size as usize; 2],
-                                    &icon.rgba(size),
-                                ),
-                                TextureOptions::LINEAR,
-                            )
-                        });
-                        egui::Button::image(egui::Image::new((
-                            tex.id(),
-                            egui::Vec2::splat(size as f32),
-                        )))
-                    }
-                    None => egui::Button::new(&state.rate),
-                }
-                .min_size(egui::vec2(c.width() as f32, 36.))
+                .min_size(egui::vec2(c.width() as f32, c.height() as f32))
                 .frame_when_inactive(false);
-                let button = if c == Control::Toggle && c.enabled(&state) {
+                let button = if c == Control::Playlist && state.playlist_open {
                     button
                         .frame_when_inactive(true)
-                        .fill(ui.visuals().selection.bg_fill)
-                } else if c == Control::Playlist && state.playlist_open {
-                    button
-                        .frame_when_inactive(true)
-                        .fill(ui.visuals().widgets.hovered.weak_bg_fill)
+                        .fill(rgb(state.colors().selected))
                 } else {
                     button
                 };
@@ -440,7 +425,17 @@ impl Viewer {
                     self.player.dispatch(c.into());
                 }
                 if c == Control::Mute && !state.compact {
-                    volume::show(ui, &mut self.player);
+                    ui.add_space(ui::layout::GAP as f32);
+                    ui.scope(|ui| volume::show(ui, &mut self.player, width));
+                    ui.add_space(ui::layout::GAP as f32);
+                    ui.add_sized(
+                        [ui::layout::PERCENT_WIDTH as f32, 32.],
+                        egui::Label::new(
+                            egui::RichText::new(format!("{}%", state.volume))
+                                .size(12.)
+                                .color(rgb(state.volume_text_color())),
+                        ),
+                    );
                 }
             }
         });
@@ -502,7 +497,8 @@ impl eframe::App for Viewer {
                 let mut visible = bounds;
                 if state.controls {
                     visible.max.y -= ui::layout::BAR_HEIGHT as f32;
-                } else if state.fullscreen {
+                }
+                if state.fullscreen && !state.cursor_visible {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
                 }
                 let response = ui.allocate_rect(visible, Sense::click_and_drag());
@@ -578,10 +574,17 @@ impl eframe::App for Viewer {
                 }
                 if visible.bottom() < bounds.bottom() {
                     let bar = egui::Rect::from_min_max(visible.left_bottom(), bounds.max);
-                    ui.painter().rect_filled(bar, 0., ui.visuals().panel_fill);
-                    let row = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width(), 28.));
+                    let style = self.player.state().controls_style();
+                    let mut background = egui::Mesh::default();
+                    background.colored_vertex(bar.left_top(), rgb(style.top));
+                    background.colored_vertex(bar.right_top(), rgb(style.top));
+                    background.colored_vertex(bar.right_bottom(), rgb(style.bottom));
+                    background.colored_vertex(bar.left_bottom(), rgb(style.bottom));
+                    background.add_triangle(0, 1, 2);
+                    background.add_triangle(0, 2, 3);
+                    ui.painter().add(background);
                     ui.painter()
-                        .rect_filled(row, 0., rgb(self.player.state().colors().seek_row));
+                        .hline(bar.x_range(), bar.top() + 0.5, (1., rgb(style.edge)));
                     let inner = bar.shrink2(egui::vec2(ui::layout::TOOL_PADDING as f32, 0.));
                     self.controls(
                         &mut ui

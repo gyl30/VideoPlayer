@@ -32,34 +32,30 @@ live_design! {
     }
 
     Tool = <View> {
-        width: 38, height: 36, flow: Overlay, align: {x:0.5, y:0.5}
+        width: 38, height: 38, flow: Overlay, align: {x:0.5, y:0.5}
         hit = <Control> {}
         glyph = <Image> {width:20, height:20, fit:Stretch}
     }
     Clock = <Label> {width:72, padding:0, text:"", draw_text:{text_style:{font_size:10}, color:#eee}}
     Track = <View> {
-        show_bg: true, width: Fill, height: 20
+        show_bg: true, width: Fill, height: 32
         draw_bg: {
             instance value: 0.0
-            instance boost: 0.0
-            instance warning: #ff9389
+            instance radius: 5.0
+            instance handle: #fff
             instance tint: #07c160
             instance track: #777f85
             fn pixel(self) -> vec4 {
                 let p = self.pos * self.rect_size
                 let h = self.rect_size.y * 0.5
                 let sdf = Sdf2d::viewport(p)
-                let w = self.rect_size.x - 10.
-                sdf.box(5., h - 2., w, 4., 2.)
+                let w = self.rect_size.x - 14.
+                sdf.box(7., h - 2., w, 4., 2.)
                 sdf.fill(self.track)
-                sdf.box(5., h - 2., w * self.value, 4., 2.)
+                sdf.box(7., h - 2., w * self.value, 4., 2.)
                 sdf.fill(self.tint)
-                if self.boost > 0. {
-                    sdf.box(5., h - 2., w * self.boost, 4., 2.)
-                    sdf.fill(self.warning)
-                }
-                sdf.circle(5. + w * self.value, h, 5.)
-                sdf.fill(#fff)
+                sdf.circle(7. + w * self.value, h, self.radius)
+                sdf.fill(self.handle)
                 return sdf.result
             }
         }
@@ -79,39 +75,45 @@ live_design! {
                         width: Fill, height: Fill, flow: Overlay, align:{y:1.0}
                         picture = <Image> {width: Fill, height: Fill, fit: Stretch, margin:{bottom:96}}
                         panel = <SolidView> {
-                            width: Fill, height: 96, flow: Down, spacing: 15, padding: 0
-                            draw_bg: {color: #1f1f1f}
-                            seek_row = <SolidView> {
+                            width: Fill, height: 96, flow: Down, spacing: 9, padding: 0
+                            draw_bg: {
+                                instance bottom_color: #191c21
+                                instance edge_color: #2a3038
+                                fn pixel(self) -> vec4 {
+                                    if self.pos.y * self.rect_size.y < 1.0 { return self.edge_color }
+                                    return mix(self.color, self.bottom_color, self.pos.y)
+                                }
+                            }
+                            seek_row = <View> {
                                 width:Fill, height:28, flow:Right, align:{y:0.5}
-                                padding: {left: 12, right: 12}
+                                padding: {left: 16, right: 16}
                                 elapsed = <Clock> {align:{x:0.25}}
                                 seek = <Image> {width: Fill, height: 22, fit: Stretch}
                                 duration = <Clock> {align:{x:0.75}}
                             }
                             <View> {
-                                width: Fill, height: 36, flow: Right
-                                padding: {left: 4, right: 4}
+                                width: Fill, height: 48, flow: Right
+                                padding: {left: 10, right: 10}
                                 <View> {
-                                    width: Fill, height: 36, flow: Right, spacing: 4, align:{y:0.5}
-                                    stop = <Tool> {}
-                                    speed = <Tool> {width:58, glyph={visible:false}}
-                                    mute = <Tool> {width:32}
-                                    volume = <Track> {width: 72}
+                                    width: Fill, height: 48, flow: Right, spacing: 4, align:{y:0.5}
+                                    mute = <Tool> {width:34,height:36}
+                                    volume = <Track> {width:108}
+                                    percent = <Clock> {width:42,align:{x:0.5}}
                                 }
                                 <View> {
-                                    width: Fit, height: 36, flow: Right, spacing: 4
+                                    width: Fit, height: 48, flow: Right, align:{y:0.5},padding:{left:10}
+                                    stop = <Tool> {}
                                     previous = <Tool> {}
                                     back = <Tool> {}
-                                    play = <Tool> {width:52}
+                                    play = <Tool> {width:48,height:48}
                                     forward = <Tool> {}
                                     next = <Tool> {}
+                                    speed = <Tool> {width:58, align:{x:1.0,y:0.5}, hit={padding:{right:12}}, glyph={margin:{right:6}}}
                                 }
                                 <View> {
-                                    width: Fill, height: 36, flow: Right, spacing: 4, align:{x:1.0}
-                                    open = <Tool> {width:40}
-                                    playlist = <Tool> {width:40}
-                                    menu = <Tool> {width:40}
-                                    toggle_fullscreen = <Tool> {width:40}
+                                    width: Fill, height: 48, flow: Right, spacing: 6, align:{x:1.0,y:0.5}
+                                    open = <Tool> {}
+                                    playlist = <Tool> {}
                                 }
                             }
                         }
@@ -155,6 +157,10 @@ struct App {
     seek_texture: Option<Texture>,
     #[rust]
     adjusting_volume: bool,
+    #[rust]
+    bar_width: u32,
+    #[rust]
+    cursor_visible: bool,
     #[rust]
     pointer: Pointer,
     #[rust]
@@ -259,6 +265,13 @@ impl AppMain for App {
                 }
                 self.pointer
                     .motion(view, p.x, p.y, |a| self.player.dispatch(a));
+                let meter = self.ui.view(id!(volume));
+                let radius = if meter.area().rect(cx).contains(motion.abs) {
+                    6.5
+                } else {
+                    5.
+                };
+                meter.apply_over(cx, live! {draw_bg:{radius:(radius)}});
                 self.volume(cx, motion.abs.x);
             }
             Event::MouseLeave(_) => {
@@ -319,7 +332,7 @@ impl App {
             }
         }
     }
-    fn controls() -> [(&'static [LiveId], Control); 12] {
+    fn controls() -> [(&'static [LiveId], Control); 10] {
         [
             (id!(open), Control::Open),
             (id!(previous), Control::Previous),
@@ -331,8 +344,6 @@ impl App {
             (id!(mute), Control::Mute),
             (id!(speed), Control::Speed),
             (id!(playlist), Control::Playlist),
-            (id!(menu), Control::Menu),
-            (id!(toggle_fullscreen), Control::Fullscreen),
         ]
     }
 
@@ -346,55 +357,51 @@ impl App {
         self.ui
             .view(id!(title_tip))
             .apply_over(cx, live! {align:{x:(align)}, padding:{left:8}});
-        let (bg, fg, accent, _) = player_core::palette(&self.theme);
-        let [bg, fg, accent] = [bg, fg, accent].map(|v| Vec4::from_u32((v << 8) | 255));
-        self.ui
-            .view(id!(panel))
-            .apply_over(cx, live! {draw_bg:{color:(bg)}});
+        let colors = self.player.state().colors();
+        let style = self.player.state().controls_style();
+        let [top, bottom, edge, fg, track] = [
+            style.top,
+            style.bottom,
+            style.edge,
+            colors.text,
+            colors.slider_groove,
+        ]
+        .map(|v| Vec4::from_u32((v << 8) | 255));
+        self.ui.view(id!(panel)).apply_over(
+            cx,
+            live! {draw_bg:{color:(top), bottom_color:(bottom), edge_color:(edge)}},
+        );
         for id in [id!(elapsed), id!(duration)] {
             self.ui
                 .label(id)
                 .apply_over(cx, live! {draw_text:{color:(fg)}});
         }
-        let colors = self.player.state().colors();
-        let track = Vec4::from_u32((colors.slider_groove << 8) | 255);
-        let warning = Vec4::from_u32((colors.warning << 8) | 255);
-        let row = Vec4::from_u32((colors.seek_row << 8) | 255);
         self.ui
-            .view(id!(seek_row))
-            .apply_over(cx, live! {draw_bg:{color:(row)}});
-        self.ui.view(id!(volume)).apply_over(
-            cx,
-            live! {draw_bg:{tint:(accent),track:(track),warning:(warning)}},
-        );
+            .view(id!(volume))
+            .apply_over(cx, live! {draw_bg:{track:(track)}});
     }
 
     fn update_buttons(&self, cx: &mut Cx, state: &State) {
         let colors = state.colors();
-        let [bg, fg, accent, hover] = [
-            colors.background,
+        let bg = Vec4::default();
+        let [fg, accent, hover, over] = [
             colors.text,
             colors.accent,
             colors.selected,
+            state.controls_style().hover,
         ]
         .map(|v| Vec4::from_u32((v << 8) | 255));
         for (id, c) in Self::controls() {
             let tool = self.ui.view(id);
             let button = tool.button(id!(hit));
-            let fill = if c == Control::Toggle && c.enabled(state) {
-                accent
-            } else if state.focus == Some(c) || (c == Control::Playlist && state.playlist_open) {
+            let fill = if state.focus == Some(c) || (c == Control::Playlist && state.playlist_open)
+            {
                 hover
             } else {
                 bg
             };
-            let over = if c == Control::Toggle { fill } else { hover };
             let border = if state.focus == Some(c) { 1. } else { 0. };
-            let ring = if c == Control::Toggle {
-                Vec4::from_u32((colors.on_accent << 8) | 255)
-            } else {
-                accent
-            };
+            let ring = accent;
             button.set_enabled(cx, c.enabled(state));
             button.apply_over(
                 cx,
@@ -406,31 +413,31 @@ impl App {
                     draw_text:{color:(fg),color_focus:(fg),color_hover:(fg)}
                 },
             );
-            if let Some(icon) = c.icon(state) {
-                if self.previous.theme.is_empty() || c.icon(&self.previous) != Some(icon) {
-                    let size = c.icon_size();
-                    let pixels = icon
-                        .rgba(size)
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|p| u32::from_le_bytes([p[2], p[1], p[0], p[3]]))
-                        .collect();
-                    let texture = Texture::new_with_format(
-                        cx,
-                        TextureFormat::VecBGRAu8_32 {
-                            width: size as usize,
-                            height: size as usize,
-                            data: Some(pixels),
-                            updated: TextureUpdated::Full,
-                        },
-                    );
-                    let glyph = tool.image(id!(glyph));
-                    let logical = f64::from(size);
-                    glyph.apply_over(cx, live! {width:(logical), height:(logical)});
-                    glyph.set_texture(cx, Some(texture));
-                }
-            } else {
+            let icon = c.glyph(state);
+            if self.previous.theme.is_empty() || c.glyph(&self.previous) != icon {
+                let size = c.icon_size();
+                let pixels = icon
+                    .rgba(size)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| u32::from_le_bytes([p[2], p[1], p[0], p[3]]))
+                    .collect();
+                let texture = Texture::new_with_format(
+                    cx,
+                    TextureFormat::VecBGRAu8_32 {
+                        width: size as usize,
+                        height: size as usize,
+                        data: Some(pixels),
+                        updated: TextureUpdated::Full,
+                    },
+                );
+                let glyph = tool.image(id!(glyph));
+                let logical = f64::from(size);
+                glyph.apply_over(cx, live! {width:(logical), height:(logical)});
+                glyph.set_texture(cx, Some(texture));
+            }
+            if c == Control::Speed {
                 button.set_text(cx, &state.rate);
             }
         }
@@ -708,14 +715,19 @@ impl App {
             self.apply_theme(cx);
         }
         let panel = self.ui.view(id!(panel));
-        if panel.visible() != state.controls {
+        let controls = self.ui.view(id!(surface)).area().rect(cx).size;
+        let view = pointer::Viewport::new(controls.x, controls.y, state, self.frame);
+        if self.cursor_visible != view.cursor_visible {
+            self.cursor_visible = view.cursor_visible;
             // Makepad 1.0 的 X11 后端直接忽略 MouseCursor::Hidden。
             #[cfg(target_os = "linux")]
             if let Some(id) = main_xid()
-                && let Err(error) = player_x11::set_cursor_visible_xid(id, state.controls)
+                && let Err(error) = player_x11::set_cursor_visible_xid(id, view.cursor_visible)
             {
                 eprintln!("鼠标指针显隐失败 {error}");
             }
+        }
+        if panel.visible() != state.controls {
             panel.set_visible(cx, state.controls);
             self.ui.redraw(cx);
         }
@@ -724,7 +736,31 @@ impl App {
         }
         if self.previous.compact != state.compact {
             self.ui.view(id!(volume)).set_visible(cx, !state.compact);
+            self.ui.label(id!(percent)).set_visible(cx, !state.compact);
             self.ui.redraw(cx);
+        }
+        let width = view.inner_width() as u32;
+        if width != self.bar_width {
+            self.bar_width = width;
+            let meter_width = f64::from(layout::volume_width(width));
+            self.ui
+                .view(id!(volume))
+                .apply_over(cx, live! {width:(meter_width)});
+            let items = [
+                id!(stop),
+                id!(previous),
+                id!(back),
+                id!(play),
+                id!(forward),
+                id!(next),
+                id!(speed),
+            ];
+            for (id, gap) in items.into_iter().zip(layout::transport_gaps(width)) {
+                let left = f64::from(gap);
+                self.ui
+                    .view(id)
+                    .apply_over(cx, live! {margin:{left:(left)}});
+            }
         }
         let (start, end) = state.times();
         self.ui.label(id!(elapsed)).set_text(cx, start);
@@ -741,10 +777,16 @@ impl App {
             upload(cx, seek, &mut self.seek_texture, frame);
         }
         let volume = state.slider_volume() as f64 / 100.;
-        let boost = state.volume_boost();
-        self.ui
-            .view(id!(volume))
-            .apply_over(cx, live! {draw_bg:{value:(volume),boost:(boost)}});
+        let tint = Vec4::from_u32((state.volume_fill() << 8) | 255);
+        let handle = Vec4::from_u32((state.volume_handle() << 8) | 255);
+        let ink = Vec4::from_u32((state.volume_text_color() << 8) | 255);
+        let percent = self.ui.label(id!(percent));
+        percent.set_text(cx, &format!("{}%", state.volume));
+        percent.apply_over(cx, live! { draw_text:{color:(ink)} });
+        self.ui.view(id!(volume)).apply_over(
+            cx,
+            live! {draw_bg:{value:(volume),tint:(tint),handle:(handle)}},
+        );
         panel.redraw(cx);
     }
 

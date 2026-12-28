@@ -18,7 +18,8 @@ const ROOT: NodeId = NodeId(0);
 const POSITION: NodeId = NodeId(1);
 const VOLUME: NodeId = NodeId(2);
 const WINDOW: u64 = 3;
-const HELP_CLOSE: NodeId = NodeId(99);
+const PLAYBACK_MENU: NodeId = NodeId(98);
+const DIALOG_CLOSE: NodeId = NodeId(99);
 const ROWS: u64 = 100;
 const TOOLBAR: u64 = WINDOW + BUTTONS.len() as u64;
 
@@ -93,6 +94,7 @@ impl Bridge {
                     || state.accessible_text != old.accessible_text
                     || state.accessible_rows != old.accessible_rows
                     || state.help_open != old.help_open
+                    || state.modal != old.modal
                     || state.playlist_open != old.playlist_open
                     || state.can_seek != old.can_seek
                     || progress(state) != progress(old)
@@ -169,9 +171,16 @@ fn tree(state: &State, maximized: Option<bool>) -> TreeUpdate {
         }
         push(id, button(control.label(state), control.enabled(state)));
     }
-    if state.help_open {
-        push(HELP_CLOSE, button("关闭快捷键说明", true));
-        focus = HELP_CLOSE;
+    if state.modal {
+        let label = if state.help_open {
+            "关闭快捷键说明"
+        } else {
+            "关闭对话框"
+        };
+        push(DIALOG_CLOSE, button(label, true));
+        focus = DIALOG_CLOSE;
+    } else {
+        push(PLAYBACK_MENU, button("播放菜单", true));
     }
     for row in &state.accessible_rows {
         let id = NodeId(ROWS + row.index as u64);
@@ -213,8 +222,14 @@ fn command(req: ActionRequest, state: &State, maximized: Option<bool>) -> Option
     }
     let id = req.target_node;
     if req.action == Action::Click {
+        if id == DIALOG_CLOSE && state.modal {
+            return Some(Command::Player(PlayerAction::Key("Escape".into())));
+        }
+        if id == PLAYBACK_MENU && !state.modal {
+            return Some(Command::Player(PlayerAction::Menu));
+        }
         if state.help_open {
-            return (id == HELP_CLOSE).then_some(Command::Player(PlayerAction::Help));
+            return None;
         }
         if id.0 >= ROWS {
             let index = usize::try_from(id.0 - ROWS).ok()?;

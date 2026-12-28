@@ -55,6 +55,7 @@ locate_video_edge() {
     edge=$(convert "$tmp/$id-before.png" -gravity southwest -crop 1x220+22+0 +repage -flip \
         -fx 'r>0.45&&g<0.07?1:0' -bordercolor black -border 1 -trim -format '%Y' info:) || return 1
     ((edge > 90 && edge < 160)) || return 1
+    toolbar_offset=$((edge - 62))
     region="164x60+22+$((edge + 3))"
     [[ $(convert "$tmp/$id-before.png" -gravity southwest -crop "$region" -format '%[fx:mean.g<0.07]' info:) == 1 ]]
 }
@@ -73,12 +74,13 @@ for id in "$@"; do
     expect property PlaybackStatus Paused
     if [[ $id == gtk4 ]]; then
         xdotool key shift+slash
-        expect grep -Eq 'xdg_toplevel[@#][0-9]+\.set_parent\(xdg_toplevel' "$log"
         expect frame help center 16x16+0+0 'mean.r<0.5'
         read -r width height < <(identify -format '%w %h\n' "$tmp/$id-help.png")
-        xdotool mousemove --window "$window" "$((width / 2))" "$((height / 2 - 192))" \
+        # 内嵌帮助框移动后，原左边缘下方应重新露出红色视频。
+        expect frame help-left center 8x8-298+0 'mean.r<0.5'
+        xdotool mousemove --window "$window" "$((width / 2))" "$((height / 2 - 284))" \
             mousedown 1 sleep .1 mousemove_relative 55 44 sleep .1 mouseup 1
-        expect grep -Eq 'xdg_toplevel[@#][0-9]+\.move\(wl_seat' "$log"
+        expect frame help-moved center 8x8-298+0 'mean.r>0.8&&mean.g<0.2'
         xdotool key --delay 120 space Escape
         expect frame help-closed center 16x16+0+0 'mean.r>0.8&&mean.g<0.2'
         expect property PlaybackStatus Paused
@@ -114,11 +116,9 @@ for id in "$@"; do
     xdotool key t
     expect frame hint southwest "$region" 'mean.r>0.25&&mean.g>0.09&&maxima.g>0.7'
     read -r width height < <(identify -format '%w %h\n' "$tmp/$id-hint.png")
-    bar=$(convert "$tmp/$id-hint.png" -gravity South -crop 80x130+0+0 +repage -flip \
-        -fx 'g>r+0.2&&g>b+0.08?1:0' -bordercolor black -border 1 -trim -format '%Y' info:)
-    ((bar > 0 && bar < 100))
-    xdotool mousemove --window "$window" 100 100 sleep .15 mousemove --window "$window" "$((width - 115))" "$((height - bar - 16))" sleep .2 click 1 \
-        sleep .3 key --delay 140 Home Return Return a b c Return
+    # 右下角展开列表，点击列表标题栏的新建按钮。
+    xdotool mousemove --window "$window" 100 100 sleep .15 mousemove --window "$window" "$((width - 30))" "$((height - toolbar_offset))" sleep .2 click 1 \
+        sleep .3 mousemove --window "$window" "$((width - 106))" 73 sleep .2 click 1 sleep .2 key --delay 140 a b c Return
     expect grep -Esq '"name"[[:space:]]*:[[:space:]]*"abc"' "$XDG_CONFIG_HOME/videoplayer-$id/library.json"
     call org.mpris.MediaPlayer2.Quit >/dev/null
     timeout 8 tail -s .1 --pid="$pid" -f /dev/null

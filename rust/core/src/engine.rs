@@ -289,7 +289,6 @@ impl Session {
             bus,
             sink,
             gain,
-            path,
             sub,
             paused,
             ready: false,
@@ -297,7 +296,11 @@ impl Session {
             position: 0.,
             picture: None,
             chapters: vec![],
-            details: details::Details::default(),
+            details: details::Details {
+                bytes: path.metadata().map_or(0, |m| m.len()),
+                ..Default::default()
+            },
+            path,
             fps: 25.,
             shown_start: None,
             timeline: timeline::Timeline::default(),
@@ -551,16 +554,7 @@ impl Session {
                     }
                 }
                 MessageView::AsyncDone(..) if !self.ready => {
-                    if let Some(factory) = decoder::active(&self.pipeline).and_then(|e| e.factory())
-                    {
-                        self.details.decoder =
-                            if factory.has_type(gst::ElementFactoryType::HARDWARE) {
-                                "硬解"
-                            } else {
-                                "软解"
-                            }
-                            .into();
-                    }
+                    self.decoder_details();
                     self.audio_details(self.selected("audio"));
                     self.ready = true;
                     self.update_position();
@@ -650,6 +644,7 @@ impl Session {
         if let Some(sample) = sample
             && let Some(pic) = self.picture_from(&sample)
         {
+            self.details.stats.presented += 1;
             self.shown_start = timeline::stream_time(&sample);
             self.picture = Some(std::sync::Arc::new(pic));
             return true;

@@ -1,9 +1,14 @@
+#[macro_use]
+mod dialog_style;
+mod browser;
 mod empty;
 mod help;
 pub(crate) use help::HelpWindow;
 mod info;
 mod list_bar;
+mod manager;
 mod menu;
+pub(crate) use manager::Manager;
 #[cfg(target_os = "linux")]
 mod toolbar_popup;
 #[cfg(target_os = "linux")]
@@ -56,14 +61,14 @@ pub struct Layout {
     surface_width: f64,
     surface_height: f64,
     rows_top: f64,
-    separators: [Option<usize>; 2],
+    separators: [Option<usize>; 3],
     row: f64,
     top: f64,
     offset: f64,
 }
 impl Layout {
     // 底栏下边距 8、按钮行半高 27、工具按钮半高 18、弹出间距 6。
-    const BUTTON_INSET: u32 = 8 + 27 + 18 + 6;
+    const BUTTON_INSET: u32 = 8 + 27 + 19 + 6;
     const SPLITTER: f64 = 7.;
     const MIN_VIDEO: f64 = 320.;
 
@@ -78,10 +83,12 @@ impl Layout {
     pub(crate) fn for_menu(p: &Player, menu: &crate::menu::Menu) -> Self {
         let (width, height) = (p.size.0 as f64, overlay_bottom(p));
         if menu.panel == Panel::Help {
-            return Self::help_dialog(p, width, height);
+            return Self::help_dialog(p);
         }
         let anchored = p.toolbar_parent(menu.panel).is_some();
-        let height = if anchored {
+        let height = if anchored && menu.panel == Panel::Main {
+            height + f64::from(player_ui::layout::BAR_HEIGHT)
+        } else if anchored {
             height + (player_ui::layout::BAR_HEIGHT - Self::BUTTON_INSET) as f64
         } else {
             height
@@ -101,7 +108,7 @@ impl Layout {
             _ if split => Self::sidebar_width(width, p.lib.playlist_width as f64),
             panel if panel.is_playlist() => p.lib.playlist_width as f64,
             Panel::Main => Self::MAIN_WIDTH,
-            Panel::Speed | Panel::OpenMedia => 174.,
+            Panel::Speed => 174.,
             Panel::History => menu.history_width.max(174.),
             _ if popup => Self::submenu_width(menu.panel),
             _ => 340.,
@@ -109,7 +116,6 @@ impl Layout {
         let row: f64 = match (popup, height) {
             _ if menu.panel == Panel::List => 34.,
             (true, _) if anchored => 32.,
-            (true, h) if h >= 440. && menu.panel == Panel::Main => 29.,
             (true, h) if h >= 440. => 32.,
             (false, h) if h >= 540. => 32.,
             _ => 27.,
@@ -118,7 +124,7 @@ impl Layout {
         let mut separators = if popup {
             Self::menu_separators(menu)
         } else {
-            [None; 2]
+            [None; 3]
         };
         let gaps = separators.iter().flatten().count() as f64 * Self::SEPARATOR;
         let padding = rows_top + gaps + Self::PADDING;
@@ -135,17 +141,26 @@ impl Layout {
         } else if anchored || popup && needed <= height {
             count
         } else {
-            separators = [None; 2];
+            separators = [None; 3];
             ((height - rows_top - 42.) / row).floor().max(1.) as usize
         };
         let x = match menu.panel {
-            Panel::Speed => f64::from(
-                player_ui::layout::TOOL_PADDING
-                    + player_ui::Control::Stop.width()
-                    + player_ui::layout::GAP,
-            ),
+            Panel::Speed => player_ui::layout::positions(p.size.0)
+                .find(|(button, _)| *button == player_ui::Control::Speed)
+                .map_or(0., |(_, x)| f64::from(x)),
+            Panel::Main => p
+                .interaction
+                .menu_origin
+                .map_or(width / 2., |(x, _)| (x * width).round()),
             Panel::History => ((width - w) / 2.).floor(),
-            _ if side.is_some() => width - w - Self::MAIN_WIDTH - Self::GAP + Self::PADDING,
+            _ if let Some(parent) = side => {
+                let root = Self::for_menu(p, parent);
+                if root.x >= w {
+                    root.x - w + Self::PADDING
+                } else {
+                    root.x + root.w - Self::PADDING
+                }
+            }
             _ if popup => width - w - Self::GAP,
             _ => width - w,
         }
@@ -158,6 +173,12 @@ impl Layout {
             let top = (root.top + root.row_top(line) - Self::PADDING
                 + ((row - root.row) / 2.).round())
             .clamp(0., height - needed);
+            (top, top + needed)
+        } else if menu.panel == Panel::Main {
+            let y = p.interaction.menu_origin.map_or(0.5, |(_, y)| y);
+            let top = (y * f64::from(p.size.1))
+                .round()
+                .clamp(0., (height - needed).max(0.));
             (top, top + needed)
         } else if menu.panel == Panel::History {
             let top = (height - needed).min(8.);
@@ -379,9 +400,11 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     c.media(p, viewport, h)?;
     c.cr.restore()?;
     let h = overlay_bottom(p);
-    if p.menu.panel != Panel::Closed && (p.menu.panel != Panel::List || p.state.controls) {
+    if p.menu.panel != Panel::Closed
+        && (p.menu.panel != Panel::List || p.state.controls || p.interaction.over_drawer)
+    {
         p.cache_rows();
-        if !p.menu.help.detached {
+        if !p.menu.help.has_native_window() {
             c.menu(p, &p.menu)?;
         }
     } else if let Some(menu) = &p.interaction.closing {
@@ -415,6 +438,12 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
             c.block(12., h - 62., width, 42., 0x242931);
             c.text(msg, 26., h - 41., width - 26., 15., 0xffffff);
         }
+    }
+    if p.interaction.volume_hint.is_some() {
+        c.volume_hint(p, w)?;
+    }
+    if let Some(browser) = &p.browser {
+        c.browser(browser, &p.state.theme, p.size)?;
     }
     drop(c);
     Ok(frame(width, height, &canvas.data()?))
@@ -471,7 +500,7 @@ impl Canvas {
                 } else {
                     "正在打开…"
                 };
-                c.audio(&p.state.title, hint, w, h)?;
+                c.audio(&p.state.title, hint, w, h, &p.state.theme)?;
             }
             if p.info {
                 self.info(p, s, w, h)?;

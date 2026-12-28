@@ -11,6 +11,7 @@ use xkeysym::key;
 
 pub enum Input {
     Key(&'static str),
+    Text(String),
     Scroll(f64),
     Move(i16, i16),
     Press(i16, i16),
@@ -34,12 +35,16 @@ pub struct Surface {
     gc: Gcontext,
     size: (u16, u16),
     close_message: Option<(Atom, Atom)>,
-    drag: Option<(i16, i16)>,
+    parent: Window,
+    origin: (i16, i16),
+    parent_size: (u16, u16),
+    position: (i16, i16),
+    cursor: u16,
 }
 
 impl Surface {
-    pub fn dialog(parent: Window, title: &str, width: u16, height: u16) -> Result<Self> {
-        Self::create(parent, Placement::Dialog(title), width, height)
+    pub fn dialog(parent: Window, title: &str) -> Result<Self> {
+        Self::create(parent, Placement::Dialog(title), 1, 1)
     }
 
     pub fn toolbar_popup(
@@ -75,16 +80,22 @@ impl Surface {
         if screen.root_depth != 24 {
             return Err("独立窗口需要 24 位真彩色屏幕".into());
         }
+        let mut origin = (0, 0);
         let (owner, x, y) = match placement {
             Placement::Dialog(_) => {
-                let origin = conn.translate_coordinates(parent, root, 0, 0)?.reply()?;
-                let center = |start: i16, span: u16, size: u16| {
-                    (i32::from(start) + (i32::from(span) - i32::from(size)) / 2)
-                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
-                };
-                let x = center(origin.dst_x, parent_rect.width, width);
-                let y = center(origin.dst_y, parent_rect.height, height);
-                (root, x, y)
+                let pos = conn.translate_coordinates(parent, root, 0, 0)?.reply()?;
+                origin = (pos.dst_x, pos.dst_y);
+                // 有些窗口管理器移动外框时不向客户窗口发送 ConfigureNotify。
+                let mut ancestor = parent;
+                while ancestor != root {
+                    conn.change_window_attributes(
+                        ancestor,
+                        &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                    )?
+                    .check()?;
+                    ancestor = conn.query_tree(ancestor)?.reply()?.parent;
+                }
+                (root, pos.dst_x, pos.dst_y)
             }
             Placement::Toolbar {
                 left,
@@ -195,10 +206,7 @@ impl Surface {
                 AtomEnum::CARDINAL.into(),
                 &[std::process::id()],
             )?;
-            let size = (i32::from(width), i32::from(height));
             let mut hints = WmSizeHints::new();
-            hints.min_size = Some(size);
-            hints.max_size = Some(size);
             hints.position = Some((
                 WmSizeHintsSpecification::ProgramSpecified,
                 x.into(),
@@ -216,7 +224,11 @@ impl Surface {
             gc,
             size: (width, height),
             close_message,
-            drag: None,
+            parent,
+            origin,
+            parent_size: (parent_rect.width, parent_rect.height),
+            position: (x, y),
+            cursor: 0,
         })
     }
 
@@ -245,7 +257,95 @@ impl Surface {
         Ok(())
     }
 
-    pub fn poll(&mut self, title_height: i16, close: std::ops::Range<f64>) -> Result<Vec<Input>> {
+    pub fn parent_size(&self) -> (u16, u16) {
+        self.parent_size
+    }
+
+    /// 所有位置都相对播放器客户区。仅改变大小时重建后备图像。
+    pub fn place(&mut self, x: i16, y: i16, width: u16, height: u16) -> Result<()> {
+        let left = self.origin.0.saturating_add(x);
+        let top = self.origin.1.saturating_add(y);
+        if self.position == (left, top) && self.size == (width, height) {
+            return Ok(());
+        }
+        if self.size != (width, height) {
+            let pixmap = self.conn.generate_id()?;
+            self.conn
+                .create_pixmap(24, pixmap, self.id, width, height)?
+                .check()?;
+            self.conn
+                .change_window_attributes(
+                    self.id,
+                    &ChangeWindowAttributesAux::new().background_pixmap(pixmap),
+                )?
+                .check()?;
+            self.conn.free_pixmap(self.pixmap)?;
+            self.pixmap = pixmap;
+            self.size = (width, height);
+        }
+        self.conn.configure_window(
+            self.id,
+            &ConfigureWindowAux::new()
+                .x(i32::from(left))
+                .y(i32::from(top))
+                .width(u32::from(width))
+                .height(u32::from(height)),
+        )?;
+        self.position = (left, top);
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    pub fn dialog_cursor(&mut self, edges: (i8, i8), text: bool) -> Result<()> {
+        // X11 cursorfont.h 的双向箭头、角与文字光标。系统缺少字体时保留原光标。
+        let glyph = match edges {
+            (0, 0) if text => 152,
+            (0, 0) => 0,
+            (0, _) => 116,
+            (_, 0) => 108,
+            (-1, -1) => 134,
+            (1, -1) => 136,
+            (-1, 1) => 12,
+            _ => 14,
+        };
+        if self.cursor == glyph {
+            return Ok(());
+        }
+        self.cursor = glyph;
+        let cursor = if glyph == 0 {
+            x11rb::NONE
+        } else {
+            let id = self.conn.generate_id()?;
+            let font = self.conn.generate_id()?;
+            if self.conn.open_font(font, b"cursor")?.check().is_err() {
+                return Ok(());
+            }
+            self.conn.create_glyph_cursor(
+                id,
+                font,
+                font,
+                glyph,
+                glyph + 1,
+                0,
+                0,
+                0,
+                65535,
+                65535,
+                65535,
+            )?;
+            self.conn.close_font(font)?;
+            id
+        };
+        self.conn
+            .change_window_attributes(self.id, &ChangeWindowAttributesAux::new().cursor(cursor))?;
+        if cursor != x11rb::NONE {
+            self.conn.free_cursor(cursor)?;
+        }
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> Result<Vec<Input>> {
         let mut inputs = Vec::new();
         for _ in 0..256 {
             let Some(event) = self.conn.poll_for_event()? else {
@@ -257,7 +357,37 @@ impl Surface {
                     let Some(&symbol) = keys.keysyms.first() else {
                         continue;
                     };
+                    if e.state.contains(KeyButMask::CONTROL) {
+                        inputs.push(Input::Key(match symbol {
+                            key::a => "ctrl+a",
+                            key::f => "ctrl+f",
+                            key::minus | key::KP_Subtract => "ctrl+-",
+                            key::equal | key::plus | key::KP_Add => "ctrl++",
+                            key::_0 | key::KP_0 => "ctrl+0",
+                            key::v => {
+                                let atom = |name: &[u8]| {
+                                    Ok::<_, Box<dyn std::error::Error>>(
+                                        self.conn.intern_atom(false, name)?.reply()?.atom,
+                                    )
+                                };
+                                self.conn.convert_selection(
+                                    self.id,
+                                    atom(b"CLIPBOARD")?,
+                                    atom(b"UTF8_STRING")?,
+                                    AtomEnum::PRIMARY,
+                                    e.time,
+                                )?;
+                                continue;
+                            }
+                            _ => continue,
+                        }));
+                        continue;
+                    }
                     inputs.push(Input::Key(match symbol {
+                        key::BackSpace => "backspace",
+                        key::Delete => "delete",
+                        key::Left => "left",
+                        key::Right => "right",
                         key::Escape => "escape",
                         key::Home => "home",
                         key::End => "end",
@@ -267,38 +397,62 @@ impl Surface {
                         key::Page_Down => "pagedown",
                         key::Tab if e.state.contains(KeyButMask::SHIFT) => "shift+tab",
                         key::Tab => "tab",
-                        _ => continue,
+                        _ => {
+                            let shift = e.state.contains(KeyButMask::SHIFT);
+                            let shifted = keys.keysyms.get(1).copied().filter(|s| *s != 0);
+                            let symbol = if shift {
+                                shifted.unwrap_or(symbol)
+                            } else {
+                                symbol
+                            };
+                            if let Some(c) = xkeysym::Keysym::new(symbol)
+                                .key_char()
+                                .filter(|c| !c.is_control())
+                            {
+                                inputs.push(Input::Text(c.to_string()));
+                            }
+                            continue;
+                        }
                     }));
                 }
-                Event::ButtonPress(e) => match e.detail {
-                    1 if e.event_y < title_height && !close.contains(&f64::from(e.event_x)) => {
-                        self.drag = Some((e.event_x, e.event_y));
+                Event::SelectionNotify(e) if e.property == AtomEnum::PRIMARY.into() => {
+                    let reply = self
+                        .conn
+                        .get_property(true, self.id, e.property, e.target, 0, 32768)?
+                        .reply()?;
+                    if let Ok(text) = String::from_utf8(reply.value) {
+                        inputs.push(Input::Text(text));
                     }
+                }
+                Event::ButtonPress(e) => match e.detail {
                     1 => inputs.push(Input::Press(e.event_x, e.event_y)),
                     4 => inputs.push(Input::Scroll(1.)),
                     5 => inputs.push(Input::Scroll(-1.)),
                     _ => {}
                 },
-                Event::MotionNotify(e) => {
-                    if let Some((dx, dy)) = self.drag {
-                        let bounds = ConfigureWindowAux::new()
-                            .x(i32::from(e.root_x) - i32::from(dx))
-                            .y(i32::from(e.root_y) - i32::from(dy));
-                        self.conn.configure_window(self.id, &bounds)?;
-                    } else {
-                        inputs.push(Input::Move(e.event_x, e.event_y));
-                    }
-                }
+                Event::MotionNotify(e) => inputs.push(Input::Move(e.event_x, e.event_y)),
                 Event::ButtonRelease(e) if e.detail == 1 => {
-                    self.drag = None;
                     inputs.push(Input::Release(e.event_x, e.event_y));
                 }
-                Event::LeaveNotify(_) if self.drag.is_none() => inputs.push(Input::Leave),
+                Event::LeaveNotify(e) if !e.state.contains(KeyButMask::BUTTON1) => {
+                    inputs.push(Input::Leave)
+                }
                 Event::ClientMessage(e)
                     if e.format == 32
                         && self.close_message == Some((e.type_, e.data.as_data32()[0])) =>
                 {
                     inputs.push(Input::Key("escape"))
+                }
+                Event::ConfigureNotify(e)
+                    if e.window != self.id && self.close_message.is_some() =>
+                {
+                    let geometry = self.conn.get_geometry(self.parent)?.reply()?;
+                    let pos = self
+                        .conn
+                        .translate_coordinates(self.parent, geometry.root, 0, 0)?
+                        .reply()?;
+                    self.origin = (pos.dst_x, pos.dst_y);
+                    self.parent_size = (geometry.width, geometry.height);
                 }
                 Event::ConfigureNotify(e) if e.window != self.id => {
                     inputs.push(Input::Key("escape"))

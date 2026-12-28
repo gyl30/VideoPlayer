@@ -103,7 +103,7 @@ impl Player {
                     (l.top + f64::from(y)) / l.surface_height,
                 )
             };
-            for input in m.surface.poll(0, 0. ..0.)? {
+            for input in m.surface.poll()? {
                 let action = match input {
                     Input::Move(x, y) => {
                         let (x, y) = local(x, y);
@@ -134,7 +134,8 @@ impl Player {
                 Surface::toolbar_popup(
                     parent,
                     l.x as u16,
-                    Layout::BUTTON_INSET as u16,
+                    (l.surface_height + f64::from(player_ui::layout::BAR_HEIGHT) - l.h).max(0.)
+                        as u16,
                     self.size.0.try_into()?,
                     width,
                     height,

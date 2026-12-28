@@ -1,28 +1,29 @@
-use super::{Canvas, Layout, Player, Result, pango};
-use crate::{
-    library::List,
-    menu::{Choice, LIST_TOOLS, Menu, Row},
-};
+use super::{Canvas, Layout, Player, Result, dialog_style::DialogStyle, pango};
+use crate::geometry::Rect;
+use crate::menu::{Choice, LIST_TOOLS, Menu, Row};
 
 struct NameBox {
     left: f64,
     top: f64,
     width: f64,
-    close_x: f64,
+    close: Rect,
 }
 
 impl NameBox {
     fn new(p: &Player) -> Self {
         let width = f64::from(p.size.0).min(380.);
+        let title = player_ui::title::Layout::for_theme(&p.lib.theme);
+        let close = title.dialog_close(width);
         Self {
             left: ((f64::from(p.size.0) - width) / 2.).floor(),
             top: ((super::overlay_bottom(p) - 184.) / 2.).floor().max(0.),
             width,
-            close_x: if p.lib.theme == "macos" {
-                0.
-            } else {
-                width - 44.
-            },
+            close: Rect(
+                close.start,
+                0.,
+                close.end - close.start,
+                f64::from(title.height),
+            ),
         }
     }
 }
@@ -34,7 +35,7 @@ impl Layout {
         let b = NameBox::new(p);
         let x = x * f64::from(p.size.0) - b.left;
         let y = y * f64::from(p.size.1) - b.top;
-        if (0. ..44.).contains(&y) && (b.close_x..b.close_x + 44.).contains(&x) {
+        if b.close.contains(x, y) {
             return Some(Choice::Back);
         }
         if !(136. ..170.).contains(&y) {
@@ -54,13 +55,14 @@ impl Layout {
         self.x_range(left, left + 36.).contains(&x)
     }
 
-    fn playlist_buttons(&self) -> impl Iterator<Item = (usize, PlaylistIcon, f64)> {
+    fn playlist_buttons(&self) -> impl Iterator<Item = (usize, PlaylistIcon, f64, f64)> {
         let right = self.x + self.w;
         LIST_TOOLS.iter().enumerate().map(move |(i, tool)| {
             (
                 i,
                 tool.icon,
-                right - 46. - f64::from(tool.slot_from_right) * 34.,
+                right - f64::from(tool.inset),
+                f64::from(tool.width),
             )
         })
     }
@@ -68,9 +70,11 @@ impl Layout {
         if !(12. ..46.).contains(&(y * self.surface_height)) {
             return None;
         }
-        self.playlist_buttons().find_map(|(index, _, left)| {
+        self.playlist_buttons().find_map(|(index, _, left, width)| {
             let left = left + self.offset;
-            self.x_range(left, left + 34.).contains(&x).then_some(index)
+            self.x_range(left, left + width)
+                .contains(&x)
+                .then_some(index)
         })
     }
 }
@@ -78,7 +82,7 @@ impl Layout {
 impl Canvas {
     pub(super) fn name_dialog(&self, p: &Player, menu: &Menu, rename: bool) -> Result<()> {
         let b = NameBox::new(p);
-        let (bg, fg, accent, muted) = crate::palette(&p.lib.theme);
+        let style = DialogStyle::new(&p.lib.theme);
         let title = if rename {
             "重命名播放列表"
         } else {
@@ -86,20 +90,15 @@ impl Canvas {
         };
         self.cr.save()?;
         self.cr.translate(b.left, b.top);
-        self.block(0., 0., b.width, 184., bg);
-        self.block(0., 43., b.width, 1., muted);
-        self.text(
-            title,
-            if b.close_x == 0. { 52. } else { 16. },
-            22.,
-            b.width - 66.,
-            14.,
-            fg,
-        );
-        self.text("×", b.close_x + 16., 22., 24., 18., fg);
-        self.text("播放列表名称", 16., 64., b.width - 32., 13., fg);
-        self.block(16., 82., b.width - 32., 40., accent);
-        self.block(17., 83., b.width - 34., 38., muted);
+        self.block(0., 0., b.width, 184., style.bg);
+        self.dialog_title(&p.lib.theme, b.width, false, title)?;
+        self.text("播放列表名称", 16., 64., b.width - 32., 13., style.fg);
+        self.field(
+            Rect(16., 82., b.width - 32., 40.),
+            style.base,
+            style.accent,
+            style.radius,
+        )?;
         let selected = menu.select_name && !menu.draft.is_empty();
         if selected {
             self.layout.set_text(&menu.draft);
@@ -109,7 +108,7 @@ impl Canvas {
                 92.,
                 f64::from(self.layout.pixel_size().0).min(b.width - 52.),
                 20.,
-                accent,
+                style.selected,
             );
         }
         self.layout.set_ellipsize(pango::EllipsizeMode::Start);
@@ -120,89 +119,45 @@ impl Canvas {
             102.,
             b.width - 52.,
             13.,
-            if selected { bg } else { fg },
+            if selected {
+                style.on_selected
+            } else {
+                style.fg
+            },
         );
         self.layout.set_ellipsize(pango::EllipsizeMode::End);
-        self.block(b.width - 200., 136., 88., 34., muted);
-        self.text("取消", b.width - 170., 153., 50., 14., fg);
-        let enabled = !menu.draft.trim().is_empty();
-        self.block(
-            b.width - 104.,
-            136.,
-            88.,
-            34.,
-            if enabled { accent } else { muted },
-        );
+        self.field(
+            Rect(b.width - 200., 136., 88., 34.),
+            style.control,
+            style.border,
+            style.radius,
+        )?;
+        self.text("取消", b.width - 170., 153., 50., 14., style.fg);
+        let button = Rect(b.width - 104., 136., 88., 34.);
+        let color = if menu.draft.trim().is_empty() {
+            self.field(button, style.control, style.border, style.radius)?;
+            p.state.colors().disabled
+        } else {
+            self.media_button(
+                &p.lib.theme,
+                (button.0, button.1, button.2, button.3),
+                false,
+            )?
+        };
         self.text(
             if rename { "保存" } else { "创建" },
             b.width - 74.,
             153.,
             50.,
             14.,
-            if enabled {
-                bg
-            } else {
-                p.state.colors().disabled
-            },
+            color,
         );
         self.cr.restore()?;
         Ok(())
     }
 
-    pub(super) fn transfer_preview(
-        &self,
-        p: &Player,
-        layout: &Layout,
-        source: &List,
-        target: &List,
-    ) {
-        let (bg, fg, accent, _) = crate::palette(&p.lib.theme);
-        let width = (layout.x - Layout::SPLITTER).min(640.);
-        if width < 160. {
-            return;
-        }
-        let height = layout.h - layout.top;
-        let start = layout.x - Layout::SPLITTER - width;
-        self.block(start, 0., width, height, bg);
-        let column = width / 2.;
-        for (i, (label, list)) in [("来源", source), ("目标", target)].into_iter().enumerate() {
-            let x = start + i as f64 * column + 12.;
-            self.text(
-                &format!("{label} · {} 项", list.files.len()),
-                x,
-                22.,
-                column - 24.,
-                14.,
-                accent,
-            );
-            self.bold(true);
-            self.text(&list.name, x, 56., column - 24., 14., fg);
-            self.bold(false);
-            let visible = ((height - 76.) / 28.) as usize;
-            for (j, path) in list.files.iter().take(visible).enumerate() {
-                self.text(
-                    &path.file_name().unwrap_or_default().to_string_lossy(),
-                    x,
-                    90. + j as f64 * 28.,
-                    column - 24.,
-                    13.,
-                    fg,
-                );
-            }
-        }
-    }
-
     fn list_icon(&self, icon: PlaylistIcon, x: f64, y: f64, color: u32) -> Result<()> {
-        let mask = super::ImageSurface::create_for_data(
-            icon.mask().to_vec(),
-            super::Format::A8,
-            20,
-            20,
-            20,
-        )?;
-        self.color(color);
-        self.cr.mask_surface(&mask, x.round(), (y - 10.).round())?;
-        Ok(())
+        self.dialog_icon(icon.mask(), x, y, color)
     }
 
     pub(super) fn bold(&self, yes: bool) {
@@ -218,25 +173,34 @@ impl Canvas {
         &self,
         p: &Player,
         menu: &Menu,
-        rows: &[Row],
+        _rows: &[Row],
         l: &Layout,
     ) -> Result<()> {
         let c = self;
-        let (_, fg, _, hover) = crate::palette(&p.lib.theme);
+        let style = super::dialog_style::DialogStyle::new(&p.lib.theme);
         let highlight = menu
             .hovered
             .or(menu.focus.filter(|_| menu.list_keyboard_focus));
-        let heading = highlight
-            .filter(|&i| i < menu.pinned())
-            .map_or("播放列表", |i| rows[i].label.as_str());
         c.bold(true);
-        c.text(heading, l.x + 17., 29., l.w - 98., 14., fg);
+        c.text("播放列表", l.x + 10., 28., l.w - 136., 14., style.fg);
         c.bold(false);
-        for (index, icon, left) in l.playlist_buttons() {
-            if highlight == Some(index) {
-                c.block(left + 1., 13., 32., 32., hover);
+        for (index, icon, left, width) in l.playlist_buttons() {
+            let bg = if highlight == Some(index) {
+                style.hover
+            } else if p.lib.theme == "dark" {
+                0x282d35
+            } else {
+                style.control
+            };
+            c.rounded_rect(left, 12., width, 32., style.radius);
+            c.color(bg);
+            c.cr.fill()?;
+            if width > 40. {
+                c.list_icon(icon, left + 9., 28., style.fg)?;
+                c.text("管理", left + 34., 28., width - 34., 13., style.fg);
+            } else {
+                c.list_icon(icon, left + 6., 28., style.fg)?;
             }
-            c.list_icon(icon, left + 7., 29., fg)?;
         }
         Ok(())
     }

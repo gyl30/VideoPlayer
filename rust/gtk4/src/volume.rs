@@ -25,37 +25,57 @@ impl Volume {
 
         let widget = gtk::Overlay::builder()
             .child(&scale)
-            .width_request(ui::layout::VOLUME_WIDTH as i32)
+            .width_request(70)
+            .height_request(32)
+            .valign(gtk::Align::Center)
             .halign(gtk::Align::Start)
             .build();
         let meter = gtk::DrawingArea::builder().can_target(false).build();
         let session = player.clone();
+        let hover = gtk::EventControllerMotion::new();
+        let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let inside = hovered.clone();
+        let target = meter.clone();
+        hover.connect_enter(move |_, _, _| {
+            inside.set(true);
+            target.queue_draw();
+        });
+        let inside = hovered.clone();
+        let target = meter.clone();
+        hover.connect_leave(move |_| {
+            inside.set(false);
+            target.queue_draw();
+        });
+        widget.add_controller(hover);
         meter.set_draw_func(move |_, context, width, height| {
             let session = session.borrow();
             let state = session.state();
             let colors = state.colors();
-            let width = f64::from(width - 10);
+            let width = f64::from(width - 14);
             let center = f64::from(height) / 2.;
             let fill = f64::from(state.slider_volume()) / 100.;
-            for (level, color) in [
-                (1., colors.slider_groove),
-                (fill, colors.accent),
-                (state.volume_boost(), colors.warning),
-            ] {
+            for (level, color) in [(1., colors.slider_groove), (fill, state.volume_fill())] {
                 let [_, r, g, b] = color.to_be_bytes();
                 context.set_source_rgb(r as f64 / 255., g as f64 / 255., b as f64 / 255.);
-                context.rectangle(5., center - 2., width * level, 4.);
+                context.rectangle(7., center - 2., width * level, 4.);
                 let _ = context.fill();
             }
-            context.set_source_rgb(1., 1., 1.);
-            context.arc(5. + width * fill, center, 5., 0., std::f64::consts::TAU);
+            let [_, r, g, b] = state.volume_handle().to_be_bytes();
+            context.set_source_rgb(r as f64 / 255., g as f64 / 255., b as f64 / 255.);
+            context.arc(
+                7. + width * fill,
+                center,
+                if hovered.get() { 6.5 } else { 5. },
+                0.,
+                std::f64::consts::TAU,
+            );
             let _ = context.fill();
         });
         widget.add_overlay(&meter);
 
         let drag = gtk::GestureDrag::new();
         drag.set_propagation_phase(gtk::PropagationPhase::Capture);
-        drag.set_button(0);
+        drag.set_button(1);
         let adjust = |scale: &gtk::Scale, x: f64| {
             scale.set_value(ui::layout::volume_at(x, scale.width().into()).into());
         };

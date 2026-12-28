@@ -10,7 +10,7 @@ pub mod shortcuts;
 mod theme;
 pub mod title;
 pub use controls::*;
-pub use icons::{Icon, PlaylistIcon};
+pub use icons::{Icon, PlaylistIcon, render as render_svg};
 use serde::Serialize;
 pub use theme::{Colors, palette};
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
@@ -58,9 +58,11 @@ pub struct State {
     pub rate: String,
     pub theme: String,
     pub controls: bool,
+    pub cursor_visible: bool,
     pub editing: bool,
     pub menu_open: bool,
     pub help_open: bool,
+    pub modal: bool,
     pub muted: bool,
     pub can_play: bool,
     pub can_seek: bool,
@@ -72,7 +74,11 @@ pub struct State {
 }
 impl State {
     pub fn intercepts_close(&self) -> bool {
-        self.help_open || self.fullscreen
+        self.modal || self.fullscreen
+    }
+
+    pub fn rate_label(&self) -> String {
+        format!("{} ⌄", self.rate)
     }
 
     pub fn slider_volume(&self) -> u32 {
@@ -81,6 +87,36 @@ impl State {
 
     pub fn volume_boost(&self) -> f64 {
         self.volume.saturating_sub(100).min(50) as f64 / 50.
+    }
+
+    pub fn controls_style(&self) -> ControlsStyle {
+        ControlsStyle::for_theme(&self.theme)
+    }
+
+    pub fn volume_fill(&self) -> u32 {
+        let style = self.controls_style();
+        if self.volume > 100 {
+            style.boost
+        } else {
+            style.fill
+        }
+    }
+
+    pub fn volume_handle(&self) -> u32 {
+        let style = self.controls_style();
+        if self.volume > 100 {
+            style.boost
+        } else {
+            style.handle
+        }
+    }
+
+    pub fn volume_text_color(&self) -> u32 {
+        if self.volume > 100 {
+            self.colors().warning
+        } else {
+            self.controls_style().percent
+        }
     }
 
     pub fn window_title(&self) -> String {

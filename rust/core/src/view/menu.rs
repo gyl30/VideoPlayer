@@ -21,15 +21,17 @@ impl Layout {
         f64::from(width) + 62.
     }
 
-    pub(super) fn menu_separators(menu: &Menu) -> [Option<usize>; 2] {
+    pub(super) fn menu_separators(menu: &Menu) -> [Option<usize>; 3] {
         let Some(rows) = &menu.rows_cache else {
-            return [None; 2];
+            return [None; 3];
         };
         let mut targets = rows.iter().enumerate().filter_map(|(line, row)| {
             let separates = matches!(
                 (&menu.panel, &row.choice),
-                (Panel::Main, Choice::Show(Panel::History))
-                    | (Panel::History, Choice::Clear)
+                (
+                    Panel::Main,
+                    Choice::Show(Panel::Order | Panel::History) | Choice::Do(crate::Action::Info)
+                ) | (Panel::History, Choice::Clear)
                     | (Panel::Order, Choice::Do(crate::Action::LoopMark))
                     | (
                         Panel::Picture,
@@ -40,7 +42,7 @@ impl Layout {
             ) || menu.panel == Panel::Sub && line == 1;
             (separates && line > 0).then_some(line)
         });
-        [targets.next(), targets.next()]
+        [targets.next(), targets.next(), targets.next()]
     }
 
     pub(super) fn row_top(&self, row: usize) -> f64 {
@@ -96,7 +98,7 @@ impl PopupStyle {
             "macos" => (0xf8f8f8, 0xa6a6a6, 0xd5d5d5, 0x8a8a8a, 0x1d62c4),
             "xp" => (0xffffff, 0xaca899, 0xaca899, 0x7d7a6c, 0x21a121),
             "light" => (0xffffff, 0xc4c8cc, 0xe1e4e7, 0x8a8e92, 0x07843f),
-            _ => (0x1f1f1f, 0x2f2f2f, 0x2a2a2a, 0x676767, 0x07c160),
+            _ => (0x191c21, 0x2f2f2f, 0x2a3038, 0x636568, 0x41da98),
         };
         Self {
             background,
@@ -109,7 +111,7 @@ impl PopupStyle {
 }
 
 impl Canvas {
-    fn rounded_rect(&self, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    pub(super) fn rounded_rect(&self, x: f64, y: f64, w: f64, h: f64, radius: f64) {
         use std::f64::consts::FRAC_PI_2;
         self.cr.new_sub_path();
         let r = radius.min(w / 2.).min(h / 2.).max(0.);
@@ -179,8 +181,8 @@ impl Canvas {
                     ("light", true) => 0xd3ecdd,
                     ("light", false) => 0xe9ebee,
                     ("xp", _) => 0x316ac5,
-                    (_, true) => 0x1b3c2b,
-                    (_, false) => 0x2a2a2a,
+                    (_, true) => 0x204039,
+                    (_, false) => 0x2a3038,
                 });
             }
             self.cr.fill()?;
@@ -202,7 +204,7 @@ impl Canvas {
         } else {
             colors.text
         };
-        let indent = if matches!(menu.panel, Panel::History | Panel::OpenMedia) {
+        let indent = if matches!(menu.panel, Panel::History) {
             36.
         } else {
             52.
@@ -262,6 +264,19 @@ impl Canvas {
     }
 
     pub(super) fn menu(&self, p: &Player, menu: &Menu) -> Result<()> {
+        if let Some(sidebar) = menu.sidebar.as_deref() {
+            self.menu_body(p, sidebar, &Layout::for_menu(p, sidebar))?;
+        }
+        if let Some(editor) = menu.editor.as_deref() {
+            self.manager(p, editor)?;
+            if menu.panel == Panel::Organize {
+                return Ok(());
+            }
+            self.cr.save()?;
+            self.cr.set_source_rgba(0., 0., 0., 0.32);
+            self.cr.paint()?;
+            self.cr.restore()?;
+        }
         if let Panel::Name(index) = menu.panel {
             return self.name_dialog(p, menu, index.is_some());
         }
@@ -271,9 +286,6 @@ impl Canvas {
             self.menu(p, main)?;
         }
         let l = Layout::for_menu(p, menu);
-        if let Some((source, target)) = menu.transfer_preview() {
-            self.transfer_preview(p, &l, source, target);
-        }
         if p.toolbar_parent(menu.panel).is_none() {
             self.menu_body(p, menu, &l)?;
         }
@@ -320,8 +332,7 @@ impl Canvas {
         }
 
         let title = match menu.panel {
-            Panel::OpenMedia => "打开媒体",
-            Panel::Main => "更多",
+            Panel::Main => "播放菜单",
             Panel::Speed => "播放速度",
             Panel::List => "播放列表",
             Panel::Manage => "管理播放列表",
@@ -483,9 +494,7 @@ impl Canvas {
 impl Player {
     pub(super) fn toolbar_parent(&self, panel: Panel) -> Option<u32> {
         #[cfg(target_os = "linux")]
-        if !self.desktop.popup.disabled
-            && matches!(panel, Panel::Main | Panel::Speed | Panel::OpenMedia)
-        {
+        if !self.desktop.popup.disabled && matches!(panel, Panel::Main | Panel::Speed) {
             return self.x11_parent();
         }
         #[cfg(not(target_os = "linux"))]

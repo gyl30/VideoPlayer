@@ -69,7 +69,7 @@ pub(super) fn decorate(
                 })
                 .on_event_cont(EventListener::PointerUp, move |_| pressed.set(None))
                 .on_click_stop(move |_| {
-                    if !panel.state.with_untracked(|state| state.help_open) {
+                    if !panel.state.with_untracked(|state| state.modal) {
                         activate(window, button);
                     }
                 }),
@@ -80,7 +80,7 @@ pub(super) fn decorate(
         empty()
             .style(|s| s.height_full().flex_grow(1_f32))
             .on_event_stop(EventListener::PointerDown, move |event| {
-                if !panel.state.with_untracked(|state| state.help_open)
+                if !panel.state.with_untracked(|state| state.modal)
                     && let Event::PointerDown(e) = event
                     && e.button.is_primary()
                 {

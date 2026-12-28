@@ -72,6 +72,9 @@ async function refresh() {
         }
         state.maximized = maximized;
         footer.hidden = !state.controls;
+        canvas.dataset.cursor = state.cursor_visible;
+        footer.dataset.boost = state.volume > 100;
+        if (previous.volume !== state.volume) footer.querySelector(".percent").textContent = state.volume + "%";
         footer.dataset.menu = state.menu_open;
         footer.dataset.fullscreen = state.fullscreen;
         if (previous.accessible_text !== state.accessible_text)

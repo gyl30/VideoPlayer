@@ -106,11 +106,8 @@ fn fuzz_history_and_help() {
             assert_eq!(p.state().volume, volume, "VP_UI_SEED={seed}");
             if rng.random_ratio(1, 4) {
                 p.resize(640, rng.random_range(238..=568));
-                let cap = view::Layout::new(&p).capacity;
-                assert!(
-                    p.menu.scroll + cap <= p.rows().len(),
-                    "VP_UI_SEED={seed} 帮助页超界"
-                );
+                let bounds = view::Layout::new(&p);
+                assert!(bounds.help_fits(), "VP_UI_SEED={seed} 帮助页超界");
             }
         }
         p.dispatch(Action::History);
@@ -251,6 +248,31 @@ fn fuzz_batch_selection() {
 }
 
 #[test]
+fn fullscreen_edge_is_stable_across_separate_toolbar_leave_and_pointer_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("edge", dir.path().into(), vec![]);
+    p.resize(1000, 600);
+    p.set_fullscreen(true);
+    let at = |p: &mut Player, gap: f64| {
+        let y = 1. - (f64::from(player_ui::layout::BAR_HEIGHT) + gap) / 600.;
+        p.dispatch(Action::Surface(player_ui::SurfaceEvent::Move, 0.5, y));
+    };
+    at(&mut p, 2.);
+    assert!(!p.state.controls);
+    at(&mut p, -15.);
+    assert!(p.state.controls);
+    p.dispatch(Action::ControlsHover(false));
+    at(&mut p, 2.);
+    assert!(p.state.controls);
+    at(&mut p, 5.);
+    assert!(p.state.controls);
+    at(&mut p, 9.);
+    assert!(!p.state.controls);
+    at(&mut p, 2.);
+    assert!(!p.state.controls);
+}
+
+#[test]
 fn fullscreen_stays_visible_while_interacting_and_restores_sidebar() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("fullscreen_focus", dir.path().into(), vec![]);
@@ -275,7 +297,11 @@ fn fullscreen_stays_visible_while_interacting_and_restores_sidebar() {
     p.dispatch(Action::Playlist);
     assert!(!idle(&mut p));
     p.dispatch(Action::Motion);
+    assert!(p.state.cursor_visible && !p.state.controls);
+    p.dispatch(Action::Surface(player_ui::SurfaceEvent::Move, 0.5, 0.98));
     assert!(p.state.controls && p.state.playlist_open);
+    p.dispatch(Action::Surface(player_ui::SurfaceEvent::Move, 0.5, 0.3));
+    assert!(!p.state.controls);
     p.dispatch(Action::Key("Escape".into()));
     assert!(!p.state.fullscreen);
     assert!(p.state.playlist_open && idle(&mut p));
@@ -314,21 +340,17 @@ fn sidebar_selects_without_playing_and_persists_drag_width() {
 }
 
 #[test]
-fn empty_targets_and_popup_rows_follow_window_geometry() {
+fn single_open_target_follows_window_geometry() {
     use crate::view::OpenTarget;
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("open_targets", dir.path().into(), vec![]);
     for (w, h) in [(500, 224), (640, 312), (1024, 640)] {
         p.resize(w, h);
-        let y = 0.5 + 71. / h as f64;
-        for (x, target) in [(-57., OpenTarget::File), (57., OpenTarget::Folder)] {
-            assert_eq!(OpenTarget::hit((w, h), 0.5 + x / w as f64, y), Some(target));
-        }
-        assert_eq!(OpenTarget::hit((w, h), 0.5, y), None);
-        p.dispatch(Action::OpenMenu);
-        let layout = view::Layout::new(&p);
-        assert_eq!(layout.hit(0.9, 0.01), None);
-        assert_eq!(layout.hit(0.9, 1. - 20. / h as f64), Some(1));
+        let y = 0.5 + 88. / h as f64;
+        assert_eq!(OpenTarget::hit((w, h), 0.5, y), Some(OpenTarget));
+        assert_eq!(OpenTarget::hit((w, h), 0.5 + 62. / w as f64, y), None);
+        p.dispatch(Action::Pointer(0.5, y));
+        assert!(p.browser.is_some());
         p.dispatch(Action::Key("Escape".into()));
     }
 }
@@ -339,15 +361,16 @@ fn fullscreen_popup_and_footer_stay_above_the_toolbar() {
     let mut p = Player::create("menu_insets", dir.path().into(), vec![]);
     p.resize(1000, 650);
     p.set_fullscreen(true);
-    p.dispatch(Action::OpenMenu);
+    p.dispatch(Action::Speed);
     let l = view::Layout::new(&p);
-    assert_eq!(l.hit(0.9, 534. / 650.), Some(1));
-    assert_eq!(l.hit(0.9, 604. / 650.), None);
+    assert_eq!(l.hit(0.67, 534. / 650.), Some(5));
+    assert_eq!(l.hit(0.67, 604. / 650.), None);
+    p.dispatch(Action::Key("Escape".into()));
     p.dispatch(Action::Help);
     let l = view::Layout::new(&p);
-    assert!(l.hit(0.5, 540. / 650.).is_none());
-    assert!(l.hit(0.5, 180. / 650.).is_some());
-    assert!(l.hit(0.5, 604. / 650.).is_none());
+    assert!(l.help_fits());
+    assert!(l.close_help(0.798, 67. / 650.));
+    assert!(!l.close_help(0.798, 604. / 650.));
 }
 
 #[test]
@@ -420,7 +443,7 @@ fn splitter_preserves_grab_point_and_restores_width_after_resize() {
             .as_chunks::<4>()
             .0
             .iter()
-            .position(|px| px[0] != 0)
+            .position(|px| *px == [42, 48, 56, 255] || *px == [25, 28, 33, 255])
             .unwrap()
     };
     let drag = |p: &mut Player, start: f64, end: f64| {
@@ -437,6 +460,7 @@ fn splitter_preserves_grab_point_and_restores_width_after_resize() {
     p.resize(680, 540);
     assert_eq!(edge(&mut p), 320);
     p.set_fullscreen(true);
+    p.dispatch(Action::ControlsHover(true));
     p.dispatch(Action::Playlist);
     assert_eq!(edge(&mut p), 285);
     p.set_fullscreen(false);
@@ -478,17 +502,17 @@ fn splitter_highlights_only_while_hovered() {
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
     for (event, x, fill) in [
-        (Move, 0.733, 48),
-        (Move, 0.74, 31),
-        (Move, 0.739, 48),
-        (Leave, 0., 31),
+        (Move, 0.733, [56, 63, 73, 255]),
+        (Move, 0.74, [25, 28, 33, 255]),
+        (Move, 0.739, [56, 63, 73, 255]),
+        (Leave, 0., [25, 28, 33, 255]),
     ] {
         p.dispatch(Action::Surface(event, x, 0.5));
         let frame = p.frame().unwrap();
         let start = (1000 * 270 + 733) * 4;
         let strip = &frame.rgba[start..start + 7 * 4];
-        assert_eq!(strip[..4], [42, 42, 42, 255]);
-        assert_eq!(strip[4..], [fill, fill, fill, 255].repeat(6));
+        assert_eq!(strip[..4], [42, 48, 56, 255]);
+        assert_eq!(strip[4..], fill.repeat(6));
     }
 }
 
@@ -592,20 +616,46 @@ fn fuzz_playlist_delete_selection() {
 }
 
 #[test]
-fn playlist_editor_discards_changes_or_commits_without_losing_new_files() {
-    fn choose(p: &mut Player, text: &str) {
-        let rows = p.rows();
-        let i = rows
-            .iter()
-            .position(|r| r.enabled && r.label.trim().starts_with(text))
-            .unwrap();
-        p.key("Home");
-        for _ in rows[..i].iter().filter(|r| r.enabled) {
-            p.key("Down");
-        }
-        p.key("Enter");
+fn keyboard_can_choose_a_playlist_and_copy_a_range_before_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Player::create("editor-keys", dir.path().into(), vec![]);
+    let files = ["a.webm", "b.webm", "c.webm"].map(|name| dir.path().join(name));
+    p.lib.list_mut().files = files.to_vec();
+    for name in ["第二", "第三"] {
+        p.lib.lists.push(library::List::new(name.into()));
     }
+    p.dispatch(Action::Playlist);
+    p.resize(1000, 540);
+    p.dispatch(Action::Pointer(0.971, 29. / 540.));
+    for key in [
+        "Tab",
+        "Tab",
+        "Tab",
+        "Tab",
+        "Enter",
+        "End",
+        "Enter",
+        "Home",
+        "Shift+Down",
+        "Tab",
+        "Tab",
+        "Tab",
+        "Tab",
+        "Tab",
+        "Enter",
+    ] {
+        p.dispatch(Action::Key(key.into()));
+    }
+    assert!(p.rows().iter().any(|r| r.label == "第三  (2)"));
+    assert!(p.lib.lists[2].files.is_empty());
+    p.dispatch(Action::Key("Enter".into()));
+    let saved = Library::load(dir.path());
+    assert_eq!(saved.lists[2].files, files[..2]);
+    assert_eq!(saved.list().files, files);
+}
 
+#[test]
+fn playlist_editor_discards_changes_or_commits_without_losing_new_files() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b, incoming] = ["a.webm", "b.webm", "later.webm"].map(|name| dir.path().join(name));
     std::fs::write(&incoming, []).unwrap();
@@ -614,37 +664,34 @@ fn playlist_editor_discards_changes_or_commits_without_losing_new_files() {
     p.lib.lists.push(library::List::new("目标".into()));
     p.persist();
     p.dispatch(Action::Playlist);
-    choose(&mut p, "管理播放列表");
+    p.resize(1000, 540);
     for commit in [false, true] {
-        choose(&mut p, "整理列表文件");
-        choose(&mut p, "b.webm");
-        choose(&mut p, "移动所选到");
-        let (source, target) = p.menu.transfer_preview().unwrap();
-        assert_eq!(source.files, [a.clone(), b.clone()]);
-        assert!(target.files.is_empty());
-        p.frame().unwrap();
-        choose(&mut p, "目标");
-        choose(&mut p, "a.webm");
-        choose(&mut p, "移除所选");
-        choose(&mut p, "▾  目标");
+        let click =
+            |p: &mut Player, x: f64, y: f64| p.dispatch(Action::Pointer(x / 1000., y / 540.));
+        click(&mut p, 971., 29.);
+        click(&mut p, 145., 177.);
+        click(&mut p, 500., 294.);
+        click(&mut p, 145., 145.);
+        click(&mut p, 110., 506.);
         assert!(!p.rows().iter().any(|r| r.label.contains("webm")));
+        assert!(p.rows().iter().any(|r| r.label == "目标  (1)"));
+        p.frame().unwrap();
         assert_eq!(
             Library::load(dir.path()).list().files,
             [a.clone(), b.clone()]
         );
         if commit {
             p.dispatch(Action::DropFiles(vec![incoming.clone()]));
-            choose(&mut p, "保存更改");
+            click(&mut p, 901., 506.);
         } else {
-            p.key("Escape");
+            p.dispatch(Action::Key("Escape".into()));
             assert_eq!(p.lib.list().files, [a.clone(), b.clone()]);
-            assert!(!p.lib.lists[1].collapsed);
+            assert!(p.lib.lists[1].files.is_empty());
         }
     }
     let saved = Library::load(dir.path());
     assert_eq!(saved.list().files, [incoming]);
     assert_eq!(saved.lists[1].files, [b]);
-    assert!(saved.lists[1].collapsed);
 }
 
 #[test]
@@ -653,11 +700,13 @@ fn repeated_playlist_names_keep_distinct_identities() {
     let mut p = Player::create("same_name", dir.path().into(), vec![]);
     let name = p.lib.list().name.clone();
     p.dispatch(Action::Playlist);
-    for key in ["Home", "Enter", "Home", "Enter"] {
-        p.key(key);
-    }
+    p.resize(1000, 540);
+    p.dispatch(Action::Pointer(0.971, 29. / 540.));
+    p.dispatch(Action::Pointer(0.895, 68. / 540.));
     p.dispatch(Action::Text(name.clone()));
     p.key("Enter");
+    assert_eq!(p.lib.lists.len(), 1);
+    p.dispatch(Action::Key("Enter".into()));
     let saved = Library::load(dir.path());
     assert_eq!(saved.lists.len(), 2);
     assert_eq!(saved.lists[0].name, name);
@@ -734,13 +783,20 @@ fn sidebar_header_opens_name_and_management_dialogs() {
     let mut p = Player::create("sidebar_header", dir.path().into(), vec![]);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
-    p.dispatch(Action::Pointer(0.937, 29. / 540.));
+    let sidebar = |p: &mut Player| {
+        let frame = p.frame().unwrap();
+        let start = (71 * 1000 + 740) * 4;
+        frame.rgba[start..start + 252 * 4].to_vec()
+    };
+    let before = sidebar(&mut p);
+    p.dispatch(Action::Pointer(0.894, 29. / 540.));
     assert!(p.text_input());
+    assert_eq!(before, sidebar(&mut p), "新建时保留列表背景");
     p.dispatch(Action::Text("新建".into()));
     p.dispatch(Action::Key("Enter".into()));
     assert!(p.rows().iter().any(|r| r.label == "新建"));
     p.dispatch(Action::Pointer(0.971, 29. / 540.));
-    assert_eq!(p.menu.panel, Panel::Manage);
+    assert_eq!(p.menu.panel, Panel::Organize);
 }
 
 #[test]
@@ -755,7 +811,7 @@ fn cancelling_a_header_action_returns_to_the_browsed_file() {
     p.dispatch(Action::Key("End".into()));
     let first = p.menu.first_row();
     assert!(p.menu.scroll > 0);
-    for x in [0.937, 0.971] {
+    for x in [0.894, 0.971] {
         p.dispatch(Action::Pointer(x, 29. / 540.));
         assert!(p.menu.nested());
         p.dispatch(Action::Key("Escape".into()));
@@ -769,32 +825,40 @@ fn hovering_disabled_chapters_does_not_activate_previous_item() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_disabled", dir.path().into(), vec![]);
     p.resize(1000, 510);
-    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.712,
+        0.12,
+    ));
     p.dispatch(Action::Surface(
         player_ui::SurfaceEvent::Move,
         0.90,
-        190. / 510.,
+        141. / 510.,
     ));
     p.dispatch(Action::Key("Enter".into()));
     assert_eq!(p.menu.panel, Panel::Main);
 }
 
 #[test]
-fn more_menu_hover_keeps_the_parent_visible_and_selects_the_child() {
+fn playback_menu_hover_keeps_the_parent_visible_and_selects_the_child() {
     use player_ui::SurfaceEvent::Move;
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_hover", dir.path().into(), vec![]);
     p.resize(1000, 510);
-    p.dispatch(Action::Menu);
-    p.dispatch(Action::Surface(Move, 0.90, 161. / 510.));
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.712,
+        0.12,
+    ));
+    p.dispatch(Action::Surface(Move, 0.90, 109. / 510.));
     p.poll_submenu(Instant::now() + Duration::from_secs(1));
     let frame = p.frame().unwrap();
-    for x in [557, 751] {
-        let i = (152 * 1000 + x) * 4;
-        assert_eq!(&frame.rgba[i..i + 3], &[31, 31, 31]);
+    for x in [524, 715] {
+        let i = (130 * 1000 + x) * 4;
+        assert_eq!(&frame.rgba[i..i + 3], &[25, 28, 33]);
     }
-    p.dispatch(Action::Surface(Move, 0.6, 226. / 510.));
-    p.dispatch(Action::Pointer(0.6, 226. / 510.));
+    p.dispatch(Action::Surface(Move, 0.6, 173. / 510.));
+    p.dispatch(Action::Pointer(0.6, 173. / 510.));
     assert_eq!(p.lib.order, Order::All);
     assert!(!p.state().menu_open);
 }
@@ -806,42 +870,50 @@ fn submenu_switching_respects_pointer_leave_and_keyboard_navigation() {
     let mut p = Player::create("menu_switch", dir.path().into(), vec![]);
     let settle = |p: &mut Player| p.poll_submenu(Instant::now() + Duration::from_secs(1));
     p.resize(1000, 510);
-    p.dispatch(Action::Menu);
-    p.dispatch(Action::Surface(Move, 0.90, 161. / 510.));
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.712,
+        0.12,
+    ));
+    p.dispatch(Action::Surface(Move, 0.90, 109. / 510.));
     p.dispatch(Action::Surface(Leave, 0., 0.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Main);
-    p.dispatch(Action::Surface(Move, 0.90, 190. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 141. / 510.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Main);
-    p.dispatch(Action::Surface(Move, 0.90, 161. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 109. / 510.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Order);
-    p.dispatch(Action::Surface(Move, 0.90, 417. / 510.));
+    p.dispatch(Action::Surface(Move, 0.90, 410. / 510.));
     settle(&mut p);
     assert_eq!(p.menu.panel, Panel::Theme);
     p.dispatch(Action::Key("Left".into()));
     assert_eq!(p.state().accessible_text, "界面风格");
     p.dispatch(Action::Key("Right".into()));
-    p.dispatch(Action::Pointer(0.90, 273. / 510.));
+    p.dispatch(Action::Pointer(0.90, 346. / 510.));
     assert!(p.lib.hardware);
     assert!(!p.state().menu_open);
 }
 
 #[test]
-fn narrow_more_menu_opens_only_on_explicit_selection() {
+fn narrow_playback_menu_opens_only_on_explicit_selection() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_narrow", dir.path().into(), vec![]);
     p.resize(450, 510);
-    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.712,
+        0.12,
+    ));
     p.dispatch(Action::Surface(
         player_ui::SurfaceEvent::Move,
         0.90,
-        161. / 510.,
+        109. / 510.,
     ));
     p.poll_submenu(Instant::now() + Duration::from_secs(1));
     assert_eq!(p.menu.panel, Panel::Main);
-    p.dispatch(Action::Pointer(0.90, 161. / 510.));
+    p.dispatch(Action::Pointer(0.90, 109. / 510.));
     assert_eq!(p.menu.panel, Panel::Order);
     p.dispatch(Action::Key("Escape".into()));
     assert_eq!(p.state().accessible_text, "播放顺序");
@@ -850,15 +922,19 @@ fn narrow_more_menu_opens_only_on_explicit_selection() {
 }
 
 #[test]
-fn more_menu_explains_hardware_decode_and_can_preselect_media_info() {
+fn playback_menu_explains_hardware_decode_and_can_preselect_media_info() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_hint", dir.path().into(), vec![]);
     p.resize(1000, 510);
-    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.712,
+        0.12,
+    ));
     p.dispatch(Action::Surface(
         player_ui::SurfaceEvent::Move,
         0.90,
-        273. / 510.,
+        346. / 510.,
     ));
     let frame = p.frame().unwrap();
     let hint = frame
@@ -866,13 +942,17 @@ fn more_menu_explains_hardware_decode_and_can_preselect_media_info() {
         .as_chunks::<4000>()
         .0
         .iter()
-        .skip(257)
+        .skip(331)
         .take(30)
-        .flat_map(|line| line[600 * 4..735 * 4].as_chunks::<4>().0.iter());
+        .flat_map(|line| line[510 * 4..702 * 4].as_chunks::<4>().0.iter());
     assert!(hint.filter(|pixel| pixel[0] > 100).count() > 100);
-    p.dispatch(Action::Pointer(0.90, 214. / 510.));
+    p.dispatch(Action::Pointer(0.90, 282. / 510.));
     assert!(!p.state().menu_open);
-    p.dispatch(Action::Menu);
+    p.dispatch(Action::Surface(
+        player_ui::SurfaceEvent::Context,
+        0.712,
+        0.12,
+    ));
     assert!(
         p.rows()
             .iter()
@@ -894,22 +974,19 @@ fn help_can_scroll_and_close_without_triggering_playback_shortcuts() {
     let frame = p.frame().unwrap();
     p.dispatch(Action::Key("T".into()));
     assert!(!p.state.on_top);
-    p.dispatch(Action::Surface(Down, 0.755, 0.27));
-    p.dispatch(Action::Surface(Move, 0.755, 0.91));
-    p.dispatch(Action::Surface(Up, 0.755, 0.91));
+    p.dispatch(Action::Surface(Down, 0.81, 0.27));
+    p.dispatch(Action::Surface(Move, 0.81, 0.91));
+    p.dispatch(Action::Surface(Up, 0.81, 0.91));
     assert!(p.frame().unwrap().rgba != frame.rgba);
-    assert_eq!(
-        p.menu.scroll + view::Layout::new(&p).capacity,
-        p.rows().len()
-    );
-    let scroll = p.menu.scroll;
-    p.dispatch(Action::Key("Home".into()));
-    assert_eq!(p.menu.scroll, scroll);
-    for _ in 0..scroll.div_ceil(3) {
-        p.dispatch(Action::Scroll(1.));
-    }
+    p.dispatch(Action::Key("PageUp".into()));
+    p.dispatch(Action::Key("PageUp".into()));
+    p.dispatch(Action::Surface(Leave, 0., 0.));
     assert!(p.frame().unwrap().rgba == frame.rgba);
-    p.dispatch(Action::Pointer(0.74, 0.18));
+    p.dispatch(Action::Scroll(-1.));
+    assert!(p.frame().unwrap().rgba != frame.rgba);
+    p.dispatch(Action::Scroll(1.));
+    assert!(p.frame().unwrap().rgba == frame.rgba);
+    p.dispatch(Action::Pointer(0.798, 38. / 510.));
     assert!(!p.state.menu_open);
 }
 
@@ -1027,8 +1104,7 @@ fn closing_help_keeps_the_video_viewport_and_fullscreen_state() {
     p.resize(1000, 650);
     p.state.fullscreen = true;
     p.dispatch(Action::Help);
-    let frame = p.detached_help_frame().unwrap();
-    assert_eq!((frame.width, frame.height), (520, 420));
+    assert!(view::Layout::new(&p).close_help(0.798, 67. / 650.));
     assert_eq!(view::Layout::new(&p).viewport_width(&p), 1000.);
     assert!(p.handle_close_request());
     assert!(!p.state.help_open && p.state.fullscreen);

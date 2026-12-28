@@ -46,7 +46,7 @@ pub struct Input {
 impl Input {
     pub fn sync(&mut self, window: &Window, editing: bool, view: Viewport) -> bool {
         self.keyboard.sync(window, editing, view);
-        let hide_cursor = view.fullscreen && !view.controls;
+        let hide_cursor = view.fullscreen && !view.cursor_visible;
         if self.cursor_hidden != hide_cursor {
             window.set_cursor_visible(!hide_cursor);
             self.cursor_hidden = hide_cursor;
@@ -79,6 +79,7 @@ impl Input {
                     && player_core::ui::layout::volume_hit(
                         self.cursor.0 - border,
                         view.height - border - self.cursor.1,
+                        view.inner_width() as u32,
                     )
                 {
                     send(Action::VolumeStep(delta));

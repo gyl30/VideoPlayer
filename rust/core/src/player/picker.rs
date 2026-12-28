@@ -1,8 +1,10 @@
+pub(crate) mod browser;
 use super::Player;
 use crate::{
     library::{self, ListId},
     view,
 };
+pub(crate) use browser::MediaBrowser;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
@@ -11,54 +13,31 @@ use std::{
 #[derive(Clone, Copy)]
 pub(crate) enum Picker {
     Subtitle,
-    AppendFiles(ListId),
-    AppendFolder(ListId),
+    Media(ListId),
+    Append(ListId),
 }
 
 pub(super) enum Selection {
     Open {
-        target: Option<ListId>,
+        picker: Picker,
         paths: Vec<PathBuf>,
+        folder: bool,
     },
     Saved(PathBuf),
 }
 
 impl Picker {
-    fn pick(self, directory: Option<PathBuf>) -> Option<Vec<PathBuf>> {
-        let mut dialog = rfd::FileDialog::new();
-        if let Some(dir) = directory {
-            dialog = dialog.set_directory(dir);
-        }
-        match self {
-            Self::AppendFolder(_) => dialog
-                .set_title("打开媒体文件夹")
-                .pick_folder()
-                .map(|p| vec![p]),
-            Self::Subtitle => dialog
-                .set_title("载入字幕文件")
-                .add_filter("字幕", library::SUBS)
-                .pick_file()
-                .map(|p| vec![p]),
-            Self::AppendFiles(_) => dialog
-                .set_title("打开媒体文件")
-                .add_filter("媒体文件", &[library::VIDEO, library::AUDIO].concat())
-                .add_filter("视频文件", library::VIDEO)
-                .add_filter("音频文件", library::AUDIO)
-                .add_filter("所有文件", &["*"])
-                .pick_files(),
-        }
-    }
-
     pub(super) fn collect(self, paths: Vec<PathBuf>) -> Selection {
-        match self {
-            Self::AppendFiles(id) | Self::AppendFolder(id) => Selection::Open {
-                target: Some(id),
-                paths: library::collect(paths),
-            },
-            Self::Subtitle => Selection::Open {
-                target: None,
-                paths,
-            },
+        let folder = paths.first().is_some_and(|p| p.is_dir());
+        let paths = if matches!(self, Self::Subtitle) {
+            paths
+        } else {
+            library::collect(paths)
+        };
+        Selection::Open {
+            picker: self,
+            paths,
+            folder,
         }
     }
 }
@@ -131,16 +110,53 @@ impl Player {
         });
     }
     pub(crate) fn choose(&mut self, picker: Picker) {
-        let directory = match picker {
-            Picker::Subtitle => self
-                .session
-                .as_ref()
-                .and_then(|s| s.path.parent())
-                .map(Path::to_owned),
-            _ => None,
-        };
-        self.dialog_task(move || picker.pick(directory).map(|paths| picker.collect(paths)));
+        let directory = self
+            .session
+            .as_ref()
+            .and_then(|s| s.path.parent())
+            .map(Path::to_owned);
+        if matches!(picker, Picker::Subtitle) {
+            self.dialog_task(move || {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("载入字幕文件")
+                    .add_filter("字幕", library::SUBS);
+                if let Some(dir) = directory {
+                    dialog = dialog.set_directory(dir);
+                }
+                dialog.pick_file().map(|path| picker.collect(vec![path]))
+            });
+        } else {
+            self.browser = Some(MediaBrowser::new(picker, directory));
+            self.preview.clear();
+            self.interaction.open_hover = None;
+            self.dirty = true;
+        }
     }
+
+    pub(super) fn browser_action(&mut self, action: crate::Action) {
+        let Some(browser) = &mut self.browser else {
+            return;
+        };
+        let outcome = browser.input(action, self.size, &self.state.theme);
+        self.finish_browser(outcome);
+    }
+
+    fn finish_browser(&mut self, outcome: browser::Outcome) {
+        match outcome {
+            browser::Outcome::Close => self.browser = None,
+            browser::Outcome::Open(paths) => {
+                let Some(browser) = self.browser.take() else {
+                    return;
+                };
+                let picker = browser.picker;
+                self.dialog_task(move || Some(picker.collect(paths)));
+            }
+            browser::Outcome::Redraw => {}
+            browser::Outcome::Idle => return,
+        }
+        self.dirty = true;
+    }
+
     fn dialog_task(&mut self, task: impl FnOnce() -> Option<Selection> + Send + 'static) {
         if self.dialog.is_some() {
             return;
@@ -195,7 +211,10 @@ impl Player {
     fn open_pending_launches(&mut self) {
         use crate::menu::Panel;
 
-        if self.dialog.is_some() || !matches!(self.menu.panel, Panel::Closed | Panel::List) {
+        if self.dialog.is_some()
+            || self.browser.is_some()
+            || !matches!(self.menu.panel, Panel::Closed | Panel::List)
+        {
             return;
         }
         self.pending_launch_bytes = 0;
@@ -209,14 +228,22 @@ impl Player {
     }
 
     pub(super) fn poll_picker(&mut self) {
+        if let Some(browser) = &mut self.browser {
+            let outcome = browser.poll();
+            self.finish_browser(outcome);
+        }
         let Some(rx) = &self.dialog else { return };
         let selection = match rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return,
             result => result,
         };
         self.dialog = None;
-        let (target, paths) = match selection {
-            Ok(Selection::Open { target, paths }) => (target, paths),
+        let (picker, paths, folder) = match selection {
+            Ok(Selection::Open {
+                picker,
+                paths,
+                folder,
+            }) => (picker, paths, folder),
             Ok(Selection::Saved(path)) => {
                 self.toast(format!("截图已保存到\n{}", path.display()));
                 #[cfg(target_os = "linux")]
@@ -227,10 +254,29 @@ impl Player {
             }
             Err(_) => return,
         };
-        let Some(id) = target else {
-            return self.open_files(paths);
+        let target = match picker {
+            Picker::Subtitle => return self.open_files(paths),
+            Picker::Media(id) | Picker::Append(id) => id,
         };
-        self.append_files(id, paths);
+        if paths.is_empty() {
+            return self.toast(if folder {
+                "当前文件夹及其子文件夹中没有可用的媒体文件"
+            } else {
+                "选择的文件已不存在"
+            });
+        }
+        let Some((list, first)) = self.append_files(target, paths) else {
+            return;
+        };
+        // 从播放列表添加时保留当前播放状态，主入口选文件时播放首项。
+        if matches!(picker, Picker::Media(_)) {
+            if !folder {
+                self.lib.active = list;
+                self.choose_file(first);
+            } else if self.menu.panel != crate::menu::Panel::List {
+                self.show(crate::menu::Panel::List);
+            }
+        }
     }
 
     pub(super) fn drop_files(&mut self, paths: Vec<PathBuf>) {
@@ -253,20 +299,19 @@ impl Player {
         }
     }
 
-    fn append_files(&mut self, id: ListId, paths: Vec<PathBuf>) {
+    fn append_files(&mut self, id: ListId, paths: Vec<PathBuf>) -> Option<(usize, usize)> {
         let Some(i) = self.lib.index_of(id) else {
-            return self.toast("目标播放列表已删除，未添加文件");
+            self.toast("目标播放列表已删除，未添加文件");
+            return None;
         };
         let list = &mut self.lib.lists[i];
         let before = list.files.len();
-        if list.add(paths).is_none() {
-            return;
-        }
+        let first = list.add(paths)?;
         let added = list.files.len() - before;
-        if added == 0 {
-            return;
+        if added != 0 {
+            self.files_appended(i, before, added);
+            self.persist();
         }
-        self.files_appended(i, before, added);
-        self.persist();
+        Some((i, first))
     }
 }

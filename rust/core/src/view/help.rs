@@ -1,62 +1,163 @@
-use super::{Canvas, Layout, Player, Result, pango};
+mod geometry;
+mod paint;
+
+use super::{Canvas, Layout, Player, Result};
 use crate::menu::Menu;
-use player_ui::{SurfaceEvent, layout::BAR_HEIGHT, title};
+use geometry::{Grab, Rect};
+use player_ui::{SurfaceEvent, shortcuts::help_rows, title};
+use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Default)]
 pub(crate) struct HelpWindow {
-    pub(crate) detached: bool,
+    frame: f64,
+    heading: f64,
     #[cfg(target_os = "linux")]
     window: Option<player_x11::surface::Surface>,
     #[cfg(target_os = "linux")]
     inline_fallback: bool,
-    position: Option<(f64, f64)>,
+    owner: Option<(f64, f64)>,
+    rect: Option<Rect>,
+    restore: Option<Rect>,
+    last_click: Option<(Instant, f64, f64)>,
     drag: Option<Drag>,
     close_hover: bool,
-    track_pointer: Option<f64>,
+    track_hover: bool,
+    query: String,
+    cursor: usize,
+    selected: bool,
+    list_focus: bool,
+    scroll: f64,
 }
 
 impl HelpWindow {
+    pub(crate) fn new(theme: &str) -> Self {
+        Self {
+            frame: f64::from(title::WindowState::default().frame(theme, false).width),
+            heading: if theme == "macos" { 45. } else { 39. },
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn has_native_window(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            self.window.is_some()
+        self.owner.is_some()
+    }
+
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub(crate) fn searching(&self) -> bool {
+        !self.list_focus
+    }
+
+    fn edit(&mut self, text: &str) {
+        if std::mem::take(&mut self.selected) {
+            self.query.clear();
+            self.cursor = 0;
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
+        let input: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(32767usize.saturating_sub(self.query.chars().count()))
+            .collect();
+        self.query.insert_str(self.cursor, &input);
+        self.cursor += input.len();
+        self.scroll = 0.;
+    }
+
+    fn move_cursor(&mut self, forward: bool, delete: bool) {
+        if self.selected && delete {
+            self.edit("");
+            return;
         }
+        let next = if forward {
+            self.cursor
+                + self.query[self.cursor..]
+                    .graphemes(true)
+                    .next()
+                    .map_or(0, str::len)
+        } else {
+            self.query[..self.cursor]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i)
+        };
+        if delete {
+            self.query
+                .drain(next.min(self.cursor)..next.max(self.cursor));
+            self.cursor = next.min(self.cursor);
+            self.scroll = 0.;
+        } else {
+            self.cursor = next;
+        }
+        self.selected = false;
     }
 }
 
+#[derive(Clone, Copy)]
 enum Drag {
-    Title { x: f64, y: f64 },
+    Frame(Grab),
     Scrollbar(f64),
 }
 
-const ROW: f64 = 34.;
-
-const WIDTH: u32 = 520;
-const HEIGHT: u32 = 420;
+const ROW: f64 = 35.;
+const SEARCH: f64 = 50.;
 
 impl Player {
-    pub fn detached_help_frame(&mut self) -> Result<crate::Frame> {
-        let mut surface = self.help_surface()?;
-        Ok(super::frame(WIDTH, HEIGHT, &surface.data()?))
+    pub(crate) fn help_text(&mut self, text: &str) {
+        if self.menu.help.searching() {
+            self.menu.help.edit(text);
+            self.menu.rows_cache = None;
+            self.dirty = true;
+        }
     }
 
-    fn help_surface(&mut self) -> Result<cairo::ImageSurface> {
-        anyhow::ensure!(
-            self.menu.panel == crate::menu::Panel::Help,
-            "快捷键说明尚未打开"
-        );
-        self.menu.help.detached = true;
-        self.cache_rows();
-        let layout = Layout::new(self);
-        self.menu.fit(layout.capacity);
-        let surface =
-            cairo::ImageSurface::create(cairo::Format::Rgb24, WIDTH as i32, HEIGHT as i32)?;
-        Canvas::new(&surface)?.help_dialog(self, &self.menu, &layout)?;
-        Ok(surface)
+    pub(crate) fn help_key(&mut self, key: &str) {
+        let l = Layout::new(self);
+        let help = &mut self.menu.help;
+        let scale = |step| Some(l.rect().scale(l.bounds(), step));
+        match key {
+            "ctrl+f" | "ctrl+a" => {
+                help.list_focus = false;
+                help.selected = true;
+            }
+            "tab" | "shift+tab" => {
+                help.list_focus = !help.list_focus;
+                help.selected = false;
+            }
+            "ctrl++" | "ctrl+shift++" | "ctrl+=" | "ctrl+equal" | "ctrl+plus" => {
+                help.rect = scale(1.)
+            }
+            "ctrl+-" | "ctrl+minus" => help.rect = scale(-1.),
+            "ctrl+0" | "ctrl+digit0" => help.rect = None,
+            "pagedown" => l.scroll_help(help, l.visible(help)),
+            "pageup" => l.scroll_help(help, -l.visible(help)),
+            "up" | "down" if help.list_focus => {
+                l.scroll_help(help, if key == "up" { -20. } else { 20. })
+            }
+            "home" | "end" if help.list_focus => {
+                l.scroll_help(help, if key == "home" { -f64::MAX } else { f64::MAX })
+            }
+            "home" | "end" => {
+                help.cursor = if key == "home" { 0 } else { help.query.len() };
+                help.selected = false;
+            }
+            "left" | "right" | "delete" | "backspace" if !help.list_focus => {
+                help.move_cursor(
+                    matches!(key, "right" | "delete"),
+                    matches!(key, "delete" | "backspace"),
+                );
+                self.menu.rows_cache = None;
+            }
+            _ => return,
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn wheel_help(&mut self, down: bool) {
+        Layout::new(self).scroll_help(&mut self.menu.help, if down { 60. } else { -60. });
+        self.dirty = true;
     }
 }
 
@@ -64,14 +165,13 @@ impl Player {
 impl Player {
     pub(crate) fn poll_help_window(&mut self) {
         if !self.menu.help.inline_fallback
-            && let Some(parent) = self.help_parent()
+            && let Some(parent) = self.x11_parent()
             && let Err(error) = self.update_help_window(parent)
         {
             eprintln!("无法显示独立快捷键说明，改用播放器内的帮助框 {error}");
-            self.menu.help = HelpWindow {
-                inline_fallback: true,
-                ..Default::default()
-            };
+            self.menu.help.owner = None;
+            self.menu.help.inline_fallback = true;
+            self.menu.help.drag = None;
             self.dirty = true;
         }
     }
@@ -79,30 +179,28 @@ impl Player {
     fn update_help_window(&mut self, parent: u32) -> Result<(), Box<dyn std::error::Error>> {
         use crate::Action;
         use player_x11::surface::{Input, Surface};
-        let Some(mut window) = self.menu.help.window.take() else {
-            let window = Surface::dialog(parent, "快捷键说明", WIDTH as u16, HEIGHT as u16)?;
-            window.paint(&self.help_surface()?.data()?)?;
-            window.show()?;
-            self.menu.help.window = Some(window);
+        let opening = self.menu.help.window.is_none();
+        let mut window = match self.menu.help.window.take() {
+            Some(w) => w,
+            None => Surface::dialog(parent, "快捷键说明")?,
+        };
+        let events = window.poll()?;
+        let (w, h) = window.parent_size();
+        let bounds = (f64::from(w), f64::from(h));
+        let help = &mut self.menu.help;
+        let mut redraw = help.owner.replace(bounds) != Some(bounds);
+        if redraw {
+            help.rect = help.rect.map(|rect| rect.fit(bounds));
+            help.drag = None;
             self.dirty = true;
-            return Ok(());
-        };
-        let title = title::Layout::for_theme(&self.lib.theme);
-        let events = window.poll(title.height as i16, title.dialog_close(WIDTH.into()))?;
-        let appearance = |menu: &Menu| {
-            (
-                menu.scroll,
-                menu.help.close_hover,
-                menu.help.track_pointer,
-                matches!(menu.help.drag, Some(Drag::Scrollbar(_))),
-            )
-        };
-        let before = appearance(&self.menu);
+        }
+        // 一批事件的坐标都基于上次提交的窗口位置。
+        let layout = Layout::new(self);
         for event in events {
             let local = |x: i16, y: i16| {
                 (
-                    f64::from(x) / f64::from(WIDTH),
-                    f64::from(y) / f64::from(HEIGHT),
+                    (layout.x + f64::from(x)) / bounds.0,
+                    (layout.top + f64::from(y)) / bounds.1,
                 )
             };
             let pointer = |kind, x, y| {
@@ -111,6 +209,7 @@ impl Player {
             };
             let action = match event {
                 Input::Key(key) => Action::Key(key.into()),
+                Input::Text(text) => Action::Text(text),
                 Input::Scroll(n) => Action::Scroll(n),
                 Input::Press(x, y) => {
                     self.handle_action(pointer(SurfaceEvent::Down, x, y));
@@ -118,16 +217,44 @@ impl Player {
                     Action::Pointer(x, y)
                 }
                 Input::Release(x, y) => pointer(SurfaceEvent::Up, x, y),
-                Input::Move(x, y) => pointer(SurfaceEvent::Move, x, y),
+                Input::Move(x, y) => {
+                    if self.menu.help.drag.is_none() {
+                        let (dx, dy) = (f64::from(x), f64::from(y));
+                        let edges = Grab::new(
+                            layout.rect(),
+                            layout.x + dx,
+                            layout.top + dy,
+                            layout.rows_top,
+                        )
+                        .map_or((0, 0), |grab| grab.edges);
+                        let text = (18. ..layout.w - 67.).contains(&dx)
+                            && (layout.rows_top + 12. ..layout.rows_top + 46.).contains(&dy);
+                        window.dialog_cursor(edges, text)?;
+                    }
+                    pointer(SurfaceEvent::Move, x, y)
+                }
                 Input::Leave => Action::Surface(SurfaceEvent::Leave, 0., 0.),
             };
             self.handle_action(action);
+            redraw |= self.dirty;
             if self.menu.panel != crate::menu::Panel::Help {
                 return Ok(());
             }
         }
-        if before != appearance(&self.menu) {
-            window.paint(&self.help_surface()?.data()?)?;
+        let layout = Layout::new(self);
+        let r = layout.rect();
+        window.place(r.x as i16, r.y as i16, r.w as u16, r.h as u16)?;
+        if redraw {
+            let mut surface =
+                cairo::ImageSurface::create(cairo::Format::Rgb24, r.w as i32, r.h as i32)?;
+            let canvas = Canvas::new(&surface)?;
+            canvas.cr.translate(-r.x, -r.y);
+            canvas.help_dialog(self, &self.menu, &layout)?;
+            drop(canvas);
+            window.paint(&surface.data()?)?;
+        }
+        if opening {
+            window.show()?;
         }
         self.menu.help.window = Some(window);
         Ok(())
@@ -135,67 +262,92 @@ impl Player {
 }
 
 impl Layout {
-    pub(super) fn help_dialog(p: &Player, width: f64, height: f64) -> Self {
-        let (width, height, surface_height) = if p.menu.help.detached {
-            (f64::from(WIDTH), f64::from(HEIGHT), f64::from(HEIGHT))
-        } else {
-            (width, height, f64::from(p.size.1))
-        };
-        let w = width.min(f64::from(WIDTH));
-        let h = height.min(f64::from(HEIGHT));
+    pub(super) fn help_dialog(p: &Player) -> Self {
+        let help = &p.menu.help;
+        let bounds = help
+            .owner
+            .unwrap_or((f64::from(p.size.0), f64::from(p.size.1)));
+        let rect = help
+            .rect
+            .map_or_else(|| Rect::initial(bounds), |rect| rect.fit(bounds));
         let layout = title::Layout::for_theme(&p.lib.theme);
-        let title = f64::from(layout.height);
-        let center = if p.state.fullscreen {
-            f64::from(p.size.1) / 2.
-        } else {
-            (height + f64::from(BAR_HEIGHT) - title) / 2.
-        };
-        let (left, top) = p
-            .menu
-            .help
-            .position
-            .unwrap_or(((width - w) / 2., center - h / 2.));
-        let top = top.clamp(0., height - h);
+        let title = f64::from(layout.height) + help.frame;
         Self {
-            capacity: ((h - title) / ROW).floor().max(1.) as usize,
-            x: left.clamp(0., width - w),
+            capacity: ((rect.h - title - SEARCH) / ROW).floor().max(1.) as usize,
+            x: rect.x,
+            top: rect.y,
+            w: rect.w,
+            h: rect.y + rect.h,
+            surface_width: bounds.0,
+            surface_height: bounds.1,
             splitter: None,
-            help_close: layout.dialog_close(w),
-            w,
-            h: top + h,
-            surface_width: width,
-            surface_height,
+            help_close: layout.dialog_close(rect.w),
             rows_top: title,
-            separators: [None; 2],
+            separators: [None; 3],
             row: ROW,
-            top,
             offset: 0.,
         }
     }
-    pub(crate) fn close_help(&self, x: f64, y: f64) -> bool {
-        self.help_close.contains(&(x * self.surface_width - self.x))
-            && (self.top..self.top + self.rows_top).contains(&(y * self.surface_height))
+
+    fn rect(&self) -> Rect {
+        Rect {
+            x: self.x,
+            y: self.top,
+            w: self.w,
+            h: self.h - self.top,
+        }
+    }
+    fn bounds(&self) -> (f64, f64) {
+        (self.surface_width, self.surface_height)
+    }
+    fn visible(&self, help: &HelpWindow) -> f64 {
+        (self.h - self.top - self.rows_top - SEARCH - help.frame).max(1.)
+    }
+    fn wide(&self) -> bool {
+        self.w >= 840.
     }
 
-    fn scrollbar(&self, menu: &Menu) -> Option<Scrollbar> {
-        let count = menu.rows_cache.as_ref()?.len();
-        let last = count.checked_sub(self.capacity)?;
-        let length = self.h - self.top - self.rows_top - 8.;
-        if last == 0 || length < 30. {
+    pub(crate) fn close_help(&self, x: f64, y: f64) -> bool {
+        let x = x * self.surface_width - self.x;
+        let y = y * self.surface_height - self.top;
+        self.help_close.contains(&x)
+            && (5. ..self.rows_top).contains(&y)
+            && x.min(self.w - x) >= if y < 14. { 14. } else { 5. }
+    }
+
+    fn scrollbar(&self, help: &HelpWindow) -> Option<Scrollbar> {
+        let mut heights = [16.; 2];
+        let mut group = "";
+        for row in help_rows(&help.query) {
+            let col = if self.wide() { row.column } else { 0 };
+            if group != row.group {
+                heights[col] += help.heading;
+                group = row.group;
+            }
+            heights[col] += ROW;
+        }
+        let content = heights[0].max(heights[1]);
+        let visible = self.visible(help);
+        let last = content - visible;
+        if last <= 0. || visible < 50. {
             return None;
         }
-        let size = (length * self.capacity as f64 / count as f64)
-            .floor()
-            .max(28.);
-        let step = (length - size) / last as f64;
-        let start = self.top + self.rows_top + 4.;
+        let track = visible - 20.;
+        let size = (track * visible / content).floor().max(28.);
+        let start = self.top + self.rows_top + SEARCH + 4.;
+        let step = (track - size) / last;
         Some(Scrollbar {
             start,
-            top: start + step * menu.scroll as f64,
+            top: start + (step * help.scroll.min(last)).round(),
             size,
             step,
             last,
         })
+    }
+
+    fn scroll_help(&self, help: &mut HelpWindow, delta: f64) {
+        let max = self.scrollbar(help).map_or(0., |bar| bar.last);
+        help.scroll = (help.scroll.min(max) + delta).clamp(0., max);
     }
 
     pub(crate) fn help_pointer(
@@ -205,61 +357,77 @@ impl Layout {
         x: f64,
         y: f64,
     ) -> bool {
+        let help = &mut menu.help;
         let on_close = event != SurfaceEvent::Leave && self.close_help(x, y);
-        let mut changed = menu.help.close_hover != on_close;
-        menu.help.close_hover = on_close;
         let (x, y) = (x * self.surface_width, y * self.surface_height);
-        let right = self.x + self.w;
-        let pointer =
-            (event != SurfaceEvent::Leave && (right - 10. ..right).contains(&x)).then_some(y);
-        changed |= menu.help.track_pointer != pointer;
-        menu.help.track_pointer = pointer;
+        let right = self.x + self.w - help.frame;
+        let track = event != SurfaceEvent::Leave && (right - 14. ..right - 5.).contains(&x);
+        let bar = track.then(|| self.scrollbar(help)).flatten();
+        let hot = bar
+            .as_ref()
+            .is_some_and(|b| (b.top..b.top + b.size).contains(&y));
+        let changed = help.close_hover != on_close || help.track_hover != hot;
+        help.close_hover = on_close;
+        help.track_hover = hot;
+        let title = self.top + self.rows_top;
         match event {
-            SurfaceEvent::Down
-                if !on_close
-                    && (self.x..right).contains(&x)
-                    && (self.top..self.top + self.rows_top).contains(&y) =>
-            {
-                menu.help.drag = Some(Drag::Title {
-                    x: x - self.x,
-                    y: y - self.top,
-                });
-            }
-            SurfaceEvent::Down if (right - 10. ..right).contains(&x) => {
-                if let Some(bar) = self.scrollbar(menu)
-                    && (bar.start..self.h).contains(&y)
-                {
-                    let grab = if (bar.top..bar.top + bar.size).contains(&y) {
+            SurfaceEvent::Down if !on_close => {
+                if let Some(grab) = Grab::new(self.rect(), x, y, self.rows_top) {
+                    if grab.is_title() {
+                        if help.last_click.take().is_some_and(|(t, px, py)| {
+                            t.elapsed() < Duration::from_millis(400)
+                                && (x - px).abs() < 5.
+                                && (y - py).abs() < 5.
+                        }) {
+                            let (w, h) = self.bounds();
+                            if self.w == w && self.h - self.top == h {
+                                help.rect = help.restore.take();
+                            } else {
+                                help.restore = Some(self.rect());
+                                help.rect = Some(Rect { x: 0., y: 0., w, h });
+                            }
+                            help.drag = None;
+                            return true;
+                        }
+                        help.last_click = Some((Instant::now(), x, y));
+                    }
+                    help.drag = Some(Drag::Frame(grab));
+                } else if let Some(bar) = bar.filter(|b| (b.start..self.h - 16.).contains(&y)) {
+                    help.drag = Some(Drag::Scrollbar(if hot {
                         y - bar.top
                     } else {
                         bar.size / 2.
-                    };
-                    menu.help.drag = Some(Drag::Scrollbar(grab));
+                    }));
+                } else if (self.x..right).contains(&x) && (title..self.h).contains(&y) {
+                    help.list_focus = y >= title + SEARCH;
+                    help.selected = false;
+                    if !help.list_focus && (right - 95. ..right - 66.).contains(&x) {
+                        help.query.clear();
+                        help.cursor = 0;
+                        help.scroll = 0.;
+                        menu.rows_cache = None;
+                    }
                 }
+                return true;
             }
-            SurfaceEvent::Move => {}
-            _ => menu.help.drag = None,
+            SurfaceEvent::Move => match help.drag {
+                Some(Drag::Frame(grab)) => {
+                    help.rect = Some(grab.moved(x, y, self.bounds()));
+                    return true;
+                }
+                Some(Drag::Scrollbar(grab)) => {
+                    if let Some(bar) = self.scrollbar(help) {
+                        help.scroll = ((y - bar.start - grab) / bar.step)
+                            .round()
+                            .clamp(0., bar.last);
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            _ => return help.drag.take().is_some() || changed,
         }
-        match menu.help.drag {
-            Some(Drag::Title {
-                x: grab_x,
-                y: grab_y,
-            }) => {
-                let position = (x - grab_x, y - grab_y);
-                menu.help.position = Some(position);
-                changed || position != (self.x, self.top)
-            }
-            Some(Drag::Scrollbar(grab)) => {
-                let Some(bar) = self.scrollbar(menu) else {
-                    return changed;
-                };
-                let index = ((y - bar.start - grab) / bar.step).round() as usize;
-                let old = menu.scroll;
-                menu.scroll = index.min(bar.last);
-                changed || menu.scroll != old
-            }
-            None => changed,
-        }
+        changed
     }
 }
 
@@ -268,115 +436,122 @@ struct Scrollbar {
     top: f64,
     size: f64,
     step: f64,
-    last: usize,
+    last: f64,
 }
 
-impl Canvas {
-    pub(super) fn help_dialog(&self, p: &Player, menu: &Menu, l: &Layout) -> Result<()> {
-        let colors = p.state.colors();
-        let right = l.x + l.w;
-        let table = l.top + l.rows_top;
-        let frame = title::WindowState {
-            active: true,
-            ..Default::default()
-        }
-        .frame(&p.lib.theme, false);
-        let inset = f64::from(frame.width);
-        let column = (l.w - 10.) / 2. - inset;
-        let left = l.x + inset;
-        let (grid, background) = match p.lib.theme.as_str() {
-            "macos" => (0xdcdcdc, 0xffffff),
-            "xp" => (0xd8d5c5, 0xffffff),
-            "light" => (0xe1e4e7, 0xffffff),
-            _ => (colors.splitter_border, colors.seek_row),
-        };
-        self.cr.save()?;
-        self.cr.rectangle(l.x, l.top, l.w, l.h - l.top);
-        self.cr.clip();
-        self.block(l.x, l.top, l.w, l.h - l.top, frame.color);
-        self.block(
-            left,
-            l.top,
-            l.w - 2. * inset,
-            l.h - l.top - inset,
-            background,
-        );
-        self.cr.save()?;
-        self.cr.translate(l.x, l.top);
-        self.dialog_title(&p.lib.theme, l.w, menu.help.close_hover)?;
-        self.cr.restore()?;
-        let text = if p.lib.theme == "dark" {
-            0xd8d8d8
-        } else {
-            colors.text
-        };
-        if p.lib.theme == "dark" {
-            self.block(l.x, table - 1., l.w, 1., grid);
-        }
-        for x in [left + column, left + 2. * column] {
-            self.block(x - 1., table, 1., l.h - table - inset, grid);
-        }
-        let rows = menu.rows_cache.as_ref().unwrap();
-        for (i, row) in rows.iter().skip(menu.scroll).take(l.capacity).enumerate() {
-            let y = table + ROW * i as f64;
-            self.block(left, y + ROW - 1., column * 2., 1., grid);
-            let (description, keys) = row.label.split_once("   ").unwrap_or((&row.label, ""));
-            self.layout.set_alignment(pango::Alignment::Center);
-            let mid = y + (ROW - 1.) / 2. - 1.;
-            self.text(keys, left + 6., mid, column - 13., 12., text);
-            self.layout.set_alignment(pango::Alignment::Left);
-            if p.lib.theme == "dark" {
-                self.emphasize_non_ascii(description);
-            }
-            self.text(
-                description,
-                left + column + 13.,
-                mid,
-                column - 27.,
-                12.,
-                text,
-            );
-            self.bold(false);
-        }
-        if let Some(bar) = l.scrollbar(menu) {
-            let hot = menu
-                .help
-                .track_pointer
-                .is_some_and(|y| (bar.top..bar.top + bar.size).contains(&y))
-                || matches!(menu.help.drag, Some(Drag::Scrollbar(_)));
-            if p.lib.theme == "dark" {
-                self.color_alpha(0xffffff, if hot { 91 } else { 61 });
-            } else {
-                self.color_alpha(0, if hot { 112 } else { 71 });
-            }
-            self.scroll_thumb(right - inset - 10., bar.top, 8., bar.size, 4.)?;
-        }
-        self.cr.restore()?;
-        Ok(())
+#[cfg(test)]
+impl Layout {
+    pub(crate) fn help_fits(&self) -> bool {
+        self.x >= 0.
+            && self.top >= 0.
+            && self.x + self.w <= self.surface_width
+            && self.h <= self.surface_height
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{Action, Player};
+    use super::*;
+    use crate::Action;
 
     #[test]
-    fn detached_help_uses_the_theme_close_button() {
+    fn help_filters_and_uses_the_themed_close_button() {
         let dir = tempfile::tempdir().unwrap();
-        let mut player = Player::create("help_button", dir.path().into(), vec![]);
+        let mut p = Player::create("help_button", dir.path().into(), vec![]);
+        p.resize(1000, 650);
         for (theme, close, title) in [
-            ("dark", 498., 17.),
-            ("light", 498., 17.),
-            ("xp", 502., 17.),
-            ("macos", 17., 498.),
+            ("dark", 798., 197.),
+            ("light", 798., 197.),
+            ("xp", 802., 197.),
+            ("macos", 197., 798.),
         ] {
-            player.lib.theme = theme.into();
-            player.dispatch(Action::Help);
-            player.detached_help_frame().unwrap();
-            player.handle_action(Action::Pointer(title / 520., 14. / 420.));
-            assert_eq!(player.menu.panel, crate::menu::Panel::Help);
-            player.handle_action(Action::Pointer(close / 520., 14. / 420.));
-            assert_eq!(player.menu.panel, crate::menu::Panel::Closed);
+            p.lib.theme = theme.into();
+            p.dispatch(Action::Help);
+            assert!(p.text_input());
+            p.dispatch(Action::Text("字幕提前".into()));
+            assert_eq!(p.rows().len(), 1);
+            p.dispatch(Action::Key("Tab".into()));
+            assert!(!p.text_input());
+            p.dispatch(Action::Key("Ctrl+F".into()));
+            assert!(p.text_input());
+            p.dispatch(Action::Text("Ctrl+Shift+S".into()));
+            assert_eq!(p.rows().len(), 1);
+            assert!(p.rows()[0].label.contains("保存截图"));
+            p.dispatch(Action::Key("Ctrl+A".into()));
+            p.dispatch(Action::Key("Backspace".into()));
+            assert_eq!(p.rows().len(), 19);
+            p.dispatch(Action::Pointer(title / 1000., 59. / 650.));
+            assert!(p.state().help_open);
+            p.dispatch(Action::Pointer(close / 1000., 59. / 650.));
+            assert!(!p.state().help_open);
         }
+    }
+
+    #[test]
+    fn help_stays_inside_window_after_move_resize_and_zoom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Player::create("help_resize", dir.path().into(), vec![]);
+        p.resize(1000, 650);
+        p.dispatch(Action::Help);
+        let initial = Layout::new(&p).rect();
+        assert_eq!(
+            initial,
+            Rect {
+                x: 180.,
+                y: 45.,
+                w: 640.,
+                h: 560.
+            }
+        );
+        let drag = |p: &mut Player, from: (f64, f64), to: (f64, f64)| {
+            for (event, (x, y)) in [
+                (SurfaceEvent::Down, from),
+                (SurfaceEvent::Move, to),
+                (SurfaceEvent::Up, to),
+            ] {
+                p.dispatch(Action::Surface(event, x / 1000., y / 650.));
+                assert!(Layout::new(p).help_fits());
+            }
+        };
+        drag(&mut p, (300., 67.), (1300., 67.));
+        assert_eq!(Layout::new(&p).rect().x, 360.);
+        drag(&mut p, (997., 602.), (1400., 900.));
+        assert_eq!(
+            Layout::new(&p).rect(),
+            Rect {
+                x: 360.,
+                y: 45.,
+                w: 640.,
+                h: 605.
+            }
+        );
+        drag(&mut p, (362., 47.), (-1., -1.));
+        assert_eq!(
+            Layout::new(&p).rect(),
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: 1000.,
+                h: 650.
+            }
+        );
+        drag(&mut p, (1., 1.), (990., 630.));
+        assert_eq!(
+            Layout::new(&p).rect(),
+            Rect {
+                x: 600.,
+                y: 370.,
+                w: 400.,
+                h: 280.
+            }
+        );
+        p.dispatch(Action::Key("Ctrl+0".into()));
+        assert_eq!(Layout::new(&p).rect(), initial);
+        p.dispatch(Action::Key("Ctrl+-".into()));
+        assert!(Layout::new(&p).w < initial.w);
+        p.dispatch(Action::Key("Ctrl++".into()));
+        assert_eq!(Layout::new(&p).rect(), initial);
+        p.resize(540, 220);
+        assert!(Layout::new(&p).help_fits());
     }
 }

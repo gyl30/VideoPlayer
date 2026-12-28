@@ -1,6 +1,46 @@
 use crate::{Icon, State};
 use serde::{Deserialize, Serialize};
 
+/// 控制栏独立于菜单背景。渐变沿整个 96px 面板连续绘制。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlsStyle {
+    pub top: u32,
+    pub bottom: u32,
+    pub edge: u32,
+    pub hover: u32,
+    pub percent: u32,
+    pub fill: u32,
+    pub handle: u32,
+    pub boost: u32,
+}
+
+impl ControlsStyle {
+    pub fn for_theme(theme: &str) -> Self {
+        let colors = crate::Colors::for_theme(theme);
+        let (top, bottom) = if theme == "macos" {
+            (0xd6d6d6, 0xb0b0b0)
+        } else {
+            (colors.background, colors.background)
+        };
+        let (edge, hover, percent, fill, boost) = match theme {
+            "light" => (0xe1e4e7, 0xe9ebee, 0x303b45, 0x07843f, 0xa85f00),
+            "xp" => (0xaca899, 0xfbfaf5, 0x212121, 0x21a121, 0xa85f00),
+            "macos" => (0x6f6f6f, 0xfafafa, 0x242424, 0x5aa0e4, 0x9a5b00),
+            _ => (0x2a3038, 0x333b45, 0xdae2ec, 0x41da98, 0xe5a83b),
+        };
+        Self {
+            top,
+            bottom,
+            edge,
+            hover,
+            percent,
+            fill,
+            boost,
+            handle: if theme == "light" { fill } else { 0xffffff },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Control {
     Stop,
@@ -13,13 +53,11 @@ pub enum Control {
     Next,
     Open,
     Playlist,
-    Menu,
-    Fullscreen,
 }
 use Control::*;
-pub const TOOLS: [Control; 3] = [Stop, Speed, Mute];
-pub const TRANSPORT: [Control; 5] = [Previous, Back, Toggle, Forward, Next];
-pub const WINDOW: [Control; 4] = [Open, Playlist, Menu, Fullscreen];
+pub const TOOLS: [Control; 1] = [Mute];
+pub const TRANSPORT: [Control; 7] = [Stop, Previous, Back, Toggle, Forward, Next, Speed];
+pub const WINDOW: [Control; 2] = [Open, Playlist];
 pub const GROUPS: [&[Control]; 3] = [&TOOLS, &TRANSPORT, &WINDOW];
 pub fn controls() -> impl Iterator<Item = Control> {
     GROUPS.into_iter().flatten().copied()
@@ -27,8 +65,10 @@ pub fn controls() -> impl Iterator<Item = Control> {
 impl Control {
     pub const fn icon_size(self) -> u32 {
         match self {
-            Back | Toggle | Forward => 24,
-            _ => 20,
+            Speed => 14,
+            Back | Forward => 26,
+            Toggle => 30,
+            _ => 22,
         }
     }
 
@@ -36,19 +76,25 @@ impl Control {
         match self {
             Stop | Previous | Back | Forward | Next => 38,
             Speed => 58,
-            Mute => 32,
-            Toggle => 52,
-            Open | Playlist | Menu | Fullscreen => 40,
+            Mute => 34,
+            Toggle => 48,
+            Open | Playlist => 38,
+        }
+    }
+    pub const fn height(self) -> u32 {
+        match self {
+            Toggle => 48,
+            Mute => 36,
+            _ => 38,
         }
     }
     pub fn enabled(self, s: &State) -> bool {
-        if s.help_open {
+        if s.modal {
             return false;
         }
         match self {
             Previous => s.can_previous,
             Next => s.can_next,
-            Fullscreen => s.video || s.fullscreen,
             _ => true,
         }
     }
@@ -68,9 +114,6 @@ impl Control {
             Open => "打开媒体",
             Playlist if s.playlist_open => "隐藏播放列表",
             Playlist => "显示播放列表",
-            Menu => "更多",
-            Fullscreen if s.fullscreen => "退出全屏",
-            Fullscreen => "全屏",
         }
     }
     pub fn tooltip(self, s: &State) -> String {
@@ -81,6 +124,9 @@ impl Control {
         }
     }
     pub fn icon(self, s: &State) -> Option<Icon> {
+        (self != Speed).then(|| self.glyph(s))
+    }
+    pub fn glyph(self, s: &State) -> Icon {
         let colors = s.colors();
         let color = if !self.enabled(s) {
             colors.disabled
@@ -90,18 +136,12 @@ impl Control {
                 "xp" => 0x245edc,
                 _ => colors.accent,
             }
-        } else if self == Toggle {
-            if s.theme == "macos" {
-                0x10233f
-            } else {
-                colors.on_accent
-            }
         } else {
             match s.theme.as_str() {
                 "light" => 0x3c4043,
                 "xp" => 0x245edc,
                 "macos" => 0x333333,
-                _ => colors.text,
+                _ => 0xf2f2f2,
             }
         };
         macro_rules! svg {
@@ -111,7 +151,7 @@ impl Control {
         }
         let source = match self {
             Stop => svg!("stop"),
-            Speed => return None,
+            Speed => svg!("chevron"),
             Mute if s.muted || s.volume == 0 => svg!("volume-mute"),
             Mute if s.volume < 50 => svg!("volume-down"),
             Mute => svg!("volume-up"),
@@ -123,10 +163,7 @@ impl Control {
             Next => svg!("next"),
             Open => svg!("open-media"),
             Playlist => svg!("playlist"),
-            Menu => svg!("more"),
-            Fullscreen if s.fullscreen => svg!("fullscreen-exit"),
-            Fullscreen => svg!("fullscreen-enter"),
         };
-        Some(Icon { source, color })
+        Icon { source, color }
     }
 }

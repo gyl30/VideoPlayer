@@ -81,8 +81,6 @@ impl From<Control> for Action {
             Control::Mute => Self::Mute,
             Control::Speed => Self::Speed,
             Control::Playlist => Self::Playlist,
-            Control::Menu => Self::Menu,
-            Control::Fullscreen => Self::Fullscreen,
         }
     }
 }

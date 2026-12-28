@@ -33,7 +33,7 @@ impl WindowState {
             "light" => (1, 0xc4c8cc),
             "xp" => (4, if self.active { 0x0855dd } else { 0x7a96df }),
             "macos" => (1, 0x6f6f6f),
-            _ => (0, 0x1f1f1f),
+            _ => (0, 0x191c21),
         };
         WindowFrame {
             width: if fullscreen || self.maximized {
@@ -214,7 +214,7 @@ impl Style {
             "light" => (0xffffff, 0x1a1a1a, 0xe1e4e7, 0xe9ebee, 0xdcdfe3),
             "xp" => (0x0a5ad8, 0xffffff, 0x0640ae, 0x3276ed, 0x0635a2),
             "macos" => (0xd2d2d2, 0x1a1a1a, 0x6f6f6f, 0xbababa, 0xaeaeae),
-            _ => (0x1f1f1f, 0xf5f5f5, 0x2a2a2a, 0x2a2a2a, 0x303030),
+            _ => (0x191c21, 0xf5f5f5, 0x2a3038, 0x2a3038, 0x383f49),
         };
         Self {
             background,

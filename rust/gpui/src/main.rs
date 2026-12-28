@@ -11,33 +11,16 @@ use player_core::{
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
-fn track(value: f32, colors: ui::Colors, boost: Option<f32>) -> impl IntoElement {
-    let seek = boost.is_none();
+fn track(value: f32, colors: ui::Colors, volume: Option<(u32, u32)>) -> impl IntoElement {
+    let seek = volume.is_none();
+    let (fill, handle) = volume.unwrap_or((colors.accent, 0xffffff));
     let radius = if seek { 7. } else { 5. };
     div()
         .w_full()
         .h(px(4.))
         .rounded_md()
         .bg(rgb(colors.slider_groove))
-        .child(
-            div()
-                .w(relative(value))
-                .h_full()
-                .rounded_md()
-                .bg(rgb(colors.accent)),
-        )
-        .when_some(boost.filter(|b| *b > 0.), |d, b| {
-            d.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .h_full()
-                    .w(relative(b))
-                    .rounded_md()
-                    .bg(rgb(colors.warning)),
-            )
-        })
+        .child(div().w(relative(value)).h_full().rounded_md().bg(rgb(fill)))
         .child(
             div()
                 .absolute()
@@ -46,7 +29,10 @@ fn track(value: f32, colors: ui::Colors, boost: Option<f32>) -> impl IntoElement
                 .top(px(2. - radius))
                 .size(px(2. * radius))
                 .rounded_full()
-                .bg(rgb(0xffffff))
+                .bg(rgb(handle))
+                .when(!seek, |d| {
+                    d.group_hover("volume", |s| s.size(px(13.)).top(px(-4.5)).ml(px(-6.5)))
+                })
                 .when(seek, |d| d.border_2().border_color(rgb(colors.accent))),
         )
 }
@@ -228,7 +214,7 @@ impl Viewer {
         }
         let state = self.player.state();
         if state.fullscreen
-            && !state.controls
+            && !state.cursor_visible
             && window.is_window_active()
             && cx.is_cursor_visible()
         {
@@ -279,9 +265,10 @@ impl Viewer {
         self.player.dispatch(Action::Key(key));
     }
 
-    fn controls(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, width: u32, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.player.state().clone();
-        let (bg, fg, accent, hover) = player_core::palette(&state.theme);
+        let (_, fg, accent, hover) = player_core::palette(&state.theme);
+        let style = state.controls_style();
         let timeline = state.timeline.clone();
         let marks = gpui::canvas(
             |_, _, _| (),
@@ -359,11 +346,8 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .w(px(c.width() as f32))
-                .h(px(36.))
+                .h(px(c.height() as f32))
                 .rounded_md()
-                .when(c == Control::Toggle, |d| {
-                    d.bg(rgb(if enabled { accent } else { hover }))
-                })
                 .when(c == Control::Playlist && state.playlist_open, |d| {
                     d.bg(rgb(hover))
                 })
@@ -373,7 +357,7 @@ impl Viewer {
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
                 .when(enabled, |d| {
                     d.cursor_pointer()
-                        .when(c != Control::Toggle, |d| d.hover(|d| d.bg(rgb(hover))))
+                        .hover(|d| d.bg(rgb(style.hover)))
                         .on_click(cx.listener(move |this, _, _, _| this.player.dispatch(c.into())))
                 });
             if let Some(icon) = c.icon(&state) {
@@ -388,16 +372,17 @@ impl Viewer {
                 });
                 el = el.child(img(image.clone()).size(px(size as f32)));
             } else {
-                el = el.child(state.rate.clone());
+                el = el.child(state.rate_label());
             }
             el
         };
         let row = || div().flex().items_center().gap(px(ui::layout::GAP as f32));
         let vol = state.volume;
         let level = state.slider_volume() as f32 / 100.;
-        let boost = state.volume_boost() as f32;
+        let volume_width = ui::layout::volume_width(width);
         let mut volume = div()
             .id("volume")
+            .group("volume")
             .role(gpui::Role::Slider)
             .aria_label("音量")
             .aria_numeric_value(vol.into())
@@ -406,8 +391,8 @@ impl Viewer {
             .aria_numeric_value_step(5.)
             .flex()
             .items_center()
-            .w(px(ui::layout::VOLUME_WIDTH as f32))
-            .h(px(24.))
+            .w(px(volume_width as f32))
+            .h(px(32.))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| Tip(format!("{vol}%"))).into())
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
@@ -416,12 +401,11 @@ impl Viewer {
                 this.player
                     .dispatch(Action::VolumeStep(f32::from(delta) as f64));
             }))
-            .child(
-                div()
-                    .mx(px(5.))
-                    .flex_1()
-                    .child(track(level, state.colors(), Some(boost))),
-            )
+            .child(div().mx(px(7.)).flex_1().child(track(
+                level,
+                state.colors(),
+                Some((state.volume_fill(), state.volume_handle())),
+            )))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
@@ -472,10 +456,22 @@ impl Viewer {
                 this.player.dispatch(Action::ControlsHover(*hovered))
             }))
             .justify_between()
-            .pb(px(17.))
+            .pb(px(11.))
             .h(px(BAR))
             .text_size(px(13.))
-            .bg(rgb(bg))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgb(style.top), 0.),
+                gpui::linear_color_stop(rgb(style.bottom), 1.),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(rgb(style.edge)),
+            )
             .text_color(rgb(fg))
             .child(
                 div()
@@ -483,7 +479,6 @@ impl Viewer {
                     .items_center()
                     .px(px(ui::layout::PADDING as f32))
                     .h(px(28.))
-                    .bg(rgb(state.colors().seek_row))
                     .child(div().w(px(72.)).child(elapsed.to_owned()))
                     .child(seek)
                     .child(div().w(px(72.)).text_right().child(total.to_owned())),
@@ -491,17 +486,31 @@ impl Viewer {
             .child(
                 row()
                     .px(px(ui::layout::TOOL_PADDING as f32))
+                    .child(row().flex_1().children(ui::TOOLS.map(&mut button)).when(
+                        !state.compact,
+                        |d| {
+                            d.child(volume).child(
+                                div()
+                                    .text_center()
+                                    .text_color(rgb(state.volume_text_color()))
+                                    .w(px(42.))
+                                    .child(format!("{vol}%")),
+                            )
+                        },
+                    ))
                     .child(
-                        row()
-                            .flex_1()
-                            .children(ui::TOOLS.map(&mut button))
-                            .when(!state.compact, |d| d.child(volume)),
+                        div().flex().items_center().pl(px(10.)).children(
+                            ui::TRANSPORT
+                                .into_iter()
+                                .zip(ui::layout::transport_gaps(width))
+                                .map(|(c, gap)| button(c).ml(px(gap as f32))),
+                        ),
                     )
-                    .child(row().children(ui::TRANSPORT.map(&mut button)))
                     .child(
                         row()
                             .flex_1()
                             .justify_end()
+                            .gap(px(6.))
                             .children(ui::WINDOW.map(&mut button)),
                     ),
             )
@@ -511,7 +520,9 @@ impl Viewer {
             Some(Drag::Seek) => self
                 .player
                 .dispatch(Action::Scrub(self.fraction(x, window))),
-            Some(Drag::Volume) => self.set_volume(x - px(self.window_frame(window).width as f32)),
+            Some(Drag::Volume) => {
+                self.set_volume(x - px(self.window_frame(window).width as f32), window)
+            }
             None => {}
         }
     }
@@ -528,13 +539,11 @@ impl Viewer {
         }
     }
 
-    fn set_volume(&mut self, x: gpui::Pixels) {
-        let start = (ui::layout::TOOL_PADDING
-            + ui::layout::group_width(&ui::TOOLS)
-            + ui::layout::GAP) as f32;
+    fn set_volume(&mut self, x: gpui::Pixels, window: &Window) {
+        let width = ui::layout::volume_width(self.content_width(window) as u32);
         let value = ui::layout::volume_at(
-            f64::from(f32::from(x) - start),
-            ui::layout::VOLUME_WIDTH.into(),
+            f64::from(f32::from(x) - ui::layout::VOLUME_LEFT as f32),
+            width.into(),
         );
         self.player.dispatch(Action::Volume(value));
     }
@@ -640,7 +649,9 @@ impl Render for Viewer {
                     .px(inset)
                     .pb(inset)
                     .child(video)
-                    .when(controls, |root| root.child(self.controls(cx))),
+                    .when(controls, |root| {
+                        root.child(self.controls(self.content_width(window) as u32, cx))
+                    }),
             )
     }
 }

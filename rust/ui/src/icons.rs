@@ -61,7 +61,7 @@ impl Icon {
     }
 }
 
-pub(crate) fn render(svg: &str, size: u32) -> tiny_skia::Pixmap {
+pub fn render(svg: &str, size: u32) -> tiny_skia::Pixmap {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("仓库 SVG 无效");
     let mut pix = tiny_skia::Pixmap::new(size, size).expect("图标尺寸无效");
     let scale = size as f32 / tree.size().width();

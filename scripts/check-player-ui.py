@@ -21,16 +21,9 @@ service, interface = common["SERVICE"], common["PLAYER"]
 frontends = "gpui gtk4 egui slint cxx-qt iced dioxus tauri makepad floem xilem".split()
 
 
-# 1000×650 下控制栏的点击位置。Qt 将静音和音量条放在左侧，停止和倍速移到播放键两侧。
+# 在 1000×650 下用同一组 Qt 坐标验证各前端。
 def control_x(name, button):
-    qt, rust = {
-        "mute": (30, 123),
-        "volume": (96, 180),
-        "stop": (331, 23),
-        "rate": (669, 76),
-        "playlist": (970, 885),
-    }[button]
-    return qt if name == "cpp" else rust
+    return {"mute": 30, "volume": 96, "stop": 331, "rate": 669, "playlist": 970}[button]
 
 
 def xdo(*args):
@@ -129,15 +122,12 @@ def open_help(win):
 
 
 def open_playback_menu(name, win):
-    if name == "cpp":
-        xdo("mousemove", "--window", win.id, 712, 103, "click", 3, "sleep", ".2")
-    else:
-        xdo("mousemove", "--window", win.id, 931, 615, "sleep", ".2", "click", 1)
+    xdo("mousemove", "--window", win.id, 712, 103, "click", 3, "sleep", ".2")
 
 
 def playback_menu_visible(name, image):
     # 取菜单内侧空白处，避开快捷键文字和子菜单箭头。
-    return max(image.getpixel((745 if name == "cpp" else 945, 300))) < 60
+    return max(image.getpixel((745, 300))) < 60
 
 
 def check_panels(name, win, props, snap):
@@ -147,11 +137,7 @@ def check_panels(name, win, props, snap):
     def dialog_visible(image):
         return max(image.getpixel((555, 300))) < 55 and min(image.getpixel((875, 470))) > 120
 
-    # Qt 的搜索框固定在分组列表上方，Rust 前端仍使用原来的表格。
-    if name == "cpp":
-        bar_x, track, start, after_wheel, length = 810, range(140, 590), 143, 175, 248
-    else:
-        bar_x, track, start, after_wheel, length = 755, range(160, 532), 163, 225, 224
+    bar_x, track, start, after_wheel, length = 810, range(140, 590), 143, 175, 248
 
     def check_thumb(image, top):
         rows = [y for y in track if min(image.getpixel((bar_x, y))) > 55]
@@ -225,7 +211,7 @@ def check_tree_scroll(name, win, props, status, clips, snap):
 def check_help_window(name, win, props, snap):
     open_help(win)
     wait(lambda: snap("help-center"), lambda im: max(im.getpixel((550, 300))) < 55)
-    title_y = 67 if name == "cpp" else 139
+    title_y = 67
     xdo("mousemove", "--window", win.id, 403, title_y, "sleep", ".2", "mousedown", 1, "sleep", ".25")
     for x in [433, 473, 523]:
         xdo("mousemove", "--window", win.id, x, title_y, "sleep", ".13")
@@ -233,7 +219,7 @@ def check_help_window(name, win, props, snap):
     moved = wait(lambda: snap("help-moved"),
                  lambda im: min(im.getpixel((290, 360))) > 100 and max(im.getpixel((840, 360))) < 60)
     edges = [x for x in range(1000) if max(moved.getpixel((x, 360))) < 60]
-    left, right = (300, 939) if name == "cpp" else (360, 879)
+    left, right = 300, 939
     check(edges and abs(edges[0] - left) <= 2 and abs(edges[-1] - right) <= 2,
           f"{name} 拖动帮助窗口后边界错误 {edges[:1]} {edges[-1:]}")
     xdo("key", "alt+F4")
@@ -407,10 +393,7 @@ def check_interaction(name, win, player, props, status, snap):
     after = snap("help-next")
     table = (260, 170, 735, 500)
     changed = ImageChops.difference(before.crop(table), after.crop(table)).getbbox()
-    if name == "cpp":
-        check(changed, "搜索框聚焦时 PageDown 未滚动快捷键列表")
-    else:
-        check(not changed, f"{name} PageDown 改变了无焦点帮助表")
+    check(changed, f"{name} 搜索框聚焦时 PageDown 未滚动快捷键列表")
     player.Next()
     sleep(.25)
     paused()
@@ -635,19 +618,19 @@ def capture(folder, name, screen, bus, clips, mode=None):
         xdo("key", "f")
         wait(lambda: bool(props.Get("org.mpris.MediaPlayer2", "Fullscreen")))
         sleep(.7)
-        if qt:
-            check(not controls_visible(snap("full-entry", True)), "Qt 进入全屏时控制栏不应显示")
-            xdo("mousemove", 640, 320)
-            xdo("key", "Up")
-            check(not controls_visible(snap("full-center", True)), "Qt 画面中央移动和快捷键不应唤出底栏")
+        check(not controls_visible(snap("full-entry", True)), f"{name} 进入全屏时控制栏不应显示")
+        xdo("mousemove", 640, 320)
+        xdo("key", "Up")
+        check(not controls_visible(snap("full-center", True)), f"{name} 画面中央移动和快捷键不应唤出底栏")
         xdo("mousemove", 640, 877)
         snap("full", True)
         sleep(3.5)
         idle = snap("hover", True)
         visible = controls_visible(idle)
         xdo("mousemove", 640, 320)
-        sleep(.25 if qt else 3.5)
+        sleep(.25)
         hidden = not controls_visible(snap("hidden", True))
+        check(visible and hidden, f"{name} 底栏悬停或移开后隐藏异常")
         print(name, "停留时可见", visible, "移开后隐藏", hidden, flush=True)
         xdo("key", "Escape")
         wait(lambda: not props.Get("org.mpris.MediaPlayer2", "Fullscreen"))

@@ -18,6 +18,8 @@ use player_core::{
 };
 use std::time::Duration;
 
+const WINDOW_SIZE: (u16, u16) = (1080, 680);
+const INITIAL_SIZE: Size = Size::new(WINDOW_SIZE.0 as f32, WINDOW_SIZE.1 as f32);
 const BAR: f32 = ui::layout::BAR_HEIGHT as f32;
 
 fn rgb(color: u32) -> iced::Color {
@@ -153,7 +155,7 @@ impl Viewer {
             window: None,
             frame: None,
             icons: Default::default(),
-            size: Size::new(1000., 650.),
+            size: INITIAL_SIZE,
             cursor: Point::ORIGIN,
             clicks: Default::default(),
             wayland: false,
@@ -252,7 +254,12 @@ impl Viewer {
             }
             Message::Backend(wayland, xid) => {
                 self.wayland = wayland;
-                self.player.attach_winit_window(xid);
+                self.player
+                    .attach_x11_window_with_size(xid, Some(WINDOW_SIZE));
+                #[cfg(target_os = "linux")]
+                if let Some(id) = xid {
+                    self.player.watch_winit_buttons(id);
+                }
             }
             Message::Resize(size) => {
                 self.size = size;
@@ -385,7 +392,11 @@ impl Viewer {
         };
         let video = mouse_area(picture).on_exit(Message::Surface(SurfaceEvent::Leave, None));
         if !state.controls {
-            return stack![video.interaction(mouse::Interaction::Hidden)].into();
+            return if state.cursor_visible {
+                video.into()
+            } else {
+                video.interaction(mouse::Interaction::Hidden).into()
+            };
         }
 
         let (elapsed, duration) = state.times();
@@ -434,40 +445,43 @@ impl Viewer {
             })
             .on_exit(Message::Send(Action::Leave));
         let control = |c: Control| {
-            let child: Element<_> = match c.icon(state) {
-                Some(icon) => {
-                    let size = c.icon_size();
-                    let handle = self
-                        .icons
-                        .borrow_mut()
-                        .entry(icon)
-                        .or_insert_with(|| image::Handle::from_rgba(size, size, icon.rgba(size)))
-                        .clone();
-                    image(handle).width(size as f32).height(size as f32).into()
-                }
-                None => text(&state.rate).size(13).into(),
+            let size = c.icon_size();
+            let icon = c.glyph(state);
+            let handle = self
+                .icons
+                .borrow_mut()
+                .entry(icon)
+                .or_insert_with(|| image::Handle::from_rgba(size, size, icon.rgba(size)))
+                .clone();
+            let image = image(handle).width(size as f32).height(size as f32);
+            let child: Element<_> = if c == Control::Speed {
+                row![text(&state.rate).size(13), image]
+                    .spacing(2)
+                    .align_y(iced::Alignment::Center)
+                    .into()
+            } else {
+                image.into()
             };
-            let button = button(container(child).center_x(c.width() as f32).center_y(36))
-                .padding(0)
-                .style(move |theme, status| {
-                    let mut style = if c == Control::Toggle && c.enabled(state) {
-                        button::primary(theme, status)
-                    } else {
-                        button::text(theme, status)
-                    };
-                    style.border = style.border.rounded(7.);
-                    if (c == Control::Playlist && state.playlist_open)
-                        || (c != Control::Toggle
-                            && matches!(status, button::Status::Hovered | button::Status::Pressed))
-                    {
-                        style.background = Some(rgb(state.colors().selected).into());
-                    }
-                    if state.focus == Some(c) {
-                        style.border = style.border.color(theme.palette().primary).width(2.);
-                    }
-                    style
-                })
-                .on_press_maybe(c.enabled(state).then_some(Message::Send(c.into())));
+            let button = button(
+                container(child)
+                    .center_x(c.width() as f32)
+                    .center_y(c.height() as f32),
+            )
+            .padding(0)
+            .style(move |theme, status| {
+                let mut style = button::text(theme, status);
+                style.border = style.border.rounded(7.);
+                if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    style.background = Some(rgb(state.controls_style().hover).into());
+                } else if c == Control::Playlist && state.playlist_open {
+                    style.background = Some(rgb(state.colors().selected).into());
+                }
+                if state.focus == Some(c) {
+                    style.border = style.border.color(theme.palette().primary).width(2.);
+                }
+                style
+            })
+            .on_press_maybe(c.enabled(state).then_some(Message::Send(c.into())));
             tooltip(
                 button,
                 text(c.tooltip(state)).size(13),
@@ -481,22 +495,43 @@ impl Viewer {
                 .spacing(ui::layout::GAP as f32)
                 .align_y(iced::Center)
         };
+        let width = self.content_width() as u32;
         let mut tools = group(&ui::TOOLS);
         if !state.compact {
-            tools = tools.push(
-                tooltip(
-                    volume::meter(state),
-                    text(format!("音量 {}%", state.volume)),
-                    tooltip::Position::Top,
+            tools = tools
+                .push(
+                    tooltip(
+                        volume::meter(state, ui::layout::volume_width(width)),
+                        text(format!("音量 {}%", state.volume)),
+                        tooltip::Position::Top,
+                    )
+                    .style(container::rounded_box),
                 )
-                .style(container::rounded_box),
-            );
+                .push(
+                    text(format!("{}%", state.volume))
+                        .size(12)
+                        .color(rgb(state.volume_text_color()))
+                        .width(42)
+                        .align_x(iced::Center),
+                );
+        }
+        let mut transport = iced::widget::Row::new()
+            .align_y(iced::Center)
+            .push(iced::widget::Space::new().width(10));
+        for (button, gap) in ui::TRANSPORT
+            .into_iter()
+            .zip(ui::layout::transport_gaps(width))
+        {
+            transport = transport
+                .push(iced::widget::Space::new().width(gap as f32))
+                .push(control(button));
         }
         let controls = row![
             container(tools).width(Fill),
-            group(&ui::TRANSPORT),
-            container(group(&ui::WINDOW)).align_right(Fill)
-        ];
+            transport,
+            container(group(&ui::WINDOW).spacing(6)).align_right(Fill)
+        ]
+        .align_y(iced::Center);
         let timeline = row![
             text(elapsed).size(12).width(72),
             seek,
@@ -504,13 +539,16 @@ impl Viewer {
         ]
         .height(28)
         .align_y(iced::Center);
-        let timeline = container(timeline)
-            .padding([0, ui::layout::PADDING as u16])
-            .style(move |_| container::background(rgb(state.colors().seek_row)));
+        let timeline = container(timeline).padding([0, ui::layout::PADDING as u16]);
+        let style = state.controls_style();
+        let background = iced::gradient::Linear::new(iced::Degrees(180.))
+            .add_stop(0., rgb(style.edge))
+            .add_stop(1. / BAR, rgb(style.top))
+            .add_stop(1., rgb(style.bottom));
         let controls = container(controls).padding([0, ui::layout::TOOL_PADDING as u16]);
         let bar = mouse_area(
-            container(column![timeline, controls].spacing(15).height(BAR))
-                .style(|theme: &Theme| container::background(theme.palette().background)),
+            container(column![timeline, controls].spacing(9).height(BAR))
+                .style(move |_| container::background(background)),
         )
         .on_enter(Message::Send(Action::ControlsHover(true)))
         .on_exit(Message::Send(Action::ControlsHover(false)));
@@ -561,7 +599,7 @@ fn main() -> iced::Result {
         .window(window::Settings {
             exit_on_close_request: false,
             decorations: false,
-            size: Size::new(1000., 650.),
+            size: INITIAL_SIZE,
             min_size: Some(Size::new(
                 ui::layout::MIN_WIDTH as f32,
                 ui::layout::MIN_HEIGHT as f32,

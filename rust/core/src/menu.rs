@@ -1,4 +1,4 @@
-mod editor;
+pub(crate) mod editor;
 mod navigation;
 mod popup;
 use crate::{
@@ -13,7 +13,6 @@ pub(crate) use navigation::Menu;
 pub enum Panel {
     #[default]
     Closed,
-    OpenMedia,
     Main,
     List,
     Speed,
@@ -41,21 +40,24 @@ pub(crate) struct ListTool {
     pub label: &'static str,
     pub panel: Panel,
     pub icon: player_ui::PlaylistIcon,
-    pub slot_from_right: u8,
+    pub inset: u32,
+    pub width: u32,
 }
 
 pub(crate) const LIST_TOOLS: [ListTool; 2] = [
     ListTool {
         label: "管理播放列表",
-        panel: Manage,
+        panel: Organize,
         icon: player_ui::PlaylistIcon::Manage,
-        slot_from_right: 0,
+        inset: 84,
+        width: 72,
     },
     ListTool {
         label: "新建播放列表",
         panel: Name(None),
         icon: player_ui::PlaylistIcon::Add,
-        slot_from_right: 1,
+        inset: 122,
+        width: 32,
     },
 ];
 impl Panel {
@@ -157,7 +159,7 @@ impl Player {
             .to_ascii_lowercase()
             .replace("control+", "ctrl+")
             .replace("arrow", "");
-        if self.text_input() {
+        if matches!(self.menu.panel, Name(_)) {
             match key.as_str() {
                 "ctrl+a" => self.menu.select_name = true,
                 "end" | "right" => self.menu.select_name = false,
@@ -222,6 +224,15 @@ impl Player {
         }
     }
     pub(crate) fn click(&mut self, x: f64, y: f64) {
+        if self.info
+            && self.has_video()
+            && matches!(self.menu.panel, Closed | List)
+            && view::Layout::new(self).close_info(self, x, y)
+        {
+            self.info = false;
+            self.dirty = true;
+            return;
+        }
         if self.menu.panel == Closed {
             if self.session.is_none()
                 && let Some(target) = view::OpenTarget::hit(self.size, x, y)
@@ -230,7 +241,7 @@ impl Player {
             }
             return;
         }
-        if self.text_input() {
+        if matches!(self.menu.panel, Name(_)) {
             if let Some(choice) = view::Layout::name_hit(self, x, y) {
                 self.pick(choice);
             }
@@ -375,6 +386,7 @@ impl Player {
                     .as_ref()
                     .is_some_and(|s| !s.chapters.is_empty()),
                 Show(Sub) => self.source_has_video(),
+                Do(Action::Fullscreen) => self.state.fullscreen || self.has_video(),
                 Do(Action::Screenshot | Action::Step(_)) => self.has_video(),
                 Show(Audio) => self
                     .session
@@ -409,21 +421,23 @@ impl Player {
         };
         match panel {
             Closed => {}
-            OpenMedia => {
-                add("打开文件", Do(Action::Open));
-                add("打开文件夹", Do(Action::Folder));
-            }
             Main => {
+                let fullscreen = if self.state.fullscreen {
+                    "退出全屏   F11"
+                } else {
+                    "全屏   F11"
+                };
+                add(fullscreen, Do(Action::Fullscreen));
                 add("截图   Ctrl+Shift+S", Do(Action::Screenshot));
                 add("播放顺序", Show(Order));
                 add("章节", Show(Chapters));
+                add("音轨", Show(Audio));
+                add("字幕", Show(Sub));
+                add("画面", Show(Picture));
                 add("媒体信息   Ctrl+I", Do(Action::Info));
                 add("仅音频", ToggleAudio);
                 add("硬件解码", Hardware);
                 add("窗口置顶   T", Do(Action::OnTop));
-                add("音轨", Show(Audio));
-                add("字幕", Show(Sub));
-                add("画面", Show(Picture));
                 add("界面风格", Show(Theme));
                 add("最近播放   Ctrl+H", Show(History));
                 add("快捷键说明   ?", Do(Action::Help));
@@ -589,8 +603,7 @@ impl Player {
             ListContext(i) => {
                 let id = self.lib.lists[i].id;
                 add("重命名播放列表", Show(Name(Some(i))));
-                add("打开文件到该播放列表", Pick(Picker::AppendFiles(id)));
-                add("打开文件夹到该播放列表", Pick(Picker::AppendFolder(id)));
+                add("添加媒体到该播放列表", Pick(Picker::Append(id)));
                 add("返回列表", Back);
             }
             Item(i) => {
@@ -612,17 +625,12 @@ impl Player {
             }
             ListActions(i) => {
                 let id = self.lib.lists[i].id;
-                add("添加文件…", Pick(Picker::AppendFiles(id)));
-                add("添加文件夹…", Pick(Picker::AppendFolder(id)));
+                add("添加媒体到该播放列表", Pick(Picker::Append(id)));
                 add("重命名播放列表", Show(Name(Some(i))));
                 add("返回列表管理", Back);
             }
             TransferTo(_, _) => {
-                let source = self
-                    .menu
-                    .editor
-                    .as_ref()
-                    .map_or(browsed.id, |edit| edit.source());
+                let source = browsed.id;
                 for list in &self.lib.lists {
                     if list.id != source {
                         add(&list.name, SendTo(list.id));
@@ -630,7 +638,7 @@ impl Player {
                 }
                 add("取消", Back);
             }
-            Organize => return self.menu.editor.as_ref().unwrap().rows(),
+            Organize => return self.editor_rows(),
             Manage => {
                 let i = source;
                 add("新建播放列表", Show(Name(None)));
@@ -657,7 +665,7 @@ impl Player {
                 add("确认删除列表，保留源文件", DropList(i))
             }
             Help => {
-                for line in player_ui::shortcuts::help() {
+                for line in player_ui::shortcuts::filtered_help(self.menu.help.query()) {
                     add(&line, Note)
                 }
             }
@@ -756,9 +764,6 @@ impl Player {
             Pick(picker) => self.choose(picker),
             SendTo(target) => {
                 let TransferTo(op, index) = from else { return };
-                if self.menu.editor.is_some() {
-                    return self.edit(editor::Edit::Transfer(op, target));
-                }
                 let paths = match index {
                     Some(i) => [self.lib.lists[browsed].files[i].clone()].into(),
                     None => self.marked_paths(browsed),
@@ -810,6 +815,10 @@ impl Player {
                     if name.is_empty() {
                         self.menu.panel = from;
                         return self.toast("名称不能为空");
+                    }
+                    if let Some(editor) = &mut self.menu.editor {
+                        editor.create_target(name);
+                        return self.back_panel();
                     }
                     if let Some(i) = index {
                         self.lib.lists[i].name = name

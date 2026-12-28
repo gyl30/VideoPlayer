@@ -146,6 +146,8 @@ fn controls_and_lists_persist() {
     p.dispatch(Action::Playlist);
     p.resize(1000, 540);
     p.dispatch(Action::Pointer(0.971, 29. / 540.));
+    assert_eq!(p.menu.panel, Panel::Organize);
+    p.dispatch(Action::Pointer(0.5, 340. / 540.));
     assert_eq!(p.menu.panel, Panel::Manage);
     p.dispatch(Action::Pointer(0.8, 0.11));
     assert!(p.text_input());
@@ -535,7 +537,7 @@ fn help_blocks_window_controls_but_keeps_desktop_playback_commands() {
 }
 
 #[test]
-fn menu_has_read_only_help_and_restores_parent_focus() {
+fn menu_has_searchable_help_and_restores_parent_focus() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Player::create("menu_check", dir.path().into(), vec![]);
     p.dispatch(Action::Menu);
@@ -554,14 +556,14 @@ fn menu_has_read_only_help_and_restores_parent_focus() {
     p.key("Space");
     assert_eq!(p.menu.panel, Panel::Help);
     assert!(p.dialog.is_none());
+    let first = p.frame().unwrap();
     p.key("PageDown");
-    assert_eq!(p.menu.scroll, 0);
-    p.dispatch(Action::Scroll(-1.));
-    assert!(p.menu.scroll > 0);
+    assert!(p.frame().unwrap().rgba != first.rgba);
+    p.key("PageUp");
+    assert!(p.frame().unwrap().rgba == first.rgba);
     p.key("Escape");
     p.dispatch(Action::OpenMenu);
-    assert_eq!(p.menu.panel, Panel::OpenMedia);
-    assert_eq!(p.rows().len(), 2);
+    assert!(p.browser.is_some());
 }
 
 #[test]
@@ -577,10 +579,17 @@ fn resize_and_wheel_keep_keyboard_focus_visible() {
     p.dispatch(Action::Scroll(1.));
     assert!((p.menu.scroll..p.menu.scroll + cap).contains(&p.menu.focus.unwrap()));
     p.key("Escape");
-    p.key("Tab");
-    assert_eq!(p.state.focus, Some(crate::Control::Stop));
-    p.key("Tab");
-    assert_eq!(p.state.focus, Some(crate::Control::Speed));
+    for button in [
+        crate::Control::Mute,
+        crate::Control::Stop,
+        crate::Control::Back,
+        crate::Control::Toggle,
+        crate::Control::Forward,
+        crate::Control::Speed,
+    ] {
+        p.key("Tab");
+        assert_eq!(p.state.focus, Some(button));
+    }
     p.key("Enter");
     assert_eq!(p.menu.panel, Panel::Speed);
 }
@@ -756,6 +765,17 @@ fn playlist_shortcuts_keep_playback_separate_from_selection() {
     assert_eq!(p.state.volume, volume + 5);
 }
 
+fn open_list_settings(p: &mut Player) {
+    keys(p, &["Home", "Enter"]);
+    let settings = p
+        .rows()
+        .iter()
+        .position(|row| row.label == "列表设置")
+        .unwrap();
+    p.dispatch(Action::ActivateRow(settings, "列表设置".into()));
+    assert_eq!(p.menu.panel, Panel::Manage);
+}
+
 #[test]
 fn append_targets_the_original_list_while_playing() {
     use crate::menu::Choice;
@@ -770,13 +790,12 @@ fn append_targets_the_original_list_while_playing() {
     p.lib.lists.push(library::List::new("目标".into()));
     let target = p.lib.lists[1].id;
     p.dispatch(Action::Playlist);
-    keys(&mut p, &["Home", "Enter", "End", "Right"]);
+    open_list_settings(&mut p);
+    keys(&mut p, &["End", "Right"]);
     assert_eq!(p.menu.panel, Panel::ListActions(1));
     let rows = p.rows();
-    let Choice::Pick(folder @ Picker::AppendFolder(_)) = rows[1].choice else {
-        panic!()
-    };
-    let Choice::Pick(files @ Picker::AppendFiles(_)) = rows[0].choice else {
+    assert_eq!(rows[0].label, "添加媒体到该播放列表");
+    let Choice::Pick(picker @ Picker::Append(_)) = rows[0].choice else {
         panic!()
     };
     keys(&mut p, &["Escape", "Escape", "Escape"]);
@@ -796,15 +815,15 @@ fn append_targets_the_original_list_while_playing() {
     p.lib.lists[1].name = "改名".into();
     p.lib.lists.swap(0, 1);
     p.lib.active = 1;
-    deliver(&mut p, folder, vec![media]);
-    deliver(&mut p, files, vec![b.clone(), file.clone()]);
+    deliver(&mut p, picker, vec![media]);
+    deliver(&mut p, picker, vec![b.clone(), file.clone()]);
     let saved = Library::load(dir);
     assert_eq!(saved.lists[0].id, target);
     assert_eq!(saved.lists[0].files, [a, b, file.clone()]);
     assert_eq!(saved.list().files, [file]);
     assert_eq!(saved.lists[0].selected, 0);
     p.lib.lists[0] = library::List::new("改名".into());
-    deliver(&mut p, files, vec![dir.join("playing.webm")]);
+    deliver(&mut p, picker, vec![dir.join("playing.webm")]);
     assert!(p.lib.lists[0].files.is_empty());
     assert!(p.state.paused && p.has_video());
     assert_eq!(p.state.title, "playing.webm");
@@ -846,11 +865,12 @@ fn copy_then_move_preserves_playback_and_tracks_the_destination() {
     assert_eq!(p.lib.lists[1].files, std::slice::from_ref(&a));
     assert_eq!(p.lib.list().files.len(), 3);
     assert_eq!(p.lib.active, 0);
+    open_list_settings(&mut p);
     keys(
         &mut p,
         &[
-            "Home", "Enter", "End", "Up", "Up", "Up", "Enter", "End", "Enter", "Up", "Up", "Enter",
-            "Home", "Down", "Down", "Down", "Enter", "Enter",
+            "End", "Up", "Up", "Up", "Enter", "End", "Enter", "Up", "Up", "Enter", "Home", "Down",
+            "Down", "Down", "Enter", "Enter",
         ],
     );
     assert_eq!(p.lib.active, 1);
@@ -905,7 +925,8 @@ fn browsing_lists_keeps_navigation_progress_and_eos_with_the_playing_list() {
     p.dispatch(Action::Toggle);
     p.seek(15.);
     p.dispatch(Action::Playlist);
-    keys(&mut p, &["Home", "Enter", "Enter"]);
+    open_list_settings(&mut p);
+    keys(&mut p, &["Enter"]);
     p.dispatch(Action::Text("浏览".into()));
     keys(&mut p, &["Enter"]);
     assert_eq!(p.lib.list().name, "浏览");
@@ -914,12 +935,12 @@ fn browsing_lists_keeps_navigation_progress_and_eos_with_the_playing_list() {
     // 浏览同一文件的另一份列表。切换和重排列表都不能改变正在播放的文件归属。
     p.lib.list_mut().files.push(a.clone());
     p.lib.list_mut().positions.insert(a.clone(), 26);
-    keys(&mut p, &["Home", "Enter", "Home", "Down", "Down", "Enter"]);
+    open_list_settings(&mut p);
+    keys(&mut p, &["Home", "Down", "Down", "Enter"]);
     assert_eq!(p.lib.active, 0);
-    keys(
-        &mut p,
-        &["End", "Enter", "Home", "Enter", "End", "Up", "Enter"],
-    );
+    keys(&mut p, &["End", "Enter"]);
+    open_list_settings(&mut p);
+    keys(&mut p, &["End", "Up", "Enter"]);
     assert_eq!(p.lib.active, 0);
     assert!(p.state.paused && p.has_video());
     p.save();
@@ -953,10 +974,8 @@ fn deleting_the_playing_list_rebinds_to_an_existing_copy() {
     other.files = vec![b, a.clone()];
     p.lib.lists.push(other);
     p.dispatch(Action::Playlist);
-    keys(
-        &mut p,
-        &["Home", "Enter", "End", "Up", "Up", "Enter", "Down", "Enter"],
-    );
+    open_list_settings(&mut p);
+    keys(&mut p, &["End", "Up", "Up", "Enter", "Down", "Enter"]);
     assert_eq!(p.lib.lists.len(), 1);
     assert_eq!(p.lib.list().files[p.lib.list().selected], a);
     assert!(p.has_video() && p.state.paused && p.state.can_previous);
@@ -1282,6 +1301,8 @@ fn check_paused_layout(extension: &str, subtitle: &str) {
     });
     p.dispatch(Action::Pause);
     p.dispatch(Action::Fullscreen);
+    assert!(!p.state.controls && bottom(&p).is_some_and(|y| y > 460));
+    p.dispatch(Action::Surface(player_ui::SurfaceEvent::Move, 0.5, 0.98));
     wait_for(&mut p, |p| bottom(p).is_some_and(|y| y < 444));
     p.dispatch(Action::Subtitles);
     wait_for(&mut p, |p| bottom(p).is_none());
@@ -1327,7 +1348,7 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
     std::fs::copy(&b, &extra).unwrap();
     let (tx, rx) = mpsc::channel();
     p.dialog = Some(rx);
-    tx.send(Picker::AppendFiles(p.lib.lists[0].id).collect(vec![extra]))
+    tx.send(Picker::Append(p.lib.lists[0].id).collect(vec![extra]))
         .unwrap();
     p.tick();
     p.cache_rows();
@@ -1344,7 +1365,7 @@ fn sidebar_browsing_another_list_preserves_the_playing_item() {
 }
 
 #[test]
-fn info_panel_wraps_untrusted_titles_and_uses_theme_colors() {
+fn info_panel_keeps_a_translucent_black_background_and_can_close_in_all_themes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir
         .path()
@@ -1364,19 +1385,16 @@ fn info_panel_wraps_untrusted_titles_and_uses_theme_colors() {
                 let i = ((y * width + x) * 4) as usize;
                 &frame.rgba[i..i + 3]
             };
-            let fill = pixel(19, if width == 320 { 150 } else { 69 });
-            if theme == "dark" {
-                assert!(fill.iter().all(|&v| v < 60), "{theme} {fill:?}");
-            } else {
-                assert!(fill.iter().all(|&v| v > 200), "{theme} {fill:?}");
-            }
-            let has_accent = (26..145).any(|y| {
-                (25..65).any(|x| {
-                    let rgb = pixel(x, y);
-                    i16::from(rgb[1]) - i16::from(rgb[0]) > 40
-                })
-            });
-            assert!(has_accent, "{theme} 媒体信息缺少强调色标签");
+            let fill = pixel(13, 69);
+            assert!(fill.iter().all(|&v| v <= 60), "{theme} {fill:?}");
+            assert!((20..120).any(|y| (20..90).any(|x| pixel(x, y).iter().all(|v| *v > 210))));
+            let right = (width - 10).min(442);
+            p.dispatch(Action::Pointer(
+                (right - 15) as f64 / width as f64,
+                26. / 360.,
+            ));
+            assert!(!p.info && p.state.paused);
+            p.dispatch(Action::Info);
         }
     }
 }
@@ -1446,7 +1464,7 @@ fn forwarded_file_waits_for_playlist_name_and_uses_the_confirmed_list() {
     let mut p = Player::create("launch_name", dir.path().into(), vec![]);
     p.resize(1000, 540);
     p.dispatch(Action::Playlist);
-    p.dispatch(Action::Pointer(0.937, 29. / 540.));
+    p.dispatch(Action::Pointer(0.894, 29. / 540.));
     p.dispatch(Action::Text("刚创建".into()));
     assert!(p.text_input());
 

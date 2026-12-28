@@ -19,6 +19,11 @@ struct TreeCursor {
 #[derive(Default)]
 pub(crate) struct Interaction {
     pub(super) controls_hover: bool,
+    edge_leave: Option<Instant>,
+    bar_exit: Option<Instant>,
+    pub(crate) menu_origin: Option<(f64, f64)>,
+    pub(crate) volume_hint: Option<Instant>,
+    pub(crate) over_drawer: bool,
     pub(super) controls_focus: bool,
     pub(super) scrub: Option<f64>,
     restore_playlist: bool,
@@ -68,7 +73,9 @@ impl Player {
         };
     }
     pub fn handle_close_request(&mut self) -> bool {
-        if self.menu.panel == Panel::Help {
+        if self.state.modal && !self.state.help_open {
+            self.dispatch(Action::Key("escape".into()));
+        } else if self.menu.panel == Panel::Help {
             self.show(Panel::Closed);
             self.sync();
         } else if self.state.fullscreen {
@@ -95,8 +102,39 @@ impl Player {
             }
         }
         self.interaction.controls_hover = false;
+        self.interaction.bar_exit = None;
+        self.interaction.edge_leave = None;
+        self.interaction.volume_hint = None;
+        self.interaction.over_drawer = false;
+        self.state.focus = None;
+        self.state.controls = !fullscreen;
+        self.last_motion = Instant::now();
         self.interaction.controls_focus = false;
         self.dirty = true;
+    }
+
+    pub(super) fn controls_visible(&self) -> bool {
+        !self.state.fullscreen
+            || self.interaction.controls_hover
+            || self.interaction.controls_focus
+            || self.interaction.scrub.is_some()
+            || self.state.focus.is_some()
+            || self
+                .interaction
+                .edge_leave
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+            || self.state.controls && (self.menu.panel.is_popup() || self.state.modal)
+    }
+
+    pub(super) fn hover_controls(&mut self, over: bool) {
+        if over {
+            self.interaction.edge_leave = None;
+            self.interaction.bar_exit = None;
+        } else if self.interaction.controls_hover {
+            // 部分前端先发送控件离开事件，下一个画面事件才带有指针坐标。
+            self.interaction.bar_exit = Some(Instant::now());
+        }
+        self.interaction.controls_hover = over;
     }
 
     pub(super) fn sync_surface(&mut self, duration: f64) {
@@ -169,7 +207,11 @@ impl Player {
             return;
         };
         let first = self.menu.first_row();
-        let end = (first + Layout::new(self).capacity).min(rows.len());
+        let end = if matches!(self.menu.panel, Panel::Help | Panel::Organize) {
+            rows.len()
+        } else {
+            (first + Layout::new(self).capacity).min(rows.len())
+        };
         let visible = &mut self.state.accessible_rows;
         let mut count = 0;
         for index in (0..self.menu.pinned().min(rows.len())).chain(first..end) {
@@ -234,6 +276,35 @@ impl Player {
             return;
         }
         if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        if event == Move
+            && self.state.fullscreen
+            && matches!(self.menu.panel, Panel::Closed | Panel::List)
+        {
+            let distance =
+                (1. - y) * f64::from(self.size.1) - f64::from(player_ui::layout::BAR_HEIGHT);
+            let bottom = (0. ..=1.).contains(&x) && y <= 1. && distance <= 0.;
+            self.hover_controls(bottom);
+            if (0. ..=1.).contains(&x) && distance > 0. && distance <= 6. {
+                if let Some(left) = self.interaction.bar_exit.take() {
+                    self.interaction.edge_leave = Some(left);
+                }
+            } else {
+                self.interaction.bar_exit = None;
+                self.interaction.edge_leave = None;
+            }
+            let drawer = self.menu.panel == Panel::List
+                && (self.state.controls || self.interaction.over_drawer)
+                && (1. - x) * f64::from(self.size.0) < f64::from(self.lib.playlist_width);
+            self.dirty |= self.interaction.over_drawer != drawer;
+            self.interaction.over_drawer = drawer;
+        }
+        if event == Context
+            && (self.menu.panel == Panel::Closed || Layout::new(self).in_viewport(self, x))
+        {
+            self.interaction.menu_origin = Some((x, y));
+            self.show(Panel::Main);
             return;
         }
         if self.menu.panel == Panel::Closed {

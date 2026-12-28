@@ -10,6 +10,7 @@ pub struct Viewport {
     pub width: f64,
     pub height: f64,
     pub controls: bool,
+    pub cursor_visible: bool,
     pub fullscreen: bool,
     pub can_seek: bool,
     pub title: title::Layout,
@@ -22,6 +23,7 @@ impl Viewport {
             width,
             height,
             controls: state.controls,
+            cursor_visible: state.cursor_visible,
             fullscreen: state.fullscreen,
             can_seek: state.can_seek,
             title: title::Layout::for_theme(&state.theme),
@@ -67,16 +69,11 @@ impl Viewport {
         {
             return Region::Seek;
         }
-        let button = (43. ..79.)
-            .contains(&row)
-            .then(|| {
-                layout::positions(self.inner_width() as u32).find_map(|(c, left)| {
-                    (left as f64..(left + c.width()) as f64)
-                        .contains(&x)
-                        .then_some(c)
-                })
-            })
-            .flatten();
+        let button = layout::positions(self.inner_width() as u32).find_map(|(c, left)| {
+            ((row - 61.).abs() <= f64::from(c.height()) / 2.
+                && (left as f64..(left + c.width()) as f64).contains(&x))
+            .then_some(c)
+        });
         Region::Bar(button)
     }
 }

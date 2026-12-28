@@ -1,4 +1,3 @@
-mod help;
 mod title;
 mod volume;
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -22,15 +21,9 @@ fn main() -> glib::ExitCode {
 
 fn button(row: &gtk::Box, player: &Session, control: Control) -> gtk::Button {
     let button = gtk::Button::new();
-    button.set_size_request(
-        control.width() as i32,
-        if control == Control::Toggle { 40 } else { 36 },
-    );
+    button.set_size_request(control.width() as i32, control.height() as i32);
     button.set_valign(gtk::Align::Center);
     button.set_focus_on_click(false);
-    if control == Control::Toggle {
-        button.add_css_class("primary");
-    }
     let player = player.clone();
     button.connect_clicked(move |_| player.borrow_mut().dispatch(control.into()));
     row.append(&button);
@@ -177,12 +170,12 @@ fn open(app: &gtk::Application) {
     row.set_start_widget(Some(&left));
     row.set_center_widget(Some(&center));
     row.set_end_widget(Some(&right));
-    // 浮层不参与最小宽度计算，窗口从宽屏直接缩小时也能越过折叠阈值。
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&row));
-    overlay.set_margin_top(13);
-    overlay.set_margin_bottom(15);
-    controls.append(&overlay);
+    center.set_spacing(0);
+    center.set_margin_start(10);
+    right.set_spacing(6);
+    row.set_margin_top(9);
+    row.set_margin_bottom(11);
+    controls.append(&row);
     stage.add_overlay(&controls);
     window.set_child(Some(&stage));
     window.set_size_request(ui::layout::MIN_WIDTH as i32, ui::layout::MIN_HEIGHT as i32);
@@ -193,8 +186,11 @@ fn open(app: &gtk::Application) {
         }
     }
     let volume = volume::Volume::new(&player);
-    let tools = left.clone();
-    overlay.add_overlay(&volume.widget);
+    left.append(&volume.widget);
+    let percent = gtk::Label::new(None);
+    percent.set_width_request(ui::layout::PERCENT_WIDTH as i32);
+    left.append(&percent);
+    let mut bar_width = 0;
     video.set_focusable(true);
     video.grab_focus();
     bind_controls(&window, &controls, &track, &player);
@@ -213,13 +209,6 @@ fn open(app: &gtk::Application) {
     });
     window.present();
 
-    #[cfg(target_os = "linux")]
-    let native_help = !window
-        .surface()
-        .is_some_and(|surface| surface.is::<gdk4_x11::X11Surface>());
-    #[cfg(not(target_os = "linux"))]
-    let native_help = true;
-    let mut help = None;
     let weak = window.downgrade();
     let mut previous = player_core::State::default();
     let mut frame_style = ui::title::WindowFrame::default();
@@ -227,9 +216,6 @@ fn open(app: &gtk::Application) {
         let Some(window) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        if native_help {
-            help::sync(&mut help, &window, &player);
-        }
         let mut player = player.borrow_mut();
         if video.width() > 0 && video.height() > 0 {
             player.resize_in_window(
@@ -317,25 +303,30 @@ fn open(app: &gtk::Application) {
         }
         spacer.set_visible(state.controls && !state.fullscreen);
         controls.set_visible(state.controls);
-        if previous.controls != state.controls {
-            video.set_cursor_from_name((!state.controls).then_some("none"));
+        if previous.cursor_visible != state.cursor_visible {
+            video.set_cursor_from_name((!state.cursor_visible).then_some("none"));
         }
         if previous.theme != state.theme || frame.color != frame_style.color {
             let frame_color = frame.color;
+            let ui::ControlsStyle {
+                top,
+                bottom,
+                edge,
+                hover,
+                ..
+            } = state.controls_style();
             let ui::Colors {
-                background: base,
                 text: fg,
                 accent,
-                selected: hover,
-                seek_row,
+                selected,
                 slider_groove,
                 ..
             } = state.colors();
             style.load_from_data(&format!(
                 "@define-color frame_color #{frame_color:06x};
-                 @define-color base #{base:06x}; @define-color fg #{fg:06x};
+                 @define-color base #{bottom:06x}; @define-color edge #{edge:06x}; @define-color selected #{selected:06x}; @define-color fg #{fg:06x};
                  @define-color accent #{accent:06x}; @define-color hover #{hover:06x};
-                 @define-color seek_row #{seek_row:06x}; @define-color groove #{slider_groove:06x};
+                 @define-color seek_row #{top:06x}; @define-color groove #{slider_groove:06x};
                  {}",
                 include_str!("player.css")
             ));
@@ -346,12 +337,29 @@ fn open(app: &gtk::Application) {
             elapsed.set_text(start);
             duration.set_text(end);
         }
-        volume
-            .widget
-            .set_margin_start(tools.width() + ui::layout::GAP as i32);
+        let width = stage.width() as u32;
+        if width != bar_width {
+            bar_width = width;
+            volume
+                .widget
+                .set_width_request(ui::layout::volume_width(width) as i32);
+            for ((_, button), gap) in buttons
+                .iter()
+                .skip(1)
+                .zip(ui::layout::transport_gaps(width))
+            {
+                button.set_margin_start(gap as i32);
+            }
+        }
         volume.widget.set_visible(!state.compact);
+        percent.set_visible(!state.compact);
         if state.toolbar_changed(&previous) {
             volume.sync(&state);
+            percent.set_markup(&format!(
+                "<span foreground=\"#{:06x}\">{}%</span>",
+                state.volume_text_color(),
+                state.volume
+            ));
             track.set_sensitive(state.can_seek);
             for (c, button) in &buttons {
                 if *c == Control::Playlist {
@@ -388,7 +396,7 @@ fn open(app: &gtk::Application) {
                         button.set_child(Some(&image));
                     }
                 } else {
-                    button.set_label(&state.rate);
+                    button.set_label(&state.rate_label());
                 }
             }
         }

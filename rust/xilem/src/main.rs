@@ -117,7 +117,9 @@ fn described_image(data: ImageBrush, description: String) -> impl WidgetView<App
 
 fn controls(app: &App) -> impl WidgetView<App> + use<> {
     let s = app.player.state();
-    let (bg, fg, accent, hover) = player_core::palette(&s.theme);
+    let (_, fg, accent, hover) = player_core::palette(&s.theme);
+    let style = s.controls_style();
+    let bg = Color::TRANSPARENT;
     let control = |c: Control| {
         let icon = c.icon(s).expect("倍速使用文字按钮");
         let size = c.icon_size();
@@ -136,80 +138,97 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
         let child = sized_box(described_image(data.into(), c.tooltip(s)))
             .width((size as f64).px())
             .height((size as f64).px());
-        let color = if c == Control::Toggle && c.enabled(s) {
-            accent
-        } else if s.focus == Some(c) || (c == Control::Playlist && s.playlist_open) {
-            hover
+        let color = if s.focus == Some(c) || (c == Control::Playlist && s.playlist_open) {
+            rgb(hover)
         } else {
             bg
         };
         sized_box(
             button(child, move |app: &mut App| app.player.dispatch(c.into()))
                 .disabled(!c.enabled(s))
-                .prop(Background::Color(rgb(color)))
-                .prop(DisabledBackground(Background::Color(rgb(bg))))
+                .prop(Background::Color(color))
+                .prop(DisabledBackground(Background::Color(bg)))
                 .prop(BorderColor {
-                    color: rgb(if s.focus != Some(c) {
-                        bg
-                    } else if c == Control::Toggle {
-                        s.colors().on_accent
-                    } else {
-                        accent
-                    }),
+                    color: if s.focus != Some(c) { bg } else { rgb(accent) },
                 })
                 .prop(BorderWidth { width: 1. })
                 .prop(Padding::from_vh(0., 0.)),
         )
         .width((c.width() as f32).px())
-        .height(36.px())
+        .height((c.height() as f32).px())
     };
     let seek = sized_box(described_image(app.seek.clone().into(), "播放进度".into()))
         .height(22.px())
         .expand_width();
     let speed = sized_box(
         button(
-            label(s.rate.clone())
+            label(s.rate_label())
                 .text_size(13.)
                 .prop(ContentColor { color: rgb(fg) }),
             |app: &mut App| app.player.dispatch(Control::Speed.into()),
         )
         .prop(BorderColor {
-            color: rgb(if s.focus == Some(Control::Speed) {
-                accent
+            color: if s.focus == Some(Control::Speed) {
+                rgb(accent)
             } else {
                 bg
-            }),
+            },
         })
-        .prop(Background::Color(rgb(if s.focus == Some(Control::Speed) {
-            hover
+        .prop(Background::Color(if s.focus == Some(Control::Speed) {
+            rgb(hover)
         } else {
             bg
-        })))
+        }))
         .prop(Padding::from_vh(0., 0.)),
     )
     .width((Control::Speed.width() as f32).px())
-    .height(36.px());
+    .height(38.px());
     let input = app.input.borrow();
-    let volume = (!input.compact()).then(|| volume::Meter::new(s));
-    let left = flex_row((
-        control(Control::Stop),
-        speed,
-        control(Control::Mute),
-        volume,
-    ))
-    .gap((ui::layout::GAP as f32).px())
-    .cross_axis_alignment(CrossAxisAlignment::Center)
-    .main_axis_alignment(MainAxisAlignment::Start)
-    .must_fill_major_axis(true)
-    .flex(1.);
-    let center = flex_row(ui::TRANSPORT.map(control).into_iter().collect::<Vec<_>>())
-        .gap((ui::layout::GAP as f32).px());
-    let right = flex_row(ui::WINDOW.map(control).into_iter().collect::<Vec<_>>())
+    let width = input.viewport.inner_width() as u32;
+    let volume = (!input.compact()).then(|| volume::Meter::new(s, width));
+    let percent = (!input.compact()).then(|| {
+        sized_box(
+            label(format!("{}%", s.volume))
+                .text_size(12.)
+                .prop(ContentColor {
+                    color: rgb(s.volume_text_color()),
+                }),
+        )
+        .width(42.px())
+    });
+    let left = flex_row((control(Control::Mute), volume, percent))
         .gap((ui::layout::GAP as f32).px())
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .main_axis_alignment(MainAxisAlignment::Start)
+        .must_fill_major_axis(true)
+        .flex(1.);
+    let gaps = ui::layout::transport_gaps(width);
+    let gap = |index: usize| xilem::view::FlexSpacer::Fixed((gaps[index] as f64).px());
+    let center = flex_row((
+        xilem::view::FlexSpacer::Fixed(10.px()),
+        control(Control::Stop),
+        gap(1),
+        control(Control::Previous),
+        gap(2),
+        control(Control::Back),
+        gap(3),
+        control(Control::Toggle),
+        gap(4),
+        control(Control::Forward),
+        gap(5),
+        control(Control::Next),
+        gap(6),
+        speed,
+    ))
+    .gap(0.px())
+    .cross_axis_alignment(CrossAxisAlignment::Center);
+    let right = flex_row(ui::WINDOW.map(control).into_iter().collect::<Vec<_>>())
+        .gap(6.px())
         .main_axis_alignment(MainAxisAlignment::End)
         .must_fill_major_axis(true)
         .flex(1.);
     let row = flex_row((left, center, right))
+        .cross_axis_alignment(CrossAxisAlignment::Center)
         .gap(0.px())
         .must_fill_major_axis(true);
     let (start, end) = s.times();
@@ -227,15 +246,20 @@ fn controls(app: &App) -> impl WidgetView<App> + use<> {
     let timeline = sized_box(timeline)
         .height(28.px())
         .expand_width()
-        .prop(Padding::horizontal(ui::layout::PADDING as f64))
-        .prop(Background::Color(rgb(s.colors().seek_row)));
+        .prop(Padding::horizontal(ui::layout::PADDING as f64));
     let row = sized_box(row)
         .expand_width()
         .prop(Padding::horizontal(ui::layout::TOOL_PADDING as f64));
-    sized_box(flex_col((timeline, row)).gap(15.px()))
+    sized_box(flex_col((timeline, row)).gap(9.px()))
         .expand_width()
         .height((ui::layout::BAR_HEIGHT as f32).px())
-        .prop(Background::Color(rgb(bg)))
+        .prop(Background::Gradient(
+            xilem::masonry::properties::types::Gradient::new_linear(0.).with_stops([
+                (0., rgb(style.edge)),
+                (1. / 96., rgb(style.top)),
+                (1., rgb(style.bottom)),
+            ]),
+        ))
 }
 
 fn caption(app: &App) -> impl WidgetView<App> + use<> {

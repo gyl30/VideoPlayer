@@ -44,7 +44,13 @@ impl Marquee {
 }
 
 impl Canvas {
-    pub(super) fn dialog_title(&self, theme: &str, width: f64, hover: bool) -> Result<()> {
+    pub(super) fn dialog_title(
+        &self,
+        theme: &str,
+        width: f64,
+        hover: bool,
+        title: &str,
+    ) -> Result<()> {
         let layout = Layout::for_theme(theme);
         let style = Style::for_theme(theme);
         let window = WindowState {
@@ -59,7 +65,7 @@ impl Canvas {
         if layout.left {
             self.layout.set_alignment(pango::Alignment::Center);
             self.text(
-                "快捷键说明",
+                title,
                 close.end,
                 h / 2.,
                 width - close.end * 2.,
@@ -70,7 +76,7 @@ impl Canvas {
         } else {
             self.bold(true);
             self.text(
-                "快捷键说明",
+                title,
                 14. + f64::from(layout.inset),
                 h / 2.,
                 close.start - 24.,

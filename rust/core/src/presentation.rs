@@ -29,7 +29,9 @@ impl Player {
     pub(crate) fn plain_video(&self) -> Option<&Arc<Picture>> {
         if self.opts.audio_only
             || self.interaction.closing.is_some()
+            || self.browser.is_some()
             || self.info
+            || self.interaction.volume_hint.is_some()
             || self.hint.is_some()
             || self.preview.fraction.is_some()
             || self.menu.panel != Panel::Closed

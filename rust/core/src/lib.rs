@@ -2,6 +2,7 @@
 mod ambient;
 mod desktop;
 mod engine;
+mod geometry;
 mod hdr;
 mod library;
 mod menu;
