@@ -128,17 +128,27 @@ impl crate::Player {
     }
 
     pub fn attach_x11_window(&mut self, id: Option<u32>) {
+        self.attach_x11_window_with_size(id, None);
+    }
+
+    pub fn attach_x11_window_with_size(&mut self, id: Option<u32>, requested: Option<(u16, u16)>) {
         #[cfg(target_os = "linux")]
         if let Some(id) = id
             && self.desktop.window_id != Some(id)
         {
             self.desktop.window_id = Some(id);
             self.desktop.tracker = player_x11::WindowTracker::watch(id)
+                .map(|mut tracker| {
+                    if let Some(size) = requested {
+                        tracker.set_requested_size(size);
+                    }
+                    tracker
+                })
                 .map_err(|e| eprintln!("无法跟踪窗口位置 {e}"))
                 .ok();
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = id;
+        let _ = (id, requested);
     }
 
     #[cfg(target_os = "linux")]

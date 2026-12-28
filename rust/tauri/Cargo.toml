@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
 player-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 # 与 Dioxus Desktop 共用 webkit2gtk-sys 2.x。

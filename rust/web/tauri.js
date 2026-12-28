@@ -3,7 +3,7 @@ const header = document.querySelector("header");
 const filename = document.querySelector(".filename");
 attachTitle(action => invoke("window_action", { action }));
 const footer = document.querySelector("footer");
-const canvas = document.querySelector("canvas");
+const canvas = document.querySelector("main > canvas");
 const marks = document.querySelector(".track span");
 const editor = document.querySelector("#name");
 const seek = document.querySelector("#seek");
@@ -53,18 +53,21 @@ async function refresh() {
             header.dataset.theme = state.theme;
             header.style.cssText = spec.style;
             const row = header.querySelector(".caption");
-            if (!row.querySelector("svg")) row.querySelector(".app span").innerHTML = spec.app;
+            row.querySelector(".app canvas").dataset.rgba = spec.app;
             for (const [index, item] of spec.buttons.entries()) {
                 let button = row.querySelector(`[data-window="${item.action}"]`);
                 if (!button) {
                     button = document.createElement("button");
                     button.dataset.window = item.action;
+                    const icon = document.createElement("canvas");
+                    icon.setAttribute("aria-hidden", "true");
+                    button.append(icon);
                 }
                 const slot = row.children[index + 1];
                 if (button !== slot) row.insertBefore(button, slot || null);
                 button.title = item.label;
                 button.setAttribute("aria-label", item.label);
-                button.innerHTML = item.icon;
+                button.firstElementChild.dataset.rgba = item.icon;
             }
         }
         state.maximized = maximized;

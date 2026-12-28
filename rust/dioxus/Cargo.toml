@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
 player-core = { path = "../core" }
 dioxus = { version = "0.7", default-features = false, features = ["desktop", "minimal", "document"] }
 tokio = { version = "1", features = ["time"] }

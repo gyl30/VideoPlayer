@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "VideoPlayer · tauri", "decorations": false, "width": 1000, "height": 650, "minWidth": 500, "minHeight": 320 }
+      { "title": "VideoPlayer · tauri", "decorations": false, "width": 1080, "height": 680, "minWidth": 500, "minHeight": 320 }
     ],
     "security": {
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"

@@ -63,7 +63,7 @@ fn window_action(window: tauri::Window, action: web::WindowAction) -> Result<(),
 fn state(session: Session<'_>, window: tauri::Window) -> (State, bool) {
     let (state, request) = {
         let mut player = session.lock().unwrap();
-        player.attach_x11_window(player_core::x11_id(&window));
+        player.attach_x11_window_with_size(player_core::x11_id(&window), Some(web::WINDOW_SIZE));
         player.tick();
         if player.state().on_top && player_core::is_wayland(&window) {
             player.on_top_failed();

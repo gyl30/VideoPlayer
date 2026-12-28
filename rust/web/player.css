@@ -7,11 +7,11 @@ main:has(header:not([hidden])) {
     background: var(--border-color);
 }
 main:has(header[data-inactive]) { --border-color: var(--inactive-frame); }
-canvas { width: 100%; height: 0; flex: 1; }
+main > canvas { width: 100%; height: 0; flex: 1; }
 footer { flex: none; height: 96px; padding: 0 12px; background: linear-gradient(var(--seek-row, #171717) 28px, var(--base, #1f1f1f) 28px); color: var(--fg, #eee); }
 footer[data-fullscreen=true] { position: absolute; inset: auto 0 0; }
 footer.is-hidden { display: none; }
-canvas:has(~ footer:is([hidden], .is-hidden)) { cursor: none; }
+main > canvas:has(~ footer:is([hidden], .is-hidden)) { cursor: none; }
 .timeline, nav { display: grid; align-items: center; }
 .timeline { grid-template-columns: 72px 1fr 72px; height: 28px; }
 time { font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -70,10 +70,10 @@ header {
 }
 .caption { display: flex; align-items: center; padding: 0 var(--edge) 0 calc(var(--edge) + 16px); }
 .caption .app { display: flex; align-items: center; margin-right: auto; }
-.caption .app svg { display: block; width: 22px; height: 22px; margin-right: 10px; }
+.caption .app canvas { display: block; width: 22px; height: 22px; margin-right: 10px; }
 .caption button { width: var(--button); height: var(--height); border-radius: 0; }
 .caption [data-window=Close] { width: var(--close-width); }
-.caption button svg { width: 14px; height: 14px; }
+.caption button canvas { width: 14px; height: 14px; }
 .caption button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 header:is([data-theme=dark], [data-theme=light]) button:enabled:hover { background: var(--hover); }
 header:is([data-theme=dark], [data-theme=light]) button:enabled:active { background: var(--pressed); }
@@ -115,7 +115,7 @@ header[data-theme=macos] button:active::before { background: var(--down); }
 header[data-theme=macos][data-inactive] button[data-window]::before {
     background: #cfcfcf; border-color: #9a9a9a;
 }
-header[data-theme=macos] button svg { width: 10px; height: 10px; opacity: .6; grid-area: 1 / 1; z-index: 1; }
+header[data-theme=macos] button canvas { width: 10px; height: 10px; opacity: .6; grid-area: 1 / 1; z-index: 1; }
 header[data-theme=xp] {
     font-size: 13px; font-weight: 700;
     box-shadow: var(--sides);
@@ -132,7 +132,7 @@ header[data-theme=xp] button:active::before { background: linear-gradient(135deg
 header[data-theme=xp][data-inactive] button[data-window]::before {
     background: linear-gradient(135deg, #b4c6f2, #8da5e3); border-color: #d8e4f8;
 }
-header[data-theme=xp] button svg { grid-area: 1 / 1; z-index: 1; }
+header[data-theme=xp] button canvas { grid-area: 1 / 1; z-index: 1; }
 main:has(header:not([hidden])) #name { top: 102px; }
 main:has(header:is([data-theme=macos],[data-theme=xp]):not([hidden])) #name { top: 86px; }
 .edges > div { position: fixed; width: 10px; height: 10px; }

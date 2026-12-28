@@ -1,5 +1,5 @@
 function attachCanvas(send, read) {
-    const canvas = document.querySelector("canvas");
+    const canvas = document.querySelector("main > canvas");
     const seek = document.querySelector("#seek");
     const volume = document.querySelector("#volume");
     const ctx = canvas.getContext("2d", { alpha: false });

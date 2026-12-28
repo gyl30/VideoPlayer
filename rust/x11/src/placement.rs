@@ -61,6 +61,7 @@ pub struct WindowTracker {
     fullscreen: u32,
     maximized: [u32; 2],
     wheel: WheelButtons,
+    requested_size: Option<(u16, u16)>,
     mapped: bool,
     changed: Option<Instant>,
 }
@@ -87,9 +88,14 @@ impl WindowTracker {
             id,
             root,
             wheel: WheelButtons::default(),
+            requested_size: None,
             mapped: false,
             changed: None,
         })
+    }
+
+    pub fn set_requested_size(&mut self, size: (u16, u16)) {
+        self.requested_size = Some(size);
     }
 
     pub fn watch_winit_buttons(&self, window: u32) -> Result<()> {
@@ -100,8 +106,34 @@ impl WindowTracker {
         self.wheel.accept(up)
     }
 
+    fn geometry(&self) -> Result<Rect> {
+        let size = self.conn.get_geometry(self.id)?.reply()?;
+        let point = self
+            .conn
+            .translate_coordinates(self.id, self.root, 0, 0)?
+            .reply()?;
+        Ok(Rect {
+            x: point.dst_x,
+            y: point.dst_y,
+            width: size.width,
+            height: size.height,
+        })
+    }
+
     fn restore(&self, saved: Option<Placement>) -> Result<Placement> {
         let c = &self.conn;
+        // WebView 启动时窗口可能已经可见，首次居中不能覆盖用户刚调整的尺寸。
+        if saved.is_none()
+            && let Some(requested) = self.requested_size
+        {
+            let current = self.geometry()?;
+            if (current.width, current.height) != requested {
+                return Ok(Placement {
+                    normal: current,
+                    maximized: false,
+                });
+            }
+        }
         let monitors = randr::get_monitors(c, self.root, true)
             .ok()
             .and_then(|cookie| cookie.reply().ok())
@@ -205,17 +237,7 @@ impl WindowTracker {
         let normal = if maximized {
             previous.normal
         } else {
-            let size = self.conn.get_geometry(self.id)?.reply()?;
-            let point = self
-                .conn
-                .translate_coordinates(self.id, self.root, 0, 0)?
-                .reply()?;
-            Rect {
-                x: point.dst_x,
-                y: point.dst_y,
-                width: size.width,
-                height: size.height,
-            }
+            self.geometry()?
         };
         let new = Placement { normal, maximized };
         *placement = Some(new);

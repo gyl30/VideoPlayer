@@ -11,7 +11,10 @@ fn main() {
         .with_title("VideoPlayer · dioxus")
         .with_decorations(false)
         .with_min_inner_size(desktop::LogicalSize::new(500., 320.))
-        .with_inner_size(desktop::LogicalSize::new(1000., 650.));
+        .with_inner_size(desktop::LogicalSize::new(
+            web::WINDOW_SIZE.0,
+            web::WINDOW_SIZE.1,
+        ));
     LaunchBuilder::desktop()
         .with_cfg(desktop::Config::new().with_window(window).with_menu(None))
         .launch(app);
@@ -62,7 +65,10 @@ fn app() -> Element {
                 timer.tick().await;
                 let snapshot = {
                     let mut session = player.write();
-                    session.attach_x11_window(player_core::x11_id(window.window.as_ref()));
+                    session.attach_x11_window_with_size(
+                        player_core::x11_id(window.window.as_ref()),
+                        Some(web::WINDOW_SIZE),
+                    );
                     #[cfg(target_os = "linux")]
                     if let Some(target) = &mut drop_target {
                         match target.poll(player_core::accepts_drop) {
@@ -215,14 +221,14 @@ fn app() -> Element {
                 },
                 div { class: "caption",
                     span { class: "app",
-                        span { dangerous_inner_html: "{caption.app}" }
+                        canvas { "data-rgba": "{caption.app}", aria_hidden: "true" }
                         "视频播放器"
                     }
                     for button in &caption.buttons {
                         button {
                             key: "{button.action}", "data-window": "{button.action}",
                             aria_label: "{button.label}", title: "{button.label}",
-                            dangerous_inner_html: "{button.icon}",
+                            canvas { "data-rgba": "{button.icon}", aria_hidden: "true" }
                         }
                     }
                 }

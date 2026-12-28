@@ -1,6 +1,8 @@
 //! 两个 WebView 端共用的画布事件和二进制帧格式。文件路径只接受原生拖放事件。
 use player_core::{Action, Control, Frame, Player, State, ui};
 
+pub const WINDOW_SIZE: (u16, u16) = (1080, 680);
+
 #[derive(serde::Deserialize)]
 pub enum Input {
     Seek(f64),
@@ -133,7 +135,7 @@ pub enum WindowAction {
 pub struct Caption {
     pub frame: String,
     pub style: String,
-    pub app: &'static str,
+    pub app: String,
     pub buttons: [CaptionButton; 3],
 }
 
@@ -156,6 +158,7 @@ fn title_background(theme: &str, active: bool, fallback: u32) -> String {
 }
 
 pub fn caption(theme: &str, maximized: bool) -> Caption {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use ui::title::{self, Button, Style};
     let Style {
         background,
@@ -181,7 +184,11 @@ pub fn caption(theme: &str, maximized: bool) -> Caption {
             Button::Close => "Close",
         },
         label: button.label(maximized),
-        icon: button.icon(theme, maximized).svg(),
+        icon: STANDARD.encode(button.icon(theme, maximized).rgba(if theme == "macos" {
+            10
+        } else {
+            14
+        })),
     });
     let frame = |active| {
         title::WindowState {
@@ -202,7 +209,7 @@ pub fn caption(theme: &str, maximized: bool) -> Caption {
         style: format!(
             "--height:{height}px;--edge:{edge}px;--button:{button}px;--close-width:{close}px;--start:{start}px;--end:{end}px;--caption:{active};--inactive:{inactive};color:#{text:06x};--line:#{border:06x};--hover:#{hover:06x};--pressed:#{pressed:06x};--close:#{close_hover:06x};--close-pressed:#{close_pressed:06x}"
         ),
-        app: title::APP_ICON,
+        app: STANDARD.encode(title::app_rgba(22)),
         buttons,
     }
 }

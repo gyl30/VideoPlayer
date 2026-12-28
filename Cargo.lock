@@ -10045,6 +10045,7 @@ dependencies = [
 name = "player-dioxus"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dioxus",
  "player-core",
  "player-x11",
@@ -10128,6 +10129,7 @@ dependencies = [
 name = "player-tauri"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "player-core",
  "serde",
  "tauri",

@@ -1,5 +1,16 @@
 function attachTitle(send) {
     const header = document.querySelector("header");
+    function paintIcon(canvas) {
+        const bytes = Uint8ClampedArray.from(atob(canvas.dataset.rgba), c => c.charCodeAt(0));
+        const size = Math.sqrt(bytes.length / 4);
+        canvas.width = canvas.height = size;
+        canvas.getContext("2d").putImageData(new ImageData(bytes, size, size), 0, 0);
+    }
+    const icons = new MutationObserver(changes => {
+        for (const change of changes) paintIcon(change.target);
+    });
+    icons.observe(header, { subtree: true, attributes: true, attributeFilter: ["data-rgba"] });
+    header.querySelectorAll("canvas[data-rgba]").forEach(paintIcon);
     const updateFocus = () => header.toggleAttribute("data-inactive", !document.hasFocus());
     window.addEventListener("focus", updateFocus);
     window.addEventListener("blur", updateFocus);
