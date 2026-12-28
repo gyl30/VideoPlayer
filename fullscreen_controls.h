@@ -1,12 +1,13 @@
 #ifndef FULLSCREEN_CONTROLS_H
 #define FULLSCREEN_CONTROLS_H
 
+#include <QLabel>
 #include <QObject>
 #include <QPoint>
 #include <QTimer>
 #include <QVariantAnimation>
 
-class QWidget;
+class QAbstractButton;
 
 // 全屏时仅在鼠标移到底部时浮出控制栏。光标的空闲计时独立于控制栏。
 class fullscreen_controls : public QObject
@@ -18,6 +19,8 @@ class fullscreen_controls : public QObject
     ~fullscreen_controls() override;
 
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void show_button_tip(const QAbstractButton *button);
+    void hide_button_tip();
 
     // 侧栏随控制栏一起暂时隐藏时仍算打开。
     [[nodiscard]] bool drawer_open() const { return drawer_open_; }
@@ -25,7 +28,7 @@ class fullscreen_controls : public QObject
 
    private:
     void place_controls();
-    void update_hover();
+    void update_hover(bool allow_delay = true);
     void hide_idle_cursor();
 
    private:
@@ -38,7 +41,10 @@ class fullscreen_controls : public QObject
     double drawer_position_ = 0.0;
     QVariantAnimation drawer_animation_;
     QTimer idle_timer_;
+    QTimer hide_timer_;
     QPoint cursor_position_;
+    QLabel button_tip_;
+    QTimer tip_timer_;
 };
 
 #endif

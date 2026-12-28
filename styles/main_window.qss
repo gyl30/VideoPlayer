@@ -45,6 +45,7 @@ QLabel#playlistTitle {
 }
 
 QToolTip,
+QLabel#fullscreenButtonTip,
 QLabel#seekTimeTip {
     background: #2a3038;
     color: #f2f2f2;

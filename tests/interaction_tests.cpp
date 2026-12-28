@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QContextMenuEvent>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QPushButton>
@@ -7,6 +8,7 @@
 #include <QSlider>
 #include <QSplitter>
 #include <QTemporaryDir>
+#include <QToolTip>
 #include "log.h"
 #include "media_fixture.h"
 #include "main_window.h"
@@ -25,6 +27,9 @@ class interaction_tests : public QObject
     void double_click_toggles_fullscreen();
     void double_click_without_video_is_ignored();
     void fullscreen_controls_only_at_bottom();
+    void fullscreen_controls_ignore_edge_jitter();
+    void fullscreen_controls_keep_visible_between_widgets();
+    void fullscreen_button_tip_stays_above_controls();
     void fullscreen_seek_drag_keeps_controls();
     void fullscreen_returns_controls();
     void fullscreen_keeps_window_and_layout();
@@ -201,8 +206,74 @@ void interaction_tests::fullscreen_controls_only_at_bottom()
     QVERIFY(stop->hasFocus());
     QTest::qWait(3500);
     QVERIFY(panel_->isVisible());
-    QTest::mouseMove(fullscreen, edge - QPoint(0, 1));
+    QTest::mouseMove(fullscreen, fullscreen->rect().center());
     QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 500);
+}
+
+void interaction_tests::fullscreen_controls_ignore_edge_jitter()
+{
+    enter_fullscreen();
+    hover_fullscreen_controls();
+    const QPoint edge(window_->width() / 2, panel_->y());
+    const QPoint outside = edge - QPoint(0, 1);
+    for (int i = 0; i < 3; ++i)
+    {
+        QTest::mouseMove(window_.get(), outside);
+        QTest::qWait(40);
+        QVERIFY(panel_->isVisible());
+        QTest::mouseMove(window_.get(), edge);
+        QTest::qWait(20);
+    }
+    // 回到底栏后，上一次越界的延时不能再收起它。
+    QTest::qWait(2200);
+    QVERIFY(panel_->isVisible());
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTest::mouseMove(window_.get(), outside);
+    QTRY_VERIFY_WITH_TIMEOUT(!panel_->isVisible(), 2500);
+    QVERIFY(elapsed.elapsed() >= 1800);
+}
+
+void interaction_tests::fullscreen_controls_keep_visible_between_widgets()
+{
+    enter_fullscreen();
+    hover_fullscreen_controls();
+    auto *slider = child("seekSlider");
+    auto *play_button = child("playButton");
+    QVERIFY(slider && play_button);
+    QTest::mouseMove(slider, slider->rect().center());
+    QTRY_VERIFY(child("seekPreview") != nullptr);
+    QTest::mouseMove(play_button, play_button->rect().center());
+    QTest::qWait(200);
+    QVERIFY(panel_->isVisible());
+}
+
+void interaction_tests::fullscreen_button_tip_stays_above_controls()
+{
+    enter_fullscreen();
+    hover_fullscreen_controls();
+    auto *tip = window_->findChild<QLabel *>("fullscreenButtonTip");
+    QVERIFY(tip);
+    QVERIFY(tip->testAttribute(Qt::WA_TransparentForMouseEvents));
+    // 进入全屏前的窗口提示由 Qt 异步收起。
+    QTRY_VERIFY_WITH_TIMEOUT(!QToolTip::isVisible(), 1000);
+    const QList<QWidget *> targets{child("volumeIcon"), child("playButton"), button("显示播放列表")};
+    for (auto *target : targets)
+    {
+        QVERIFY(target);
+        // 原生提示在屏幕底部向上翻转，曾经盖住按钮右半边。
+        const QPoint position(target->width() * 3 / 4, target->height() / 2);
+        QTest::mouseMove(target, position);
+        QTRY_VERIFY(tip->isVisible() && tip->text() == target->toolTip());
+        QVERIFY(window_->rect().contains(tip->geometry()));
+        QVERIFY(tip->geometry().bottom() < panel_->mapTo(window_.get(), QPoint()).y());
+        QHelpEvent help(QEvent::ToolTip, position, target->mapToGlobal(position));
+        QApplication::sendEvent(target, &help);
+        QVERIFY(!QToolTip::isVisible());
+        QVERIFY(tip->isVisible() && panel_->isVisible());
+    }
+    QTest::mouseMove(window_.get(), window_->rect().center());
+    QTRY_VERIFY(!tip->isVisible() && !panel_->isVisible());
 }
 
 void interaction_tests::fullscreen_seek_drag_keeps_controls()

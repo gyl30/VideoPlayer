@@ -134,7 +134,7 @@ class main_window : public QMainWindow
 
     // 控件状态
     bool handle_focused_button_key(QObject *watched, QEvent *event);
-    static void update_button_tool_tip(QAbstractButton *button, const QEvent *event);
+    bool handle_button_tool_tip(QAbstractButton *button, const QEvent *event);
     void update_fullscreen_action();
     void update_play_button();
     void update_placeholders();

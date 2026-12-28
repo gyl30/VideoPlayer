@@ -1035,9 +1035,9 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
     {
         return true;
     }
-    if (auto *button = qobject_cast<QAbstractButton *>(watched); button != nullptr)
+    if (auto *button = qobject_cast<QAbstractButton *>(watched); button && handle_button_tool_tip(button, event))
     {
-        update_button_tool_tip(button, event);
+        return true;
     }
     if (is_playlist_region_object(watched))
     {
@@ -1068,8 +1068,25 @@ bool main_window::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
-void main_window::update_button_tool_tip(QAbstractButton *button, const QEvent *event)
+bool main_window::handle_button_tool_tip(QAbstractButton *button, const QEvent *event)
 {
+    if (event->type() == QEvent::ToolTipChange && button->text().isEmpty())
+    {
+        button->setAccessibleName(button->toolTip());
+    }
+    if (fullscreen_controls_ && control_panel_->isAncestorOf(button))
+    {
+        if (event->type() == QEvent::Enter && !button->toolTip().isEmpty())
+        {
+            fullscreen_controls_->show_button_tip(button);
+        }
+        else if (event->type() == QEvent::Leave || event->type() == QEvent::MouseButtonPress)
+        {
+            fullscreen_controls_->hide_button_tip();
+        }
+        // 拦截 Qt 延迟投递的原生提示，避免同一按钮出现两个提示框。
+        return event->type() == QEvent::ToolTip;
+    }
     if (event->type() == QEvent::Enter && !button->toolTip().isEmpty())
     {
         QToolTip::showText(button->mapToGlobal(QPoint(button->width() / 2, button->height())), button->toolTip(), button);
@@ -1078,10 +1095,7 @@ void main_window::update_button_tool_tip(QAbstractButton *button, const QEvent *
     {
         QToolTip::hideText();
     }
-    else if (event->type() == QEvent::ToolTipChange && button->text().isEmpty())
-    {
-        button->setAccessibleName(button->toolTip());
-    }
+    return false;
 }
 
 bool main_window::handle_title_bar_event(QEvent *event)
@@ -2235,6 +2249,7 @@ void main_window::update_fullscreen_layout(bool fullscreen)
     update_title_maximize_button();
     if (fullscreen)
     {
+        QToolTip::hideText();
         clear_resize_cursor();
         fullscreen_restore_playlist_ = is_playlist_open();
         layout->removeWidget(control_panel_);
