@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -446,10 +446,13 @@ impl Library {
     }
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
         fs::create_dir_all(dir)?;
-        let mut f = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut f, self)?;
-        f.flush()?;
-        f.persist(dir.join("library.json"))?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            serde_json::to_writer(&mut writer, self)?;
+            writer.flush()?;
+        }
+        file.persist(dir.join("library.json"))?;
         Ok(())
     }
     pub fn list(&self) -> &List {
@@ -463,6 +466,30 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "计时保存万条播放列表，使用 --ignored --nocapture 运行"]
+    fn save_large_playlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::default();
+        let list = lib.list_mut();
+        list.files = (0..10_000)
+            .map(|i| PathBuf::from(format!("/媒体/旅行剪辑/第{i:05}集 - 山川湖海.mkv")))
+            .collect();
+        list.selected = list.files.len() - 1;
+        let current = list.files[list.selected].clone();
+        lib.save(dir.path()).unwrap();
+        lib.list_mut().positions.insert(current, 125);
+        let start = std::time::Instant::now();
+        lib.save(dir.path()).unwrap();
+        let elapsed = start.elapsed();
+        let restored = Library::load(dir.path());
+        assert_eq!(restored.list().files, lib.list().files);
+        assert_eq!(restored.list().selected, lib.list().selected);
+        assert_eq!(restored.list().positions, lib.list().positions);
+        println!("save_us={}", elapsed.as_micros());
+    }
+
     #[test]
     fn system_theme_round_trip_survives_restart_and_duplicate_notifications() {
         for theme in ["light", "xp", "macos"] {
