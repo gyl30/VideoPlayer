@@ -17,8 +17,14 @@ static PROTOCOLS: OnceLock<Option<Protocols>> = OnceLock::new();
 static TARGET: AtomicU32 = AtomicU32::new(0);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-pub fn intercept(window: u32, enabled: bool) {
+pub fn intercept(enabled: bool) {
+    if (TARGET.load(Ordering::Acquire) != 0) == enabled {
+        return;
+    }
     if enabled {
+        let Some(window) = super::main_xid() else {
+            return;
+        };
         PROTOCOLS.get_or_init(|| {
             let app = get_xlib_app_global();
             let display = app.display.cast();
@@ -36,8 +42,10 @@ pub fn intercept(window: u32, enabled: bool) {
                 delete: app.atoms.wm_delete_window,
             })
         });
+        TARGET.store(window, Ordering::Release);
+    } else {
+        TARGET.store(0, Ordering::Release);
     }
-    TARGET.store(if enabled { window } else { 0 }, Ordering::Release);
 }
 
 pub fn take_request() -> bool {

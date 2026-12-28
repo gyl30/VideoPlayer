@@ -70,6 +70,15 @@ main_window() {
         xdotool search --onlyvisible --pid "$pid" | tail -1
     fi
 }
+expect_makepad_size() {
+    for _ in {1..50}; do
+        if xdotool getwindowgeometry "$window" | grep -Fq "Geometry: $1"; then return; fi
+        kill -0 "$pid"
+        sleep .1
+    done
+    echo "Makepad 窗口未切换到 $1" >&2
+    exit 1
+}
 expect_color() {
     local window file="$tmp/$id-$1.png"
     for _ in {1..35}; do
@@ -149,8 +158,10 @@ for id in "$@"; do
     if [[ $size != 680x420 ]]; then echo "$id 缩小窗口后得到 $size" >&2; exit 1; fi
     xdotool mousemove --window "$window" 300 200 click 3 sleep .15 key --delay 100 Home Return
     expect_property Fullscreen true org.mpris.MediaPlayer2
+    if [[ $id == makepad ]]; then expect_makepad_size 1200x800; fi
     xdotool key Escape
     expect_property Fullscreen false org.mpris.MediaPlayer2
+    if [[ $id == makepad ]]; then expect_makepad_size "$size"; fi
     call "$interface.Stop" >/dev/null
     expect_property PlaybackStatus Stopped
     call org.mpris.MediaPlayer2.Raise >/dev/null

@@ -699,11 +699,7 @@ impl App {
         }
         let state = self.player.state();
         #[cfg(target_os = "linux")]
-        if self.previous.intercepts_close() != state.intercepts_close()
-            && let Some(xid) = main_xid()
-        {
-            close::intercept(xid, state.intercepts_close());
-        }
+        close::intercept(state.intercepts_close());
         if self.top != state.on_top || self.fullscreen != state.fullscreen {
             self.top = state.on_top;
             self.fullscreen = state.fullscreen;
