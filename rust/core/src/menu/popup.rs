@@ -50,6 +50,9 @@ impl Player {
     }
 
     pub(crate) fn hover_menu(&mut self, index: Option<usize>, x: f64, y: f64) {
+        if self.menu.pointer.replace((x, y)) == Some((x, y)) && self.menu.keyboard_focus {
+            return;
+        }
         self.dirty |= self.menu.hovered != index || self.menu.keyboard_focus;
         self.menu.keyboard_focus = false;
         self.menu.hovered = index;

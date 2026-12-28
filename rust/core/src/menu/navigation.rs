@@ -9,6 +9,7 @@ pub(crate) struct Menu {
     pub scroll: usize,
     pub(crate) list_bar: crate::view::ListBarState,
     pub hovered: Option<usize>,
+    pub(super) pointer: Option<(f64, f64)>,
     pub(crate) keyboard_focus: bool,
     pub(crate) history_width: f64,
     pub(crate) help: crate::view::HelpWindow,
@@ -132,6 +133,7 @@ impl Player {
         }
         self.menu.cancel_hover();
         self.menu.hovered = None;
+        self.menu.pointer = None;
         self.menu.help = if panel == Panel::Help {
             crate::view::HelpWindow::new(&self.lib.theme)
         } else {

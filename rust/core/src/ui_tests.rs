@@ -1132,3 +1132,19 @@ fn context_button_moves_with_the_visible_scrollbar_in_every_theme() {
         assert_eq!(p.rows()[0].label, "播放", "{theme}");
     }
 }
+
+#[test]
+fn stationary_pointer_does_not_steal_menu_keyboard_focus() {
+    use player_ui::SurfaceEvent::{Context, Move};
+    let dir = tempfile::tempdir().unwrap();
+    for moved in [false, true] {
+        let mut p = Player::create("popup_keys", dir.path().into(), vec![]);
+        p.resize(1000, 620);
+        p.dispatch(Action::Surface(Context, 0.2, 0.05));
+        p.dispatch(Action::Surface(Move, 0.24, 0.09));
+        p.dispatch(Action::Key("End".into()));
+        p.dispatch(Action::Surface(Move, if moved { 0.26 } else { 0.24 }, 0.09));
+        p.dispatch(Action::Key("Enter".into()));
+        assert_eq!(p.state().help_open, !moved);
+    }
+}
