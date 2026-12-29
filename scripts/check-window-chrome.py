@@ -72,6 +72,7 @@ def restore(folder, screen, name):
 
 def exercise(folder, screen, name):
     with window(folder, screen, name) as (process, win, root, geometry):
+        wait(win.get_geometry, lambda box: (box.width, box.height) == (1080, 680))
         xdo("windowsize", win.id, 1000, 650, "windowmove", win.id, 70, 70)
         xdo("mousemove", 15, 15)
 
@@ -123,8 +124,8 @@ def exercise(folder, screen, name):
         print(name, f"标题栏差异 {count}/44000", flush=True)
         check(has_icon(image), "未显示应用图标")
         drag(220, 22)
-        nx, ny, w, h = geometry()
-        check(nx > x and ny > y and (w, h) == (width, height), f"拖动后 {geometry()}")
+        _, _, w, h = wait(geometry, lambda box: box[0] > x and box[1] > y)
+        check((w, h) == (width, height), f"拖动后 {geometry()}")
         drag(w - 2, h - 2)
         _, _, w, h = resized("缩放", lambda a, b: a > width and b > height)
         click(320, 2)

@@ -36,18 +36,24 @@ def capture(screen, peer, folder, name, theme):
         win = max(wait(windows), key=lambda w: w.get_geometry().width)
         root = screen.screen().root
         height = sizes[theme][0]
+        wait(win.get_geometry, lambda box: (box.width, box.height) == (1080, 680))
         xdo("windowsize", win.id, 1000, 650, "windowmove", win.id, 60, 60)
         xdo("mousemove", 15, 15)
         wait(lambda: win.get_geometry().width == 1000)
+
+        def title_image():
+            origin = root.translate_coords(win, 0, 0)
+            data = root.get_image(origin.x, origin.y, 1000, height, X.ZPixmap, 0xffffff)
+            return Image.frombytes("RGB", (1000, height), data.data, "raw", "BGRX")
+
+        wait(title_image, lambda image: image.getcolors(1) is None)
 
         def snapshot(target, stage):
             xdo("windowactivate", "--sync", target.id)
             wait(lambda: xdo("getactivewindow") == [str(target.id)])
             sleep(.65)
             check(xdo("getactivewindow") == [str(target.id)], "焦点意外变化")
-            origin = root.translate_coords(win, 0, 0)
-            data = root.get_image(origin.x, origin.y, 1000, height, X.ZPixmap, 0xffffff)
-            image = Image.frombytes("RGB", (1000, height), data.data, "raw", "BGRX")
+            image = title_image()
             image.save(folder / f"{stage}.png")
             return image
 
