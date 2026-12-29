@@ -368,19 +368,8 @@ void decoder::run()
         frame_queue_->push(frame);
     };
 
-    while (!aborted_.load())
+    while (!aborted_.load() && packet_queue_->pop(pkt))
     {
-        if (!packet_queue_->pop(pkt))
-        {
-            if (aborted_.load())
-            {
-                LOG_INFO("decoder packet queue popped false exiting name {}", name_);
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
-        }
-
         if (pkt != nullptr)
         {
             current_serial = pkt->serial();

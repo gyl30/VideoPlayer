@@ -23,9 +23,9 @@ class safe_queue
     {
         std::unique_lock<std::mutex> lock(mutex_);
 
-        cond_not_full_.wait(lock, [this, force] { return force || !full_locked() || abort_flag_.load(); });
+        cond_not_full_.wait(lock, [this, force] { return force || !full_locked() || state_ != state::running; });
 
-        if (abort_flag_.load())
+        if (state_ != state::running)
         {
             return false;
         }
@@ -39,9 +39,9 @@ class safe_queue
     {
         std::unique_lock<std::mutex> lock(mutex_);
 
-        cond_not_empty_.wait(lock, [this] { return !queue_.empty() || abort_flag_.load(); });
+        cond_not_empty_.wait(lock, [this] { return state_ == state::aborted || (state_ == state::running && !queue_.empty()); });
 
-        if (abort_flag_.load())
+        if (state_ == state::aborted)
         {
             return false;
         }
@@ -61,15 +61,49 @@ class safe_queue
         cond_not_full_.notify_all();
     }
 
+    template <typename Predicate>
+    void discard_while(Predicate discard)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        while (!queue_.empty() && discard(queue_.front()))
+        {
+            queue_.pop();
+        }
+        cond_not_full_.notify_all();
+    }
+
     void abort()
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        abort_flag_.store(true);
+        state_ = state::aborted;
         cond_not_empty_.notify_all();
         cond_not_full_.notify_all();
     }
 
-    void reset() { abort_flag_.store(false); }
+    // 旧包的写入立即取消，读者继续等待新序号的第一项。
+    void begin_seek()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state_ != state::aborted)
+        {
+            serial_.fetch_add(1);
+            state_ = state::seeking;
+            cond_not_full_.notify_all();
+        }
+    }
+
+    void finish_seek(T first)
+    {
+        std::queue<T> fresh;
+        fresh.push(std::move(first));
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state_ == state::seeking)
+        {
+            queue_.swap(fresh);
+            state_ = state::running;
+            cond_not_empty_.notify_one();
+        }
+    }
 
     void limit_capacity(size_t limit)
     {
@@ -113,8 +147,6 @@ class safe_queue
 
     [[nodiscard]] int serial() const { return serial_.load(); }
 
-    void add_serial() { serial_.fetch_add(1); }
-
    private:
     [[nodiscard]] bool full_locked() const { return queue_.size() >= max_size_ || (!prefetch_ && !queue_.empty()); }
 
@@ -122,7 +154,8 @@ class safe_queue
     mutable std::mutex mutex_;
     size_t max_size_{0};
     bool prefetch_{true};
-    std::atomic<bool> abort_flag_{false};
+    enum class state { running, seeking, aborted };
+    state state_{state::running};
     std::condition_variable cond_not_full_;
     std::condition_variable cond_not_empty_;
     std::atomic<int> serial_{0};

@@ -346,9 +346,14 @@ void playback_session::seek(double target)
     {
         audio_backend_->flush();
     }
-    video_frames_.clear();
-    audio_frames_.clear();
     demuxer_.seek(target);
     // 停在目标处，由跳转后最先输出的音频或画面重新驱动。
     clock_.set(target, -1);
+    // 先中止旧包再腾出帧队列空间，此时新序号的帧可能已经入队。
+    const auto discard_old_frames = [](auto &frames, int serial)
+    {
+        frames.discard_while([serial](const auto &frame) { return frame != nullptr && frame->serial() != serial; });
+    };
+    discard_old_frames(video_frames_, video_packets_.serial());
+    discard_old_frames(audio_frames_, audio_packets_.serial());
 }

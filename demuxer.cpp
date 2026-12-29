@@ -214,23 +214,13 @@ void demuxer::seek(double seconds)
     std::lock_guard<std::mutex> lock(seek_mutex_);
     LOG_INFO("demuxer seek requested to {}", seconds);
     eof_reached_.store(false);
-    if (video_queue_ != nullptr)
-    {
-        video_queue_->add_serial();
-    }
-    if (audio_queue_ != nullptr)
-    {
-        audio_queue_->add_serial();
-    }
     seek_req_.store(seconds);
-
-    if (video_queue_ != nullptr)
+    for (auto *queue : {video_queue_, audio_queue_})
     {
-        video_queue_->abort();
-    }
-    if (audio_queue_ != nullptr)
-    {
-        audio_queue_->abort();
+        if (queue != nullptr)
+        {
+            queue->begin_seek();
+        }
     }
 }
 
@@ -399,7 +389,7 @@ void demuxer::run()
     while (!abort_.load())
     {
         {
-            // 请求发布和队列恢复必须互斥，避免 reset 后才执行请求中的 abort。
+            // 请求发布和队列恢复必须互斥，避免旧跳转的清空包使用新序号。
             std::lock_guard<std::mutex> lock(seek_mutex_);
             const double target = seek_req_.exchange(-1.0);
             if (target >= 0.0)
@@ -431,8 +421,6 @@ void demuxer::run()
                     {
                         continue;
                     }
-                    queue->clear();
-                    queue->reset();
                     auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt, audio_shift_);
                     pkt->set_serial(queue->serial());
                     // 连续跳转会清掉尚未处理的清空包，所以换过流之后每次都附带解码参数。
@@ -440,7 +428,7 @@ void demuxer::run()
                     {
                         LOG_ERROR("demuxer copy audio parameters failed");
                     }
-                    queue->push(pkt);
+                    queue->finish_seek(std::move(pkt));
                 }
 
                 video_serial = video_queue_ != nullptr ? video_queue_->serial() : 0;

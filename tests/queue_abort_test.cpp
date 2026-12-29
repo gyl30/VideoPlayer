@@ -70,6 +70,70 @@ bool abort_wakes_waiter(int capacity, bool producer)
     return woke && queue.size() == (producer ? static_cast<size_t>(capacity) : 0);
 }
 
+bool seek_replaces_pending_packets()
+{
+    safe_queue<int> queue(1);
+    queue.push(1);
+    release_wait.store(true);
+    entering_wait.store(false);
+    gate.store(true);
+    bool written = false;
+    std::thread producer([&]() { written = queue.push(2); });
+    while (!entering_wait.load())
+    {
+        std::this_thread::yield();
+    }
+    queue.begin_seek();
+    producer.join();
+    if (written || queue.push(3, true))
+    {
+        return false;
+    }
+
+    entering_wait.store(false);
+    gate.store(true);
+    std::atomic<bool> done{false};
+    int received = 0;
+    std::thread reader([&]()
+    {
+        if (!queue.pop(received))
+        {
+            received = -1;
+        }
+        done.store(true);
+    });
+    while (!entering_wait.load() && !done.load())
+    {
+        std::this_thread::yield();
+    }
+    queue.begin_seek();
+    queue.finish_seek(4);
+    reader.join();
+    return received == 4 && queue.serial() == 2 && queue.empty();
+}
+
+bool abort_during_seek_is_final()
+{
+    safe_queue<int> queue(1);
+    queue.begin_seek();
+    queue.abort();
+    queue.finish_seek(1);
+    int value = 0;
+    return !queue.push(2, true) && !queue.pop(value);
+}
+
+bool discard_preserves_new_frames()
+{
+    safe_queue<int> frames(3);
+    frames.push(1);
+    frames.push(2);
+    frames.push(2);
+    frames.discard_while([](int serial) { return serial != 2; });
+    int first = 0;
+    int second = 0;
+    return frames.size() == 2 && frames.pop(first) && frames.pop(second) && first == 2 && second == 2;
+}
+
 int main()
 {
     real_wait = reinterpret_cast<wait_function>(dlvsym(RTLD_NEXT, "pthread_cond_wait", "GLIBC_2.3.2"));
@@ -83,6 +147,16 @@ int main()
                 return 1;
             }
         }
+    }
+    if (!seek_replaces_pending_packets() || !abort_during_seek_is_final())
+    {
+        std::printf("跳转未丢弃旧包或覆盖了停止状态\n");
+        return 1;
+    }
+    if (!discard_preserves_new_frames())
+    {
+        std::printf("跳转后未正确保留新帧\n");
+        return 1;
     }
     return 0;
 }
