@@ -92,10 +92,12 @@ AVPixelFormat decoder::get_hw_format(AVCodecContext *ctx, const AVPixelFormat *p
 void decoder::close_codec_context()
 {
     downloads_.reset();
+    cuda_frames_.reset();
     if (codec_ctx_ != nullptr)
     {
         avcodec_free_context(&codec_ctx_);
     }
+    session_.reset();
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
     hw_rejected_ = false;
@@ -334,9 +336,24 @@ bool decoder::precedes_target(media_frame &frame, int64_t target)
 std::shared_ptr<media_frame> decoder::output_frame(const std::shared_ptr<media_frame> &frame)
 {
     const AVFrame *src = frame->raw();
-    if (src->hw_frames_ctx == nullptr || (cuda_output_.load() && is_cuda_nv12(src)))
+    if (src->hw_frames_ctx == nullptr)
     {
         return frame;
+    }
+    if (cuda_output_.load() && is_cuda_nv12(src))
+    {
+        if (auto copied = cuda_frames_.copy(src))
+        {
+            return copied;
+        }
+        LOG_WARN("decoder CUDA frame copy failed, using host transfer name {}", name_);
+        cuda_output_.store(false);
+    }
+    if (!cuda_output_.load())
+    {
+        // 改走主存后不再需要这些显存，留给解码器重建使用。
+        cuda_frames_.reset();
+        session_.reset();
     }
     return downloads_.download(src);
 }
@@ -421,6 +438,10 @@ void decoder::run()
             }
             else if (codec_ctx_ != nullptr)
             {
+                if (codec_ctx_->codec_id == AV_CODEC_ID_H264 && cuda_frames_.in_use())
+                {
+                    session_.open(codec_ctx_->hw_device_ctx);
+                }
                 avcodec_flush_buffers(codec_ctx_);
             }
             held_frame.reset();

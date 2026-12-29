@@ -1,5 +1,6 @@
 #include "hardware_frame.h"
 #include "deinterlacer.h"
+#include <array>
 #include <limits>
 
 extern "C"
@@ -73,4 +74,52 @@ std::shared_ptr<media_frame> cuda_download_pool::download(const AVFrame *src)
         return nullptr;
     }
     return software_frame;
+}
+
+bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
+{
+    if (frames_ != nullptr)
+    {
+        const auto *frames = reinterpret_cast<const AVHWFramesContext *>(frames_->data);
+        if (frames->device_ref->data == surface.device_ref->data && frames->width == surface.width && frames->height == surface.height)
+        {
+            return true;
+        }
+        reset();
+    }
+    frames_ = av_hwframe_ctx_alloc(surface.device_ref);
+    if (frames_ == nullptr)
+    {
+        return false;
+    }
+    auto *frames = reinterpret_cast<AVHWFramesContext *>(frames_->data);
+    frames->format = surface.format;
+    frames->sw_format = surface.sw_format;
+    frames->width = surface.width;
+    frames->height = surface.height;
+    bool ready = av_hwframe_ctx_init(frames_) >= 0;
+    // 队列两张，解码、同步、待交付和正在显示各一张。先备齐，不足时立即归还，以免播放中途占满显存而挤占窗口纹理。
+    std::array<media_frame, 6> reserved;
+    for (auto &frame : reserved)
+    {
+        ready = ready && av_hwframe_get_buffer(frames_, frame.raw(), 0) >= 0;
+    }
+    if (!ready)
+    {
+        reset();
+    }
+    return ready;
+}
+
+std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src)
+{
+    const auto *surface = reinterpret_cast<const AVHWFramesContext *>(src->hw_frames_ctx->data);
+    auto frame = std::make_shared<media_frame>();
+    // 复制与 NVDEC 后处理、纹理上传使用同一条 CUDA 流，按提交顺序执行，无需在此等待。
+    if (!prepare(*surface) || av_hwframe_get_buffer(frames_, frame->raw(), 0) < 0 || av_hwframe_transfer_data(frame->raw(), src, 0) < 0 ||
+        av_frame_copy_props(frame->raw(), src) < 0)
+    {
+        return nullptr;
+    }
+    return frame;
 }

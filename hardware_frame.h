@@ -27,4 +27,25 @@ class cuda_download_pool
     int bytes_ = 0;
 };
 
+// 解码器输出的画面占用解码表面，并让跳转前的旧解码器无法释放。复制到单独的显存后两者可立即归还。
+class cuda_frame_pool
+{
+   public:
+    cuda_frame_pool() = default;
+    ~cuda_frame_pool() { reset(); }
+    cuda_frame_pool(const cuda_frame_pool &) = delete;
+    cuda_frame_pool &operator=(const cuda_frame_pool &) = delete;
+
+    // src 须满足 is_cuda_nv12，显存不足时返回空。
+    [[nodiscard]] std::shared_ptr<media_frame> copy(const AVFrame *src);
+    [[nodiscard]] bool in_use() const { return frames_ != nullptr; }
+    void reset() { av_buffer_unref(&frames_); }
+
+   private:
+    [[nodiscard]] bool prepare(const AVHWFramesContext &surface);
+
+   private:
+    AVBufferRef *frames_ = nullptr;
+};
+
 #endif

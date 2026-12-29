@@ -37,6 +37,8 @@ class seek_tests : public QObject
     void resume_after_blocked_ui_data();
     void resume_after_blocked_ui();
     void all_frames_decoded();
+    void held_cuda_frames_keep_hardware_decode_data();
+    void held_cuda_frames_keep_hardware_decode();
     void audio_starts_at_target();
 
    private:
@@ -67,6 +69,23 @@ int label_seconds(main_window &window)
     const QString text = window.findChild<QLabel *>("timeLabel")->text().left(8);
     return QTime(0, 0).secsTo(QTime::fromString(text, "HH:mm:ss"));
 }
+
+// 与 decoder 相同，取第一个能打开的设备。
+AVHWDeviceType preferred_h264_device()
+{
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    for (int index = 0; const AVCodecHWConfig *config = codec != nullptr ? avcodec_get_hw_config(codec, index) : nullptr; ++index)
+    {
+        AVBufferRef *device = nullptr;
+        if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0 &&
+            av_hwdevice_ctx_create(&device, config->device_type, nullptr, nullptr, 0) >= 0)
+        {
+            av_buffer_unref(&device);
+            return config->device_type;
+        }
+    }
+    return AV_HWDEVICE_TYPE_NONE;
+}
 }  // namespace
 
 void seek_tests::initTestCase()
@@ -85,7 +104,8 @@ void seek_tests::initTestCase()
     const QStringList audio = {"-f", "lavfi", "-i", "sine=duration=12"};
     const QStringList encode = {"-c:v", "mpeg4", "-q:v", "1", "-g", "100", "-bf", "2", "-sc_threshold", "1000000000"};
     media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "aac", media_path_});
-    media_fixture::run_ffmpeg({"-i", media_path_, "-c", "copy", "-an", video_only_path_});
+    // 单独编码，避免部分 FFmpeg 版本按 AAC 编码延迟推后画面时间。
+    media_fixture::run_ffmpeg(video + encode + QStringList{video_only_path_});
     media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "mp2", "-output_ts_offset", "100", offset_path_});
     media_fixture::run_ffmpeg({"-f",
                                "lavfi",
@@ -522,6 +542,96 @@ void seek_tests::all_frames_decoded()
     decode_thread.join();
     QCOMPARE(first_pass, k_frame_count);
     QCOMPARE(second_pass, k_frame_count);
+}
+
+void seek_tests::held_cuda_frames_keep_hardware_decode_data()
+{
+    QTest::addColumn<int>("b_frames");
+    QTest::newRow("无 B 帧") << 0;
+    QTest::newRow("带 B 帧") << 3;
+}
+
+// 画面若仍占用解码表面，持有的数量超过表面数后硬解会失败并退回软解。
+void seek_tests::held_cuda_frames_keep_hardware_decode()
+{
+    QFETCH(int, b_frames);
+    if (!media_fixture::has_encoder("libx264"))
+    {
+        QSKIP("此项需要 FFmpeg 的 libx264 编码器");
+    }
+    if (preferred_h264_device() != AV_HWDEVICE_TYPE_CUDA)
+    {
+        QSKIP("此项需要由 CUDA 解码 H.264");
+    }
+    constexpr int k_frames = 40;
+    const QString path = directory_.filePath(QString("cuda%1.mkv").arg(b_frames));
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=20", "-frames:v", QString::number(k_frames), "-c:v", "libx264",
+                               "-pix_fmt", "yuv420p", "-refs", "1", "-bf", QString::number(b_frames), "-g", "20", path});
+    const auto decode_twice = [&path](bool hardware)
+    {
+        safe_queue<std::shared_ptr<media_packet>> packets;
+        safe_queue<std::shared_ptr<media_frame>> frames(1000);
+        std::vector<std::shared_ptr<media_frame>> held;
+        demuxer source;
+        decoder video;
+        if (!source.open(path.toStdString(), &packets, nullptr) ||
+            !video.open(source.codec_par(source.video_index()), &packets, &frames, "Test", hardware))
+        {
+            return held;
+        }
+        video.set_cuda_output(true);
+        std::thread demux_thread([&]() { source.run(); });
+        std::thread decode_thread([&]() { video.run(); });
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            std::shared_ptr<media_frame> frame;
+            while (frames.pop(frame) && frame != nullptr && !frame->eof())
+            {
+                if (!frame->flush())
+                {
+                    held.push_back(frame);
+                }
+            }
+            if (pass == 0)
+            {
+                source.seek(0.0);
+            }
+        }
+        source.stop();
+        video.stop();
+        packets.abort();
+        frames.abort();
+        demux_thread.join();
+        decode_thread.join();
+        return held;
+    };
+
+    const auto expected = decode_twice(false);
+    const auto actual = decode_twice(true);
+    QCOMPARE(expected.size(), size_t{2 * k_frames});
+    QCOMPARE(actual.size(), expected.size());
+    cuda_download_pool downloads;
+    for (size_t i = 0; i < actual.size(); ++i)
+    {
+        QVERIFY2(is_cuda_nv12(actual[i]->raw()), qPrintable(QString("第 %1 帧不是显存画面").arg(i)));
+        QCOMPARE(actual[i]->timestamp(), expected[i]->timestamp());
+        const auto host = downloads.download(actual[i]->raw());
+        QVERIFY(host != nullptr);
+        const AVFrame *nv12 = host->raw();
+        const AVFrame *yuv = expected[i]->raw();
+        bool same = true;
+        for (int y = 0; y < yuv->height; ++y)
+        {
+            const uint8_t *luma = yuv->data[0] + y * yuv->linesize[0];
+            same = same && std::equal(luma, luma + yuv->width, nv12->data[0] + y * nv12->linesize[0]);
+            for (int x = 0; x < yuv->width; ++x)
+            {
+                const uint8_t *chroma = yuv->data[1 + x % 2] + y / 2 * yuv->linesize[1 + x % 2];
+                same = same && nv12->data[1][y / 2 * nv12->linesize[1] + x] == chroma[x / 2];
+            }
+        }
+        QVERIFY2(same, qPrintable(QString("第 %1 帧与软解不一致").arg(i)));
+    }
 }
 
 void seek_tests::audio_starts_at_target()

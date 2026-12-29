@@ -6,6 +6,7 @@
 #include <optional>
 #include "safe_queue.h"
 #include "hardware_frame.h"
+#include "nvdec_session.h"
 
 class decoder
 {
@@ -51,6 +52,8 @@ class decoder
     safe_queue<std::shared_ptr<media_frame>> *frame_queue_ = nullptr;
     safe_queue<std::shared_ptr<media_packet>> *packet_queue_ = nullptr;
     cuda_download_pool downloads_;
+    cuda_frame_pool cuda_frames_;
+    nvdec_session session_;
     std::atomic<bool> cuda_output_{false};
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     AVHWDeviceType hw_device_type_ = AV_HWDEVICE_TYPE_NONE;

@@ -160,10 +160,7 @@ void preview_tests::queued_preview_is_superseded()
 
 void preview_tests::exact_frame_and_cancellation()
 {
-    QProcess encoders;
-    encoders.start("ffmpeg", {"-hide_banner", "-encoders"});
-    QVERIFY(encoders.waitForFinished());
-    if (!encoders.readAllStandardOutput().contains("libx264 "))
+    if (!media_fixture::has_encoder("libx264"))
     {
         QSKIP("此项需要 FFmpeg 的 libx264 编码器");
     }

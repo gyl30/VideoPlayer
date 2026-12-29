@@ -1,0 +1,25 @@
+#ifndef NVDEC_SESSION_H
+#define NVDEC_SESSION_H
+
+#include <memory>
+
+struct AVBufferRef;
+
+// 驱动关闭最后一个 NVDEC 会话约需 200 毫秒，而 H.264 每次跳转都会重建解码器。
+// 直传播放首次跳转时另开一个最小的会话，占用约 5 MiB 显存，避免每次跳转都等待。
+class nvdec_session
+{
+   public:
+    nvdec_session();
+    ~nvdec_session();
+
+    // 已打开时不重复创建。创建失败时跳转仍可用，只是较慢。
+    void open(AVBufferRef *device);
+    void reset();
+
+   private:
+    struct state;
+    std::unique_ptr<state> state_;
+};
+
+#endif

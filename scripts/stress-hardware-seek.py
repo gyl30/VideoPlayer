@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""在隔离的 NVIDIA 桌面反复定位 4K60 样片，核对屏幕帧号、CUDA 解码和直传，并记录进程显存。"""
+import argparse
+from contextlib import contextmanager
+import ctypes
+import json
+import os
+from pathlib import Path
+import random
+import re
+import runpy
+import statistics
+import subprocess as sp
+import sys
+from threading import Event, Thread
+from time import monotonic, sleep
+
+import dbus
+import psutil
+from Xlib import display
+
+from benchmark_decoder import prepare
+from benchmark_video import WINDOW, configure_desktop, fixture, frame_id, isolated_session
+
+bench = runpy.run_path(str(Path(__file__).with_name("benchmark-frontends.py")))
+child, wait, check, PLAYER = (bench[k] for k in ("child", "wait", "check", "PLAYER"))
+FPS = 60
+FRAMES = 10 * FPS
+FAULTS = {
+    "oom": r"CUDA_ERROR_OUT_OF_MEMORY",
+    "no_surface": r"No decoder surfaces left",
+    "software": r"decoder software decode enabled name Video",
+    "upload_failed": r"using host transfer",
+}
+
+
+class ProcessInfo(ctypes.Structure):
+    _fields_ = [("pid", ctypes.c_uint), ("memory", ctypes.c_ulonglong),
+                ("gpu", ctypes.c_uint), ("compute", ctypes.c_uint)]
+
+
+class GraphicsMemory:
+    """经 NVML 读取第一块显卡上单个进程的显存，不受其他程序占用变化的影响。"""
+
+    def __init__(self):
+        self.nvml = ctypes.CDLL("libnvidia-ml.so.1")
+        self.device = ctypes.c_void_p()
+        check(self.nvml.nvmlInit_v2() == 0 and
+              self.nvml.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(self.device)) == 0, "无法读取 NVML")
+
+    def used_mib(self, pid):
+        count, items = ctypes.c_uint(64), (ProcessInfo * 64)()
+        code = self.nvml.nvmlDeviceGetGraphicsRunningProcesses_v3(self.device, ctypes.byref(count), items)
+        check(code == 0, f"NVML 查询失败 {code}")
+        return next((item.memory >> 20 for item in items[:count.value] if item.pid == pid), 0)
+
+    @contextmanager
+    def peak(self, pid):
+        """采样间隔约 5 毫秒，更短的尖峰可能漏记。读数失败或始终为零时报错。"""
+        result, done, errors = {"mib": 0}, Event(), []
+
+        def poll():
+            try:
+                while not done.wait(.005):
+                    result["mib"] = max(result["mib"], self.used_mib(pid))
+            except Exception as error:
+                errors.append(error)
+
+        thread = Thread(target=poll, daemon=True)
+        thread.start()
+        try:
+            yield result
+        finally:
+            done.set()
+            thread.join()
+        if errors:
+            raise RuntimeError(f"显存采样中断 {errors[0]}")
+        check(result["mib"] > 0, "没有取得播放器的显存读数")
+
+
+@contextmanager
+def limited_memory(free_mib):
+    """占住多余显存，使每次启动时的空闲量一致。桌面占用更高时无法补足，由实际读数反映。"""
+    cuda, device, context = ctypes.CDLL("libcuda.so.1"), ctypes.c_int(), ctypes.c_void_p()
+    free, total, block = ctypes.c_size_t(), ctypes.c_size_t(), ctypes.c_uint64()
+
+    def call(name, *arguments):
+        code = getattr(cuda, name)(*arguments)
+        check(code == 0, f"{name} 失败 {code}")
+
+    call("cuInit", 0)
+    call("cuDeviceGet", ctypes.byref(device), 0)
+    call("cuCtxCreate_v2", ctypes.byref(context), 0, device)
+    try:
+        call("cuMemGetInfo_v2", ctypes.byref(free), ctypes.byref(total))
+        extra = free.value - (free_mib << 20)
+        if free_mib and extra > 0:
+            call("cuMemAlloc_v2", ctypes.byref(block), ctypes.c_size_t(extra))
+            call("cuMemGetInfo_v2", ctypes.byref(free), ctypes.byref(total))
+        yield free.value >> 20
+    finally:
+        cuda.cuCtxDestroy_v2(context)
+
+
+def await_frame(window, target, start, timeout=3):
+    while (shown := frame_id(window)) != target:
+        check(monotonic() - start < timeout, f"未显示目标帧 {target}，实际 {shown}")
+        sleep(.003)
+    return round((monotonic() - start) * 1000, 2)
+
+
+def faults(log):
+    text = log.read_text(errors="replace")
+    return {name: len(re.findall(pattern, text)) for name, pattern in FAULTS.items()}
+
+
+def summarize(values):
+    ordered = sorted(values)
+    return dict(median=round(statistics.median(ordered), 2), p95=ordered[(len(ordered) * 95 - 1) // 100],
+                min=ordered[0], max=ordered[-1])
+
+
+def measure(row, folder, exe, clip, bus, screen, memory, args):
+    env = prepare(folder, "cpp", True)
+    log = folder / "player.log"
+    order = random.Random(args.seed)
+    with child(log, exe, clip, env=os.environ | env) as app:
+        window = bench["find_window"](screen, app.pid, "cpp", WINDOW)
+        wait(lambda: frame_id(window), lambda n: n is not None)
+        wait(lambda: bus.name_has_owner(bench["common"]["SERVICE"]))
+        obj = bus.get_object(bench["common"]["SERVICE"], "/org/mpris/MediaPlayer2")
+        player, props = dbus.Interface(obj, PLAYER), dbus.Interface(obj, dbus.PROPERTIES_IFACE)
+        process = psutil.Process(app.pid)
+
+        def state(expected):
+            wait(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda s: s == expected)
+
+        state("Playing")
+        sp.run(["xdotool", "windowactivate", "--sync", str(window.id)], check=True, timeout=3)
+        with memory.peak(app.pid) as peak:
+            row["play"] = bench["playback"](window, WINDOW, lambda: bench["cpu_seconds"](process), args.play)
+        row["play_mib"] = peak["mib"]
+        player.Pause()
+        state("Paused")
+        track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
+        row.update(seeks=0, wrong=[], steps=0, resumes=0, first_fault=None)
+        latency, step_ms, resume_ms, peaks = [], [], [], []
+
+        def seek(target):
+            player.SetPosition(track, target * 1_000_000 // FPS)
+
+        for index in range(1, args.seeks + 1):
+            # 末尾两秒留给恢复播放，每十次有一次连发五个目标，只认最后一个。
+            targets = [order.randrange(FRAMES - 2 * FPS) for _ in range(5 if index % 10 == 0 else 1)]
+            target = targets[-1]
+            with memory.peak(app.pid) as peak:
+                start = monotonic()
+                for each in targets:
+                    seek(each)
+                try:
+                    latency.append(await_frame(window, target, start))
+                    sleep(.05)
+                    check(frame_id(window) == target, "目标画面出现后又变化")
+                    if index % 2 == 0:
+                        # 预览由软解提前显示，单步则须等硬解到达目标。
+                        start = monotonic()
+                        sp.run(["xdotool", "key", "period"], check=True, timeout=3)
+                        step_ms.append(await_frame(window, target + 1, start))
+                        row["steps"] += 1
+                    if index % 20 == 0:
+                        start = monotonic()
+                        player.Play()
+                        while (frame_id(window) or 0) <= target + 6:
+                            check(monotonic() - start < 3, "恢复播放后画面未推进")
+                            sleep(.003)
+                        resume_ms.append(round((monotonic() - start) * 1000, 2))
+                        row["resumes"] += 1
+                        player.Pause()
+                        state("Paused")
+                except RuntimeError as error:
+                    row["wrong"].append(dict(index=index, target=target, error=str(error)))
+            peaks.append(peak["mib"])
+            row["seeks"] = index
+            if row["first_fault"] is None and any(faults(log).values()):
+                row["first_fault"] = index
+        row["latency_ms"] = summarize(latency) if latency else None
+        row["step_ms"] = summarize(step_ms) if step_ms else None
+        row["resume_ms"] = summarize(resume_ms) if resume_ms else None
+        row["seek_peak_mib"] = max(peaks)
+        row["seek_peak_trend_mib"] = [max(peaks[i:i + 10]) for i in range(0, len(peaks), 10)]
+        row["rss_mib"] = round(process.memory_info().rss / 2**20, 1)
+        dbus.Interface(obj, bench["ROOT"]).Quit()
+        check(app.wait(timeout=5) == 0, "退出失败")
+        row["latencies_ms"] = latency
+    row["faults"] = faults(log)
+    row["direct"] = "CUDA OpenGL texture upload enabled" in log.read_text(errors="replace")
+    row["passed"] = not row["wrong"] and not any(row["faults"].values()) and row["direct"]
+
+
+def run(args):
+    root = args.isolated
+    configure_desktop(root, nvidia=not args.xvfb)
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb")
+    clips = {}
+    for kind in args.clips:
+        clips[kind] = root / f"{kind}.mkv"
+        fixture(clips[kind], FPS, 2160, h264=True, key_seconds=2, b_frames=kind == "bframes")
+    bus, screen, memory = dbus.SessionBus(), display.Display(), GraphicsMemory()
+    passed = True
+    with bench["window_manager"](root, nvidia=not args.xvfb):
+        sleep(.8)
+        for trial in range(1, args.rounds + 1):
+            for kind in args.clips:
+                for number, exe in enumerate(args.players):
+                    folder = root / f"{trial}-{kind}-{number}"
+                    folder.mkdir(mode=0o700)
+                    row = dict(player=str(exe), clip=kind, trial=trial, seed=args.seed, passed=False)
+                    try:
+                        with limited_memory(args.free_mib) as row["free_mib"]:
+                            measure(row, folder, exe, clips[kind], bus, screen, memory, args)
+                    except Exception as error:
+                        row["error"] = str(error)
+                    passed &= row["passed"]
+                    print(json.dumps(row, ensure_ascii=False), flush=True)
+    return int(not passed)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("players", type=Path, nargs="+", help="要对照的 VideoPlayer，每轮依次运行")
+    parser.add_argument("--clips", choices=("plain", "bframes"), nargs="+", default=["plain", "bframes"])
+    parser.add_argument("--seeks", type=int, default=100)
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--play", type=float, default=1.3, help="定位前连续播放并采样的秒数")
+    parser.add_argument("--free-mib", type=int, default=0, help="每次启动前占用显存，只留下指定的空闲量，0 表示不限制")
+    parser.add_argument("--seed", type=int, default=487)
+    parser.add_argument("--xvfb", action="store_true",
+                        help="当前用户不能打开 DRM 设备时改用 Xvfb，播放器启动命令须自行接入 NVIDIA OpenGL")
+    parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.seeks < 1 or args.rounds < 1 or args.free_mib < 0 or not 0 < args.play <= 7:
+        parser.error("定位次数和轮数须为正数，空闲显存不能为负数，播放采样不超过 7 秒")
+    if not args.isolated:
+        sys.exit(isolated_session("vp-seek-", nvidia=not args.xvfb))
+    sys.exit(run(args))

@@ -166,6 +166,7 @@ add_executable(VideoPlayer
     demuxer.cpp
     decoder.cpp
     hardware_frame.cpp
+    nvdec_session.cpp
     cuda_texture.cpp
     ambient_sampler.cpp
     deinterlacer.cpp

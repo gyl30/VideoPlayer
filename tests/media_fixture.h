@@ -21,6 +21,13 @@ inline bool isolate_settings(const QTemporaryDir &directory)
     return QSettings("gyl30", "VideoPlayer").fileName().startsWith(directory.path() + '/');
 }
 
+inline bool has_encoder(const QByteArray &name)
+{
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", {"-hide_banner", "-encoders"});
+    return ffmpeg.waitForFinished() && ffmpeg.readAllStandardOutput().contains(' ' + name + ' ');
+}
+
 inline void run_ffmpeg(const QStringList &arguments)
 {
     QProcess ffmpeg;
