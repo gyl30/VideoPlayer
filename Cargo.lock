@@ -9971,6 +9971,7 @@ dependencies = [
  "player-accessibility",
  "player-core",
  "player-x11",
+ "rustix 1.1.7",
  "x11",
 ]
 

@@ -2,11 +2,15 @@
 mod caption;
 #[cfg(target_os = "linux")]
 mod close;
+#[cfg(target_os = "linux")]
+mod idle;
 #[path = "../../desktop/pointer.rs"]
 mod pointer;
 #[path = "../../desktop/track.rs"]
 mod track;
 use caption::Appearance;
+#[cfg(target_os = "linux")]
+use idle::IdleWait;
 use makepad_widgets::*;
 use player_accessibility::{Bridge, Command as Accessible};
 use player_core::{
@@ -151,6 +155,9 @@ struct App {
     drop_target: Option<xdnd::Target>,
     #[rust]
     timer: Timer,
+    #[cfg(target_os = "linux")]
+    #[rust]
+    idle: IdleWait,
     #[rust]
     texture: Option<Texture>,
     #[rust]
@@ -206,7 +213,11 @@ impl AppMain for App {
         }
         self.ui.handle_event(cx, event, &mut Scope::empty());
         match event {
-            Event::Startup => self.timer = cx.start_timeout(0.001),
+            Event::Startup => {
+                #[cfg(target_os = "linux")]
+                self.idle.install();
+                self.timer = cx.start_timeout(0.001);
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Event::WindowCloseRequested(request) if self.player.handle_close_request() => {
                 request.accept_close.set(false);
@@ -316,8 +327,13 @@ impl AppMain for App {
             _ => {}
         }
         if self.timer.is_event(event).is_some() {
+            #[cfg(target_os = "linux")]
+            let start = std::time::Instant::now();
             self.refresh(cx);
-            self.timer = cx.start_timeout(self.player.refresh_interval().as_secs_f64());
+            let interval = self.player.refresh_interval();
+            #[cfg(target_os = "linux")]
+            self.idle.refresh_at(start + interval);
+            self.timer = cx.start_timeout(interval.as_secs_f64());
         }
     }
 }
