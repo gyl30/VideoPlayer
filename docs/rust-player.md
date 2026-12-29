@@ -12,7 +12,7 @@ cargo run --locked -p player-gpui -- "/路径/视频.mkv"
 | GPUI | `player-gpui` | GPUI 与 gpui_platform |
 | iced | `player-iced` | Tiny Skia |
 | egui | `player-egui` | eframe 与 OpenGL |
-| Slint | `player-slint` | winit 与软件渲染 |
+| Slint | `player-slint` | winit、FemtoVG/OpenGL 和软件渲染 |
 | GTK4 | `player-gtk4` | GTK 控件与 GDK 纹理 |
 | Dioxus | `player-dioxus` | Dioxus Desktop 与 WebKitGTK |
 | Tauri | `player-tauri` | Tauri 2 与内嵌 HTML、JS、CSS |
@@ -187,13 +187,32 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 [功能矩阵与复测方法](player-parity.md)列出各前端、播放内核和桌面环境的测试范围。
 
 - 窗口模式下播放列表和视频并排显示，全屏时列表从右侧滑入。菜单浮在画面上方。Floem 进入全屏时另开窗口，返回时恢复原窗口和键盘焦点。切换置顶时可能重建窗口。
-- GTK4 和 egui 在等比或拉伸且没有界面叠层时直接缩放视频纹理。其他前端、特殊画幅和菜单叠层使用共享画布。画布宽高恰好是视频的一半且无需绘制叠层时，可直接缩小解码帧并输出 RGBA。HDR 映射到 SDR。
+- GTK4 和 egui 在等比或拉伸且没有界面叠层时直接缩放视频纹理。Slint 可以直接缩放 I420 和 NV12 纹理，支持全部画幅模式。没有启用纹理显示时使用共享画布。画布宽高恰好是视频的一半且无需绘制叠层时，可直接缩小解码帧并输出 RGBA。HDR 映射到 SDR。
 - 后退一帧优先使用局部时间轴上的上一帧。无法建立时间轴时先尝试跳到当前画面起点前 2 毫秒，缺少画面时间戳时才按标称帧率估算。
 - 原生 Wayland 上不支持的置顶请求会回滚并显示提示。Makepad 需要 X11 或 XWayland。X11 下，10 个前端在全屏时按 Alt+F4 都会返回普通窗口，桌面播放器接口的退出命令会关闭应用。输入法、读屏和桌面集成能力随框架而异。
 
 ## 播放刷新
 
 播放时，Rust 版根据视频帧率、倍速和当前操作调整刷新间隔。GTK4 在高帧率播放和拖动进度条时使用窗口帧时钟。窗口最小化后仍会处理桌面控制和播放结束事件。其他前端使用各自的定时器或重绘接口。帧率未知时按 30 fps 估算。实际显示帧率受解码、绘制和桌面合成速度限制。
+
+### Slint 视频纹理
+
+Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 GStreamer 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。硬解帧仍需经过系统内存。
+
+需要 HDR 色调映射、旋转或软件叠层时会使用共享画布。视频纹理初始化或绘制失败后，当前窗口退回软件合成。可以用以下命令查看首次使用的纹理格式和尺寸，或强制整个窗口使用软件渲染。硬件解码仍由播放器设置控制。
+
+```sh
+cargo build --release --locked -p player-slint
+VP_VIDEO_TRACE=1 target/release/player-slint /path/to/video.mp4
+SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
+```
+
+用下列命令对照暂停、关闭媒体信息、改变尺寸和进出全屏时的实际窗口。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、GStreamer 的 x264enc 和 H.264 解码器。第二条命令还要求 nvh264dec。可加 `--reference 旧版路径` 使用单独的参照程序。
+
+```sh
+python3 scripts/check-slint-video.py target/release/player-slint
+python3 scripts/check-slint-video.py target/release/player-slint --hardware
+```
 
 ## 实际窗口的播放基准
 
