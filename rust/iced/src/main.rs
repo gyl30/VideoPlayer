@@ -43,6 +43,7 @@ struct Viewer {
     window: Option<window::Id>,
     icons: std::cell::RefCell<std::collections::HashMap<ui::Icon, image::Handle>>,
     frame: Option<image::Handle>,
+    last_refresh: time::Instant,
     size: Size,
     cursor: Point,
     clicks: ui::Clicks,
@@ -52,7 +53,7 @@ struct Viewer {
 
 #[derive(Debug, Clone)]
 enum Message {
-    Tick,
+    Tick(time::Instant),
     DroppedFile(std::path::PathBuf),
     Opened(window::Id, Size),
     CloseRequested(window::Id),
@@ -153,6 +154,7 @@ impl Viewer {
             caption: Default::default(),
             window: None,
             frame: None,
+            last_refresh: time::Instant::now(),
             icons: Default::default(),
             size: INITIAL_SIZE,
             cursor: Point::ORIGIN,
@@ -205,7 +207,10 @@ impl Viewer {
                 }
             }
             Message::DroppedFile(path) => self.dropped.push(path),
-            Message::Tick => {
+            // iced 在一批消息处理完后才绘制，上一轮刷新已覆盖当时到期的计时器。
+            Message::Tick(due) if due <= self.last_refresh => return Task::none(),
+            Message::Tick(_) => {
+                self.last_refresh = time::Instant::now();
                 if let Some(action) = self.dropped.take() {
                     self.player.dispatch(action);
                 }
@@ -571,7 +576,7 @@ impl Viewer {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            time::every(self.player.refresh_interval()).map(|_| Message::Tick),
+            time::every(self.player.refresh_interval()).map(Message::Tick),
             event::listen_with(events),
         ])
     }
