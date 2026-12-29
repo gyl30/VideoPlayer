@@ -78,7 +78,7 @@ display_rect calculate_display_rect(int scr_width, int scr_height, int pic_width
 }
 
 // 画面四周的留白用当前画面的模糊缩略图填充，压暗后不与画面本身混淆。
-constexpr int k_ambient_size = 32;
+constexpr int k_ambient_size = ambient_sampler::size;
 constexpr GLfloat k_ambient_brightness = 0.6F;
 using ambient_plane = std::array<uint8_t, static_cast<size_t>(k_ambient_size) * k_ambient_size>;
 
@@ -89,26 +89,24 @@ template <typename sample_type, int step = 1>
 ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width, int height)
 {
     constexpr int k_unit = sizeof(sample_type) == 1 ? 1 : 4;
-    constexpr int k_samples = 4;
-    constexpr int k_blur_radius = 3;
-    constexpr int k_blur_passes = 2;
+    constexpr int k_samples = ambient_sampler::samples;
+    constexpr int k_blur_radius = ambient_sampler::radius;
     constexpr int k_points = k_ambient_size * k_samples;
-    static_assert(k_points == ambient_sampler::size);
     const auto position = [](int point, int length) { return static_cast<int>((2 * static_cast<int64_t>(point) + 1) * length / (2 * k_points)); };
     const auto index = [](int x, int y) { return (static_cast<size_t>(y) * k_ambient_size) + static_cast<size_t>(x); };
 
-    std::array<float, std::tuple_size_v<ambient_plane>> cells{};
+    std::array<uint32_t, std::tuple_size_v<ambient_plane>> cells{};
     for (int y = 0; y < k_points; ++y)
     {
         const auto *row = reinterpret_cast<const sample_type *>(data + (static_cast<ptrdiff_t>(position(y, height)) * linesize));
         for (int x = 0; x < k_points; ++x)
         {
-            cells[index(x / k_samples, y / k_samples)] += static_cast<float>(row[step * position(x, width)]) / (k_samples * k_samples * k_unit);
+            cells[index(x / k_samples, y / k_samples)] += row[step * position(x, width)];
         }
     }
 
-    // 横向、纵向交替做均值模糊。
-    for (int pass = 0; pass < k_blur_passes * 2; ++pass)
+    // 与着色器一样，各轮只累加，最后统一取整。
+    for (int pass = 0; pass < ambient_sampler::passes; ++pass)
     {
         const auto source = cells;
         const bool horizontal = pass % 2 == 0;
@@ -116,19 +114,21 @@ ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width,
         {
             for (int x = 0; x < k_ambient_size; ++x)
             {
-                float sum = 0.0F;
+                uint32_t sum = 0;
                 for (int offset = -k_blur_radius; offset <= k_blur_radius; ++offset)
                 {
                     const int moved = std::clamp((horizontal ? x : y) + offset, 0, k_ambient_size - 1);
                     sum += horizontal ? source[index(moved, y)] : source[index(x, moved)];
                 }
-                cells[index(x, y)] = sum / (2 * k_blur_radius + 1);
+                cells[index(x, y)] = sum;
             }
         }
     }
 
     ambient_plane plane{};
-    std::transform(cells.begin(), cells.end(), plane.begin(), [](float value) { return static_cast<uint8_t>(std::min(std::lround(value), 255L)); });
+    constexpr uint32_t weight = ambient_sampler::weight * k_unit;
+    std::transform(cells.begin(), cells.end(), plane.begin(),
+                   [](uint32_t value) { return static_cast<uint8_t>(std::min((value + weight / 2) / weight, 255U)); });
     return plane;
 }
 }  // namespace
@@ -374,12 +374,13 @@ void video_widget::paintGL()
 
     const auto x_scale = static_cast<GLfloat>(scale.width());
     const auto y_scale = static_cast<GLfloat>(scale.height());
+    const bool direct = raw->format == AV_PIX_FMT_CUDA;
     if (margins)
     {
         program_->setUniformValue("nv12", 0);
         program_->setUniformValue("sampleScale", 1.0F);
         // 着色器只需处理留边。按实际帧缓冲像素向上取整，覆盖边界像素。
-        const auto draw = [this] { draw_picture(ambient_textures_, 1.0F, 1.0F, k_ambient_brightness); };
+        const auto draw = [this, direct] { draw_picture(direct ? sampler_.textures() : ambient_textures_, 1.0F, 1.0F, k_ambient_brightness); };
         if (glIsEnabled(GL_SCISSOR_TEST))
         {
             draw();
@@ -400,7 +401,6 @@ void video_widget::paintGL()
         }
     }
     // 10 位数据存放在 16 位纹理的低位，折算成与 8 位相同的刻度。
-    const bool direct = raw->format == AV_PIX_FMT_CUDA;
     program_->setUniformValue("nv12", direct || raw->format == AV_PIX_FMT_NV12 ? 1 : 0);
     program_->setUniformValue("sampleScale", is_high_depth(raw) ? 65535.0F / 1020.0F : 1.0F);
     draw_picture(direct ? cuda_.textures() : textures_, x_scale, y_scale, 1.0F);
@@ -458,9 +458,8 @@ bool video_widget::prepare_textures(bool margins)
             {
                 return true;
             }
-            if (sampler_.sample(cuda_.textures(), frame->width, frame->height))
+            if (sampler_.sample(cuda_.textures()))
             {
-                upload_ambient_light(frame);
                 ambient_uploaded_ = true;
                 return true;
             }
@@ -523,12 +522,7 @@ void video_widget::upload_ambient_light(const AVFrame *frame)
         const int width = (i == 0) ? frame->width : (frame->width + 1) / 2;
         const int height = (i == 0) ? frame->height : (frame->height + 1) / 2;
         ambient_plane plane;
-        if (frame->format == AV_PIX_FMT_CUDA)
-        {
-            constexpr int size = ambient_sampler::size;
-            plane = create_ambient_plane<uint8_t, 4>(sampler_.pixels.data() + i, size * 4, size, size);
-        }
-        else if (frame->format == AV_PIX_FMT_NV12 && i != 0)
+        if (frame->format == AV_PIX_FMT_NV12 && i != 0)
         {
             plane = create_ambient_plane<uint8_t, 2>(frame->data[1] + (i - 1), frame->linesize[1], width, height);
         }

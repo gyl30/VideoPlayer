@@ -368,7 +368,12 @@ void render_tests::cuda_screen_and_capture()
         const QImage screen = surface.grabFramebuffer();
         const QImage capture = surface.capture_frame();
         QVERIFY(!screen.isNull() && !capture.isNull());
+        surface.set_picture_fit(picture_fit::stretch);
+        const QImage stretched = surface.grabFramebuffer();
+        QVERIFY(stretched != screen);
         surface.on_frame_ready(gpu);
+        QCOMPARE(surface.grabFramebuffer(), stretched);
+        surface.set_picture_fit(picture_fit::original);
         QCOMPARE(surface.capture_frame(), capture);
         QCOMPARE(surface.grabFramebuffer(), screen);
         QCOMPARE(surface.grabFramebuffer(), screen);
