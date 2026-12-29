@@ -401,12 +401,16 @@ pub fn screenshot(p: &Picture, path: &Path, fit: usize, sideways: bool) -> Resul
 pub fn draw(p: &mut Player) -> Result<Frame> {
     let (width, height) = p.size;
     let (w, h) = (width as f64, height as f64);
-    // 原尺寸播放且没有叠层时，无需分配额外的 Cairo 输入和输出画布。
     if matches!(p.fit, 0 | 4 | 5)
         && let Some(pic) = p.plain_video()
-        && (pic.width as u32, pic.height as u32) == (width, height)
     {
-        return Ok(frame(width, height, &pic.bgra));
+        let size = (pic.width as u32, pic.height as u32);
+        if size == (width, height) {
+            return Ok(frame(width, height, &pic.bgra));
+        }
+        if size == (2 * width, 2 * height) {
+            return Ok(half_frame(pic));
+        }
     }
     let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
     let c = Canvas::new(&canvas)?;
@@ -464,6 +468,57 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     }
     drop(c);
     Ok(frame(width, height, &canvas.data()?))
+}
+
+fn half_frame(pic: &Picture) -> Frame {
+    let (width, height) = (pic.width as u32 / 2, pic.height as u32 / 2);
+    let stride = pic.width as usize * 4;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for rows in pic.bgra.chunks_exact(2 * stride) {
+        let (top, bottom) = rows.split_at(stride);
+        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        pixels.extend(pairs.map(|(a, b)| {
+            let mean = |i: usize| {
+                let sum =
+                    u16::from(a[i]) + u16::from(a[i + 4]) + u16::from(b[i]) + u16::from(b[i + 4]);
+                (sum / 4) as u8
+            };
+            [mean(2), mean(1), mean(0), 255]
+        }));
+    }
+    Frame {
+        width,
+        height,
+        rgba: pixels.into_flattened(),
+    }
+}
+
+#[test]
+fn half_size_matches_the_composited_video() {
+    for w in [1, 2, 3, 11, 64, 135] {
+        let h = 13;
+        let pic = Picture {
+            width: w * 2,
+            height: h * 2,
+            bgra: crate::engine::Pixels::Owned(
+                (0..w * h * 16)
+                    .map(|i| ((i * 37) ^ (i >> 5)) as u8)
+                    .collect(),
+            ),
+        };
+        let mut image = ImageSurface::create(Format::Rgb24, w, h).unwrap();
+        Canvas::new(&image)
+            .unwrap()
+            .picture(&pic, f64::from(w), f64::from(h), 0)
+            .unwrap();
+        let expected = frame(w as u32, h as u32, &image.data().unwrap());
+        let actual = half_frame(&pic);
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height)
+        );
+        assert_eq!(actual.rgba, expected.rgba);
+    }
 }
 
 fn frame(width: u32, height: u32, bgra: &[u8]) -> Frame {
