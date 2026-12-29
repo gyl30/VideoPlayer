@@ -298,7 +298,11 @@ fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     let video = tmp.path().join("preview.webm");
     fixture(&video, &RED.replace("160,height=90", "640,height=360"));
     let other = tmp.path().join("other.webm");
-    fixture(&other, &RED.replace("red", "blue"));
+    fixture(
+        &other,
+        &RED.replace("red", "blue")
+            .replace("160,height=90", "360,height=640"),
+    );
     let mut p = Player::create("preview", tmp.path().to_owned(), vec![video, other]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 >= 7.9);
     p.dispatch(Action::Hover(0.25));
@@ -326,7 +330,10 @@ fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     assert!(p.preview.image().is_none());
     wait_for(&mut p, |p| p.preview.image().is_some());
     let (_, pic) = p.preview.image().unwrap();
+    assert_eq!((pic.width, pic.height), (66, 117));
     assert!(pic.bgra[0] > 210 && pic.bgra[2] < 40);
+    let main = p.session.as_ref().unwrap().picture.as_ref().unwrap();
+    assert_eq!((main.width, main.height), (360, 640));
 }
 
 #[test]

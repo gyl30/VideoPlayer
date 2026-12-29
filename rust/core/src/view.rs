@@ -358,7 +358,7 @@ fn surface(p: &Picture) -> Result<ImageSurface> {
         p.width * 4,
     )?)
 }
-const PREVIEW_WIDTH: f64 = 208.;
+pub(crate) const PREVIEW_WIDTH: f64 = 208.;
 const PREVIEW_HEIGHT: f64 = 117.;
 
 pub(crate) fn thumbnail(pic: Picture) -> Option<Picture> {

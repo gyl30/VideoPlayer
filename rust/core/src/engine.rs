@@ -345,7 +345,13 @@ impl Session {
             .build()
             .context("缺少 GStreamer playback 插件")?;
         let yuv = opts.yuv && !reader;
-        let display_caps = video_caps(decode != Decode::Timeline, yuv);
+        let mut display_caps = video_caps(decode != Decode::Timeline, yuv);
+        if decode == Decode::Preview {
+            // 方向标签在取帧后才应用，两轴都为旋转后的缩略图留出二倍采样空间。
+            let edge = gst::IntRange::new(1, 2 * crate::view::PREVIEW_WIDTH as i32);
+            display_caps.make_mut().set("width", edge);
+            display_caps.make_mut().set("height", edge);
+        }
         #[cfg(feature = "gl-memory")]
         let display_caps = if decode == Decode::PreferHardware
             && yuv
