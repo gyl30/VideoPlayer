@@ -105,7 +105,6 @@ ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width,
         }
     }
 
-    // 与着色器一样，各轮只累加，最后统一取整。
     for (int pass = 0; pass < ambient_sampler::passes; ++pass)
     {
         const auto source = cells;

@@ -18,7 +18,6 @@ int software_threads(const AVCodecParameters &stream, AVRational rate)
     const bool h264 = stream.codec_id == AV_CODEC_ID_H264;
     const int64_t pixels = static_cast<int64_t>(stream.width) * stream.height;
     constexpr int k_uhd_pixels = 3840 * 2160;
-    // 帧并行解码会为每个线程保留参考帧。低帧率影片可减少并行度。
     if ((h264 || stream.codec_id == AV_CODEC_ID_HEVC) && pixels > 0 && pixels <= k_uhd_pixels &&
         (stream.format == AV_PIX_FMT_YUV420P || stream.format == AV_PIX_FMT_YUV420P10LE) &&
         rate.num > 0 && rate.den > 0 && rate.num <= 30LL * rate.den)
