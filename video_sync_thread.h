@@ -17,10 +17,13 @@ class video_sync_thread : public QThread
     Q_OBJECT
 
    public:
+    enum class clock_source { video, audio };
+
     video_sync_thread(safe_queue<std::shared_ptr<media_frame>> *frame_queue,
                       safe_queue<std::shared_ptr<media_packet>> *packet_queue,
                       AVRational tb,
                       av_clock *clk,
+                      clock_source source,
                       QObject *parent = nullptr);
 
    public:
@@ -65,6 +68,7 @@ class video_sync_thread : public QThread
     deinterlacer deinterlacer_;
     std::atomic<bool> deinterlace_{true};
     av_clock *clock_ = nullptr;
+    const clock_source source_;
     AVRational time_base_{0, 1};
     bool paused_ = false;
     safe_queue<std::shared_ptr<media_frame>> *frame_queue_ = nullptr;

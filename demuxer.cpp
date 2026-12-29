@@ -44,7 +44,13 @@ demuxer::~demuxer()
     }
 }
 
-void demuxer::stop() { abort_.store(true); }
+void demuxer::stop()
+{
+    // 先让 FFmpeg 中断持锁的定位，再唤醒片尾等待。
+    abort_.store(true);
+    const std::lock_guard<std::mutex> lock(seek_mutex_);
+    seek_changed_.notify_one();
+}
 
 int demuxer::interrupt_cb(void *ctx)
 {
@@ -71,7 +77,7 @@ void demuxer::set_initial_audio(int stream_index)
 
 void demuxer::select_audio(int stream_index) { requested_audio_index_.store(stream_index); }
 
-void demuxer::set_seek_cb(std::function<void(bool, double)> cb) { seek_cb_ = std::move(cb); }
+void demuxer::set_seek_cb(std::function<void(bool, double, int)> cb) { seek_cb_ = std::move(cb); }
 
 void demuxer::set_subtitle_cb(std::function<void(AVPacket *)> cb) { subtitle_cb_ = std::move(cb); }
 
@@ -215,6 +221,7 @@ void demuxer::seek(double seconds)
     LOG_INFO("demuxer seek requested to {}", seconds);
     eof_reached_.store(false);
     seek_req_.store(seconds);
+    seek_changed_.notify_one();
     for (auto *queue : {video_queue_, audio_queue_})
     {
         if (queue != nullptr)
@@ -383,7 +390,6 @@ void demuxer::run()
 
     LOG_INFO("demuxer loop started");
 
-    bool eof_reached = false;
     // 包沿用读取位置所属的序号；新跳转执行前读到的包不能冒用新序号。
     int video_serial = video_queue_ != nullptr ? video_queue_->serial() : 0;
     int audio_serial = audio_queue_ != nullptr ? audio_queue_->serial() : 0;
@@ -392,7 +398,7 @@ void demuxer::run()
     {
         {
             // 请求发布和队列恢复必须互斥，避免旧跳转的清空包使用新序号。
-            std::lock_guard<std::mutex> lock(seek_mutex_);
+            std::unique_lock<std::mutex> lock(seek_mutex_);
             const double target = seek_req_.exchange(-1.0);
             if (target >= 0.0)
             {
@@ -436,19 +442,14 @@ void demuxer::run()
                 video_serial = video_queue_ != nullptr ? video_queue_->serial() : 0;
                 audio_serial = audio_queue_ != nullptr ? audio_queue_->serial() : 0;
 
+                eof_reached_.store(false);
+                lock.unlock();
                 if (seek_cb_)
                 {
-                    seek_cb_(ret >= 0, target);
+                    seek_cb_(ret >= 0, target, video_serial);
                 }
-                eof_reached = false;
-                eof_reached_.store(false);
+                continue;
             }
-        }
-
-        if (eof_reached)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
         }
 
         auto pkt = std::make_shared<media_packet>();
@@ -478,7 +479,6 @@ void demuxer::run()
             {
                 LOG_ERROR("demuxer read frame failed code {}", ret);
             }
-            eof_reached = true;
             eof_reached_.store(true);
             if (video_queue_ != nullptr)
             {
@@ -488,6 +488,8 @@ void demuxer::run()
             {
                 audio_queue_->push(nullptr);
             }
+            std::unique_lock<std::mutex> lock(seek_mutex_);
+            seek_changed_.wait(lock, [this] { return abort_.load() || seek_req_.load() >= 0.0; });
             continue;
         }
 

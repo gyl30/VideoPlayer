@@ -19,8 +19,9 @@ video_sync_thread::video_sync_thread(safe_queue<std::shared_ptr<media_frame>> *f
                                      safe_queue<std::shared_ptr<media_packet>> *packet_queue,
                                      AVRational tb,
                                      av_clock *clk,
+                                     clock_source source,
                                      QObject *parent)
-    : QThread(parent), clock_(clk), time_base_(tb), frame_queue_(frame_queue), packet_queue_(packet_queue)
+    : QThread(parent), clock_(clk), source_(source), time_base_(tb), frame_queue_(frame_queue), packet_queue_(packet_queue)
 {
     LOG_INFO("video sync thread created");
 }
@@ -217,7 +218,8 @@ void video_sync_thread::run()
             {
                 break;
             }
-            const auto delay = std::chrono::duration<double>(std::min(0.05, diff / playback_rate));
+            const double max_wait = source_ == clock_source::audio ? 0.05 : 1.0;
+            const auto delay = std::chrono::duration<double>(std::min(max_wait, diff / playback_rate));
             changed_.wait_for(lock, delay);
         }
 

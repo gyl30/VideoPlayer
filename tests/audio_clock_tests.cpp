@@ -45,7 +45,7 @@ class playback
             {
                 return;
             }
-            sync_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, time_base, &clock_);
+            sync_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, time_base, &clock_, video_sync_thread::clock_source::audio);
             QObject::connect(
                 sync_.get(),
                 &video_sync_thread::frame_ready,

@@ -108,6 +108,7 @@ class player_tests : public QObject
     void finish_playback_data();
     void finish_playback();
     void seek_after_eof();
+    void stop_from_seek_callback();
     void very_low_sample_rate();
     void broken_timestamps_data();
     void broken_timestamps();
@@ -153,7 +154,7 @@ void player_tests::sync_stop()
     safe_queue<std::shared_ptr<media_packet>> packets;
     av_clock clock;
     clock.set(0.0, packets.serial());
-    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock);
+    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock, video_sync_thread::clock_source::video);
     if (mode == 1)
     {
         sync.paused(true);
@@ -330,6 +331,25 @@ void player_tests::startup_input()
     playback_session cancelled(path, false);
 }
 
+void player_tests::stop_from_seek_callback()
+{
+    safe_queue<std::shared_ptr<media_packet>> packets;
+    demuxer source;
+    QVERIFY(source.open(video_only_path_.toStdString(), &packets, nullptr));
+    int completed = -1;
+    source.set_seek_cb([&](bool success, double, int serial)
+                       {
+                           source.stop();
+                           if (success)
+                           {
+                               completed = serial;
+                           }
+                       });
+    source.seek(0.0);
+    source.run();
+    QCOMPARE(completed, packets.serial());
+}
+
 void player_tests::seek_after_eof()
 {
     set_playlist({video_path_});
@@ -420,7 +440,7 @@ void player_tests::declared_long_frame()
     safe_queue<std::shared_ptr<media_packet>> packets;
     av_clock clock;
     clock.set(0.0, packets.serial());
-    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock);
+    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock, video_sync_thread::clock_source::video);
     std::atomic<int> shown{0};
     connect(&sync, &video_sync_thread::frame_ready, &sync, [&]() { ++shown; }, Qt::DirectConnection);
     for (const int64_t pts : {0, 1000})
@@ -455,7 +475,7 @@ void player_tests::statistics_ignore_seek_and_control_frames()
     av_clock clock;
     clock.pause();
     clock.set(1.0, packets.serial());
-    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock);
+    video_sync_thread sync(&frames, &packets, AVRational{1, 1}, &clock, video_sync_thread::clock_source::video);
 
     auto stale = std::make_shared<media_frame>();
     stale->set_serial(-1);

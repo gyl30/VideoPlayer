@@ -1,6 +1,7 @@
 #ifndef DEMUXER_H
 #define DEMUXER_H
 
+#include <condition_variable>
 #include <deque>
 #include <string>
 #include <vector>
@@ -44,7 +45,7 @@ class demuxer
     // 声音相对画面推后的秒数，负数为提前，在下一次跳转时生效。
     void set_audio_delay(double seconds) { audio_delay_.store(seconds); }
 
-    void set_seek_cb(std::function<void(bool, double)> cb);
+    void set_seek_cb(std::function<void(bool, double, int)> cb);
     // 在读取线程中收到全部字幕流的包，须在 run 之前设置。
     void set_subtitle_cb(std::function<void(AVPacket *)> cb);
 
@@ -92,13 +93,14 @@ class demuxer
     std::deque<std::shared_ptr<media_packet>> probed_packets_;
     std::atomic<double> seek_req_{-1.0};
     std::mutex seek_mutex_;
+    std::condition_variable seek_changed_;
 
     std::atomic<bool> abort_{false};
     std::atomic<bool> eof_reached_{false};
     safe_queue<std::shared_ptr<media_packet>> *video_queue_ = nullptr;
     safe_queue<std::shared_ptr<media_packet>> *audio_queue_ = nullptr;
 
-    std::function<void(bool, double)> seek_cb_ = nullptr;
+    std::function<void(bool, double, int)> seek_cb_ = nullptr;
     std::function<void(AVPacket *)> subtitle_cb_ = nullptr;
 };
 

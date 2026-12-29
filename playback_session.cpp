@@ -240,10 +240,10 @@ void playback_session::start_threads(const playback_options &options)
             }
         });
     demuxer_.set_seek_cb(
-        [this](bool success, double position)
+        [this](bool success, double position, int serial)
         {
             QMetaObject::invokeMethod(this,
-                                      [this, success, position, serial = video_packets_.serial()]()
+                                      [this, success, position, serial]()
                                       {
                                           if (pending_seek_serial_ != serial)
                                           {
@@ -260,7 +260,8 @@ void playback_session::start_threads(const playback_options &options)
 
     if (has_video())
     {
-        sync_thread_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, demuxer_.time_base(demuxer_.video_index()), &clock_);
+        const auto source = audio_backend_ ? video_sync_thread::clock_source::audio : video_sync_thread::clock_source::video;
+        sync_thread_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, demuxer_.time_base(demuxer_.video_index()), &clock_, source);
         connect(sync_thread_.get(), &video_sync_thread::frame_ready, this, &playback_session::queue_latest_video_frame, Qt::DirectConnection);
         sync_thread_->set_deinterlace(options.deinterlace);
         sync_thread_->start();
