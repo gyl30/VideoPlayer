@@ -94,7 +94,7 @@ bool playback_session::open_video(bool hardware_decode)
             const auto frames = av_rescale_rnd(rate.num, 1, 8LL * rate.den, AV_ROUND_UP);
             capacity = std::min(capacity, static_cast<int>(frames));
         }
-        video_frames_.limit_capacity(static_cast<size_t>(std::max(4, capacity)));
+        video_frames_.set_capacity(std::min(video_frames_.capacity(), static_cast<size_t>(std::max(4, capacity))));
     }
     return true;
 }

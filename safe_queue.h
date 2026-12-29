@@ -112,10 +112,11 @@ class safe_queue
         }
     }
 
-    void limit_capacity(size_t limit)
+    void set_capacity(size_t limit)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        max_size_ = std::min(max_size_, std::max(size_t{1}, limit));
+        max_size_ = std::max(size_t{1}, limit);
+        cond_not_full_.notify_all();
     }
 
     void set_prefetch(bool enabled)

@@ -11,6 +11,8 @@ extern "C"
 
 namespace
 {
+constexpr int k_cuda_queue_size = 2;
+
 // 裁掉目标之前的采样，使音频恰好从目标处开始。
 void trim_audio_start(media_frame &frame, int64_t target, int skipped_samples)
 {
@@ -140,11 +142,10 @@ bool decoder::open_codec_context(bool try_hardware)
             hw_device_type_ = config->device_type;
             context->pkt_timebase = time_base_;
             const bool direct = config->pix_fmt == AV_PIX_FMT_CUDA && cuda_output_.load();
-            constexpr int cuda_queue_size = 2;
             if (direct)
             {
                 // 排队、同步和显示中的画面都要占用 NVDEC 表面，直到最后一个引用释放。
-                context->extra_hw_frames = cuda_queue_size;
+                context->extra_hw_frames = k_cuda_queue_size;
             }
             context->opaque = this;
             context->get_format = get_hw_format;
@@ -158,10 +159,6 @@ bool decoder::open_codec_context(bool try_hardware)
 
             if (avcodec_open2(context, codec, nullptr) >= 0)
             {
-                if (direct && frame_queue_)
-                {
-                    frame_queue_->limit_capacity(cuda_queue_size);
-                }
                 codec_ctx_ = context;
                 using_hw_decode_ = true;
                 LOG_INFO("decoder hardware decode enabled name {} device {}", name_, av_hwdevice_get_type_name(config->device_type));
@@ -371,6 +368,20 @@ void decoder::run()
     // 目标之前的最后一帧视频：它在目标时刻仍在显示，片尾之后也只有它可用。
     std::shared_ptr<media_frame> held_frame;
 
+    const size_t host_capacity = frame_queue_ ? frame_queue_->capacity() : 0;
+    bool queued_cuda = false;
+    const auto enqueue = [&](const std::shared_ptr<media_frame> &frame)
+    {
+        const bool cuda = frame->raw()->format == AV_PIX_FMT_CUDA && video_decoder_;
+        if (queued_cuda != cuda)
+        {
+            queued_cuda = cuda;
+            frame_queue_->set_capacity(cuda ? std::min<size_t>(k_cuda_queue_size, host_capacity) : host_capacity);
+        }
+        frame->set_serial(current_serial);
+        return frame_queue_->push(frame);
+    };
+
     const auto push_held_frame = [&]()
     {
         auto frame = held_frame != nullptr ? output_frame(held_frame) : nullptr;
@@ -380,8 +391,7 @@ void decoder::run()
             return;
         }
         frame->retime(discard_until);
-        frame->set_serial(current_serial);
-        frame_queue_->push(frame);
+        enqueue(frame);
     };
 
     while (!aborted_.load() && packet_queue_->pop(pkt))
@@ -533,19 +543,11 @@ void decoder::run()
                 discard_until = AV_NOPTS_VALUE;
             }
 
-            frame->set_serial(current_serial);
             frame_emitted_for_packet = true;
-
-            if (frame_queue_ != nullptr)
+            if (frame_queue_ && !enqueue(frame) && aborted_.load())
             {
-                if (!frame_queue_->push(frame))
-                {
-                    if (aborted_.load())
-                    {
-                        LOG_INFO("decoder frame queue push failed exiting name {}", name_);
-                        goto end_loop;
-                    }
-                }
+                LOG_INFO("decoder frame queue push failed exiting name {}", name_);
+                goto end_loop;
             }
         }
 
