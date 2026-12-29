@@ -3,6 +3,12 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include <limits>
+
+extern "C"
+{
+#include <libavutil/imgutils.h>
+}
 
 namespace
 {
@@ -31,6 +37,41 @@ void trim_audio_start(media_frame &frame, int64_t target, int skipped_samples)
     frame.set_timestamp(target);
 }
 }  // namespace
+
+void cuda_download_pool::prepare(AVFrame *dst, const AVHWFramesContext &surface, int width, int height)
+{
+    if (surface.format != AV_PIX_FMT_CUDA || surface.sw_format != AV_PIX_FMT_NV12 || width != surface.width || height != surface.height ||
+        width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0)
+    {
+        reset();
+        return;
+    }
+
+    constexpr int k_alignment = 64;
+    const int bytes = av_image_get_buffer_size(AV_PIX_FMT_NV12, width, height, k_alignment);
+    if (bytes <= 0 || bytes > std::numeric_limits<int>::max() - AV_INPUT_BUFFER_PADDING_SIZE)
+    {
+        return;
+    }
+    if (pool_ == nullptr || bytes_ != bytes)
+    {
+        reset();
+        pool_ = av_buffer_pool_init(bytes + AV_INPUT_BUFFER_PADDING_SIZE, nullptr);
+        bytes_ = bytes;
+    }
+    if (pool_ == nullptr || (dst->buf[0] = av_buffer_pool_get(pool_)) == nullptr)
+    {
+        return;
+    }
+    if (av_image_fill_arrays(dst->data, dst->linesize, dst->buf[0]->data, AV_PIX_FMT_NV12, width, height, k_alignment) < 0)
+    {
+        av_frame_unref(dst);
+        return;
+    }
+    dst->format = AV_PIX_FMT_NV12;
+    dst->width = width;
+    dst->height = height;
+}
 
 decoder::~decoder()
 {
@@ -69,6 +110,7 @@ AVPixelFormat decoder::get_hw_format(AVCodecContext *ctx, const AVPixelFormat *p
 
 void decoder::close_codec_context()
 {
+    downloads_.reset();
     if (codec_ctx_ != nullptr)
     {
         avcodec_free_context(&codec_ctx_);
@@ -306,16 +348,25 @@ bool decoder::precedes_target(media_frame &frame, int64_t target)
     return false;
 }
 
-std::shared_ptr<media_frame> decoder::to_software_frame(const std::shared_ptr<media_frame> &frame) const
+std::shared_ptr<media_frame> decoder::to_software_frame(const std::shared_ptr<media_frame> &frame)
 {
-    if (frame->raw()->hw_frames_ctx == nullptr)
+    const AVFrame *src = frame->raw();
+    if (src->hw_frames_ctx == nullptr)
     {
         return frame;
     }
 
     auto software_frame = std::make_shared<media_frame>();
-    if (av_hwframe_transfer_data(software_frame->raw(), frame->raw(), 0) < 0 ||
-        av_frame_copy_props(software_frame->raw(), frame->raw()) < 0)
+    AVFrame *dst = software_frame->raw();
+    const auto *surface = reinterpret_cast<const AVHWFramesContext *>(src->hw_frames_ctx->data);
+    downloads_.prepare(dst, *surface, src->width, src->height);
+    int result = av_hwframe_transfer_data(dst, src, 0);
+    if (result < 0 && dst->buf[0] != nullptr)
+    {
+        av_frame_unref(dst);
+        result = av_hwframe_transfer_data(dst, src, 0);
+    }
+    if (result < 0 || av_frame_copy_props(dst, src) < 0)
     {
         return nullptr;
     }

@@ -12,6 +12,22 @@ extern "C"
 #include <libavutil/hwcontext.h>
 }
 
+class cuda_download_pool
+{
+   public:
+    cuda_download_pool() = default;
+    ~cuda_download_pool() { reset(); }
+    cuda_download_pool(const cuda_download_pool &) = delete;
+    cuda_download_pool &operator=(const cuda_download_pool &) = delete;
+
+    void reset() { av_buffer_pool_uninit(&pool_); }
+    void prepare(AVFrame *dst, const AVHWFramesContext &surface, int width, int height);
+
+   private:
+    AVBufferPool *pool_ = nullptr;
+    int bytes_ = 0;
+};
+
 class decoder
 {
    public:
@@ -44,7 +60,7 @@ class decoder
     [[nodiscard]] int64_t discard_target(std::optional<double> seconds) const;
     [[nodiscard]] bool precedes_target(media_frame &frame, int64_t target);
     [[nodiscard]] int64_t bridge_time_break(int64_t timestamp, int64_t target);
-    [[nodiscard]] std::shared_ptr<media_frame> to_software_frame(const std::shared_ptr<media_frame> &frame) const;
+    [[nodiscard]] std::shared_ptr<media_frame> to_software_frame(const std::shared_ptr<media_frame> &frame);
     void wait_for_video(int serial) const;
 
    private:
@@ -53,6 +69,7 @@ class decoder
     AVCodecParameters *codec_par_ = nullptr;
     safe_queue<std::shared_ptr<media_frame>> *frame_queue_ = nullptr;
     safe_queue<std::shared_ptr<media_packet>> *packet_queue_ = nullptr;
+    cuda_download_pool downloads_;
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     AVHWDeviceType hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
     AVRational time_base_{0, 1};

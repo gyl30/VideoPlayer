@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QtEndian>
 #include <QtTest>
+#include "decoder.h"
 #include "deinterlacer.h"
 #include "log.h"
 #include "media_fixture.h"
@@ -88,6 +89,7 @@ class render_tests : public QObject
     void display_frame_shares_pixels_data();
     void display_frame_shares_pixels();
     void display_frame_flips_inverted_source();
+    void nv12_download_buffers();
     void nv12_display_layout();
     void nv12_screen_and_capture();
     void deinterlace_repairs_moving_parts();
@@ -155,6 +157,47 @@ void render_tests::display_frame_shares_pixels()
     QCOMPARE(int(shown->raw()->colorspace), int(AVCOL_SPC_BT470BG));
     QCOMPARE(int(shown->raw()->color_range), expected_range);
     QCOMPARE(src->format, format);
+}
+
+void render_tests::nv12_download_buffers()
+{
+    AVHWFramesContext surface{};
+    surface.format = AV_PIX_FMT_CUDA;
+    surface.sw_format = AV_PIX_FMT_NV12;
+    surface.width = 66;
+    surface.height = 50;
+    media_frame held;
+    {
+        cuda_download_pool pool;
+        media_frame frame;
+        AVFrame *dst = frame.raw();
+        pool.prepare(dst, surface, 64, 50);
+        QVERIFY(dst->buf[0] == nullptr);
+        surface.sw_format = AV_PIX_FMT_P010;
+        pool.prepare(dst, surface, 66, 50);
+        QVERIFY(dst->buf[0] == nullptr);
+
+        surface.sw_format = AV_PIX_FMT_NV12;
+        pool.prepare(dst, surface, 66, 50);
+        QCOMPARE(dst->format, int(AV_PIX_FMT_NV12));
+        QVERIFY(dst->linesize[1] >= 66);
+        dst->data[1][24 * dst->linesize[1] + 65] = 212;
+        QCOMPARE(av_frame_ref(held.raw(), dst), 0);
+        av_frame_unref(dst);
+        pool.prepare(dst, surface, 66, 50);
+        QVERIFY(dst->data[0] != nullptr && dst->data[0] != held.raw()->data[0]);
+        const auto *released = dst->data[0];
+        av_frame_unref(dst);
+        pool.prepare(dst, surface, 66, 50);
+        QVERIFY(dst->data[0] == released);
+
+        av_frame_unref(dst);
+        surface.width = 320;
+        pool.prepare(dst, surface, 320, 50);
+        QCOMPARE(dst->width, 320);
+        QVERIFY(dst->data[1] + 25 * dst->linesize[1] <= dst->buf[0]->data + dst->buf[0]->size);
+    }
+    QCOMPARE(held.raw()->data[1][24 * held.raw()->linesize[1] + 65], 212);
 }
 
 void render_tests::nv12_display_layout()
