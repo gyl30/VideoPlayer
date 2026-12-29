@@ -219,6 +219,8 @@ cargo test --locked -p player-core library::tests::save_large_playlist -- --igno
 
 ### 对比全部前端
 
+[查看本机横评与四项修复的前后对照](frontend-benchmark.md)。
+
 除上面的依赖外，还需要 `python3-psutil`、GStreamer 的 `x264enc` 和 H.264 解码插件。在仓库根目录运行，默认使用 `build/VideoPlayer` 和 `target/release/player-*`。可用 `--cpp`、`--bin-dir` 改路径，用 `--players cpp slint gtk4` 选取子集。
 
 ```sh
