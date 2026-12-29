@@ -197,7 +197,7 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 ### Slint 视频纹理
 
-Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 GStreamer 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。硬解帧仍需经过系统内存。
+Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 GStreamer 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。默认构建的硬解帧仍需经过系统内存。
 
 需要 HDR 色调映射、旋转或软件叠层时会使用共享画布。视频纹理初始化或绘制失败后，当前窗口退回软件合成。可以用以下命令查看首次使用的纹理格式和尺寸，或强制整个窗口使用软件渲染。硬件解码仍由播放器设置控制。
 
@@ -213,6 +213,21 @@ SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
 python3 scripts/check-slint-video.py target/release/player-slint
 python3 scripts/check-slint-video.py target/release/player-slint --hardware
 ```
+
+#### 可选的 GLMemory 共享纹理
+
+在 Linux 的 X11 或 Xwayland 窗口中，可以试用 Slint 的 GLX 共享纹理。需要 GStreamer GL 1.20 或更高版本的开发包、可共享的 OpenGL 上下文，以及能够输出 NV12 GLMemory 的解码器。当前只在 NVIDIA 的 `nvh264dec` 上验证过。请先在播放器设置中启用硬件解码，重新打开视频。
+
+```sh
+cargo build --release --locked -p player-slint --features gl-memory
+GST_GL_PLATFORM=glx GST_GL_WINDOW=x11 GST_GL_API=opengl3 VP_VIDEO_TRACE=1 \
+  target/release/player-slint /path/to/video.mp4
+python3 scripts/check-slint-video.py --gl-memory target/release/player-slint
+```
+
+日志中出现 `YUV texture NV12 GLMemory` 时，Slint 直接采样解码器提供的两张纹理，绘制完成后再释放输入帧。普通播放和氛围背景无需应用把整帧下载到主存再上传。软件叠层和截图仍可能读回像素。检查脚本会在下文的 NVIDIA 隔离桌面中校验硬解、图形上下文、共享纹理标记和五种窗口状态下的颜色。
+
+在测试机上，共享纹理降低了 CPU 占用，但全屏换帧间隔波动更大。省略 `GST_GL_PLATFORM=glx` 即可使用原来的上传路径。默认构建不引入 GStreamer GL 依赖。
 
 ## 实际窗口的播放基准
 
