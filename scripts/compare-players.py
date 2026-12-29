@@ -79,10 +79,12 @@ def check(ok, detail):
         raise RuntimeError(detail)
 
 
-def window_for(pid, screen, size=(1000, 650)):
+def window_for(pid, screen, size=(1000, 650), *, title=None):
+    match = ["--name", title] if title else ["--pid", str(pid)]
+
     def windows():
         result = sp.run(
-            ["xdotool", "search", "--onlyvisible", "--pid", str(pid)],
+            ["xdotool", "search", "--onlyvisible", *match],
             capture_output=True, text=True, check=False,
         )
         return result.stdout.split()
