@@ -134,6 +134,39 @@ fn playback_seeks_switches_and_stops() {
     assert_eq!(Library::load(tmp.path()).history.paths.first(), Some(&a));
 }
 #[test]
+fn paused_h264_scrub_preserves_the_frame_before_a_keyframe() {
+    gst::init().unwrap();
+    if gst::ElementFactory::find("x264enc").is_none()
+        || gst::ElementFactory::find("avdec_h264").is_none()
+    {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("blink.mkv");
+    fixture(
+        &path,
+        "videotestsrc num-buffers=20 pattern=blink ! video/x-raw,format=I420,width=160,height=90,framerate=10/1 ! \
+        x264enc speed-preset=ultrafast threads=1 key-int-max=10 option-string=scenecut=0 bframes=2 ! matroskamux ! filesink name=file",
+    );
+    let mut p = Player::create("test", tmp.path().to_owned(), vec![path]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 0.);
+    p.dispatch(Action::Toggle);
+    for (target, white) in [(0.998, true), (1., false), (0.75, true)] {
+        p.dispatch(Action::Scrub(target / p.times().1));
+        p.dispatch(Action::CommitSeek);
+        wait_for(&mut p, |p| {
+            p.session.as_ref().unwrap().shown_start.is_some()
+        });
+        let session = p.session.as_ref().unwrap();
+        let shown = session.shown_start.unwrap();
+        assert_eq!((shown * 10.).floor(), (target * 10.).floor());
+        let frame = session.picture.as_ref().unwrap();
+        assert_eq!(frame.bgra[0] > 128, white);
+        assert!(p.state().paused);
+    }
+}
+
+#[test]
 fn controls_and_lists_persist() {
     let tmp = tempfile::tempdir().unwrap();
     let mut p = Player::create("test_lists", tmp.path().to_owned(), vec![]);
