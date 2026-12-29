@@ -13,6 +13,13 @@ namespace
 constexpr int k_decoder_threads = 4;
 // 没有索引的文件可能落在离关键帧很远处，不值得为小图一直读下去。
 constexpr int k_max_skipped_packets = 2000;
+
+bool distant_keyframe(const AVStream *stream, int64_t pts, int64_t target)
+{
+    const auto rate = stream->avg_frame_rate;
+    return pts != AV_NOPTS_VALUE && pts < target && rate.num > 0 && rate.den > 0 &&
+           av_compare_ts(av_sat_sub64(target, pts), stream->time_base, 30, av_inv_q(rate)) >= 0;
+}
 }    // namespace
 
 thumbnail_reader::~thumbnail_reader()
@@ -76,10 +83,6 @@ void thumbnail_reader::run()
         active_->pending.reset();
         processing_ = active_->serial.load();
         const bool exact = active_ == &exact_;
-        if (exact && condition_.wait_for(lock, std::chrono::milliseconds(60), [this] { return superseded(); }))
-        {
-            continue;
-        }
         lock.unlock();
 
         const auto frame = exact ? read_exact(seconds) : nullptr;
@@ -122,6 +125,7 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
         return {};
     }
 
+    const int64_t target_pts = offset + target;
     AVCodecContext *decoder = avcodec_alloc_context3(codec_->codec);
     DEFER(avcodec_free_context(&decoder););
     if (!decoder || avcodec_parameters_to_context(decoder, par) < 0)
@@ -142,10 +146,11 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
     AVFrame *raw = frame.raw();
     constexpr int k_max_video_packets = 120;
     int video_packets = 0;
+    bool drain = false;
     for (int count = 0; raw && packet && count < k_max_skipped_packets && !superseded(); ++count)
     {
         av_packet_unref(packet);
-        const int result = av_read_frame(format_, packet);
+        const int result = drain ? AVERROR_EOF : av_read_frame(format_, packet);
         if (result >= 0)
         {
             if (packet->stream_index != source_.stream_index || (video_packets == 0 && !(packet->flags & AV_PKT_FLAG_KEY)))
@@ -156,6 +161,16 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
             {
                 return {};
             }
+            if (video_packets == 1 && !distant_keyframe(stream, packet->pts, target_pts))
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (condition_.wait_for(lock, std::chrono::milliseconds(60), [this] { return superseded(); }))
+                {
+                    return {};
+                }
+            }
+            drain = packet->pts == target_pts;
+            decoder->skip_frame = drain || packet->pts == AV_NOPTS_VALUE ? AVDISCARD_DEFAULT : AVDISCARD_NONREF;
         }
         else if (result != AVERROR_EOF)
         {
@@ -172,12 +187,12 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
             {
                 break;
             }
-            if (status < 0 || raw->pts == AV_NOPTS_VALUE || raw->pts > offset + target || raw->decode_error_flags != 0 ||
+            if (status < 0 || raw->pts == AV_NOPTS_VALUE || raw->pts > target_pts || raw->decode_error_flags != 0 ||
                 (raw->flags & AV_FRAME_FLAG_CORRUPT) || raw->format != AV_PIX_FMT_YUV420P || deinterlacer::is_interlaced(raw))
             {
                 return {};
             }
-            if (raw->pts == offset + target)
+            if (raw->pts == target_pts)
             {
                 frame.set_timestamp(target);
                 return scaler_.to_display_frame(raw);

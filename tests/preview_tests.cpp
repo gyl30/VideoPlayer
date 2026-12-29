@@ -182,6 +182,8 @@ void preview_tests::exact_frame_and_cancellation()
                                "12",
                                "-bf",
                                "2",
+                               "-x264-params",
+                               "b-adapt=0:b-pyramid=none",
                                "-sc_threshold",
                                "0",
                                "-output_ts_offset",
@@ -197,6 +199,12 @@ void preview_tests::exact_frame_and_cancellation()
     const AVFrame *frame = frames.first()->raw();
     QCOMPARE(frame->width, 3840);
     QVERIFY(frame->data[0][0] > 220);
+
+    frames.clear();
+    reader.request_exact(1.75);
+    QTRY_COMPARE(frames.size(), 1);
+    QCOMPARE(frames.first()->timestamp(), 1750);
+    QVERIFY(frames.first()->raw()->data[0][0] > 220);
 
     frames.clear();
     reader.request_exact(0.5);

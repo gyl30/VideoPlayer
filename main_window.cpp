@@ -2420,7 +2420,7 @@ void main_window::on_toggle_pause()
         return;
     }
 
-    if (paused_ && stepped_)
+    if (paused_ && audio_needs_seek_)
     {
         request_seek(position(), false);
     }
@@ -2692,7 +2692,7 @@ void main_window::step_frame(bool forward)
     }
     if (forward)
     {
-        stepped_ = true;
+        audio_needs_seek_ = session_->media().audio_index() >= 0;
         session_->step_forward();
     }
     else
@@ -2817,7 +2817,7 @@ void main_window::request_seek(double target, bool deferred)
 
 void main_window::execute_seek(double target)
 {
-    stepped_ = false;
+    audio_needs_seek_ = false;
     session_->seek(target);
     // 恢复到上次位置时无需重写同一个值。
     save_current_playback_progress(static_cast<int>(target) != last_saved_progress_second_);
@@ -3062,7 +3062,7 @@ bool main_window::close_session()
     update_subtitle();
 
     paused_ = false;
-    stepped_ = false;
+    audio_needs_seek_ = false;
     pending_seek_target_ = -1.0;
     last_saved_progress_second_ = 0;
     current_media_path_.clear();

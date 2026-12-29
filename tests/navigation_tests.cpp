@@ -23,6 +23,7 @@ class navigation_tests : public QObject
     void steps_one_frame();
     void stepping_pauses_playback();
     void stepping_stops_at_edges();
+    void resumes_from_stepped_frame_data();
     void resumes_from_stepped_frame();
     void repeats_marked_part();
     void loop_covers_end_of_file();
@@ -209,9 +210,17 @@ void navigation_tests::stepping_stops_at_edges()
     QTRY_COMPARE(frame(), 118);
 }
 
+void navigation_tests::resumes_from_stepped_frame_data()
+{
+    QTest::addColumn<bool>("audio");
+    QTest::newRow("恢复时对齐音轨") << true;
+    QTest::newRow("无声视频直接继续") << false;
+}
+
 void navigation_tests::resumes_from_stepped_frame()
 {
-    open(media_path_);
+    QFETCH(bool, audio);
+    open(audio ? media_path_ : video_only_path_);
     window_->execute(player_command::pause);
     seek(3.0);
     QTRY_COMPARE(frame(), 30);
@@ -222,10 +231,11 @@ void navigation_tests::resumes_from_stepped_frame()
     }
     QVERIFY(std::abs(window_->position() - 4.5) < 0.05);
 
-    // 恢复后画面应立即继续，而不是等声音追上。
+    QSignalSpy jumps(window_.get(), &main_window::seeked);
     press(Qt::Key_Space);
     QTRY_VERIFY_WITH_TIMEOUT(frame() > 47, 1000);
     QVERIFY(window_->position() >= 4.5);
+    QCOMPARE(jumps.count(), audio ? 1 : 0);
 }
 
 void navigation_tests::repeats_marked_part()

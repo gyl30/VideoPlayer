@@ -339,7 +339,7 @@ class main_window : public QMainWindow
     double duration_ = 0.0;
     double pending_seek_target_ = -1.0;
     // 逐帧后声音仍停在原处，恢复播放前须重新定位。
-    bool stepped_ = false;
+    bool audio_needs_seek_ = false;
     std::optional<double> loop_start_;
     std::optional<double> loop_end_;
     QList<media_chapter> chapters_;
