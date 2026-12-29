@@ -93,6 +93,7 @@ ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width,
     constexpr int k_blur_radius = 3;
     constexpr int k_blur_passes = 2;
     constexpr int k_points = k_ambient_size * k_samples;
+    static_assert(k_points == ambient_sampler::size);
     const auto position = [](int point, int length) { return static_cast<int>((2 * static_cast<int64_t>(point) + 1) * length / (2 * k_points)); };
     const auto index = [](int x, int y) { return (static_cast<size_t>(y) * k_ambient_size) + static_cast<size_t>(x); };
 
@@ -150,6 +151,8 @@ void video_widget::cleanup_gl_resources()
     if (has_context)
     {
         makeCurrent();
+        sampler_.reset();
+        cuda_.reset();
         glDeleteTextures(3, textures_);
         glDeleteTextures(3, ambient_textures_);
     }
@@ -167,6 +170,12 @@ void video_widget::cleanup_gl_resources()
 
 void video_widget::clear()
 {
+    if (context() && isValid())
+    {
+        makeCurrent();
+        cuda_.reset();
+        doneCurrent();
+    }
     current_frame_ = nullptr;
     update();
 }
@@ -212,6 +221,16 @@ QImage video_widget::capture_frame() const
     }
 
     const AVFrame *raw = current_frame_->raw();
+    std::shared_ptr<media_frame> downloaded;
+    if (raw->format == AV_PIX_FMT_CUDA)
+    {
+        downloaded = cuda_download_pool{}.download(raw);
+        if (!downloaded)
+        {
+            return {};
+        }
+        raw = downloaded->raw();
+    }
     QImage image = render_frame(raw, {raw->width, raw->height});
     if (image.isNull())
     {
@@ -331,13 +350,14 @@ void video_widget::paintGL()
         return;
     }
 
-    auto *raw = current_frame_->raw();
-    // 暂停、窗口缩放和切换比例会重绘同一帧。新帧或新上下文才需重新上传。
-    if (!frame_uploaded_)
+    const QSizeF scale = picture_scale();
+    const bool margins = scale.width() < 1.0 || scale.height() < 1.0;
+    if (!prepare_textures(margins))
     {
-        upload_frame(raw);
-        frame_uploaded_ = true;
+        program_->release();
+        return;
     }
+    const auto *raw = current_frame_->raw();
     program_->setUniformValue("texY", 0);
     program_->setUniformValue("texU", 1);
     program_->setUniformValue("texV", 2);
@@ -352,16 +372,10 @@ void video_widget::paintGL()
         program_->setUniformValue(matrix_uniform_loc_, get_color_matrix(raw->colorspace, raw->color_range));
     }
 
-    const QSizeF scale = picture_scale();
     const auto x_scale = static_cast<GLfloat>(scale.width());
     const auto y_scale = static_cast<GLfloat>(scale.height());
-    if (x_scale < 1.0F || y_scale < 1.0F)
+    if (margins)
     {
-        if (!ambient_uploaded_)
-        {
-            upload_ambient_light(raw);
-            ambient_uploaded_ = true;
-        }
         program_->setUniformValue("nv12", 0);
         program_->setUniformValue("sampleScale", 1.0F);
         // 着色器只需处理留边。按实际帧缓冲像素向上取整，覆盖边界像素。
@@ -386,9 +400,10 @@ void video_widget::paintGL()
         }
     }
     // 10 位数据存放在 16 位纹理的低位，折算成与 8 位相同的刻度。
-    program_->setUniformValue("nv12", raw->format == AV_PIX_FMT_NV12 ? 1 : 0);
+    const bool direct = raw->format == AV_PIX_FMT_CUDA;
+    program_->setUniformValue("nv12", direct || raw->format == AV_PIX_FMT_NV12 ? 1 : 0);
     program_->setUniformValue("sampleScale", is_high_depth(raw) ? 65535.0F / 1020.0F : 1.0F);
-    draw_picture(textures_, x_scale, y_scale, 1.0F);
+    draw_picture(direct ? cuda_.textures() : textures_, x_scale, y_scale, 1.0F);
     program_->release();
 }
 
@@ -431,6 +446,50 @@ QSize video_widget::picture_size() const
     return rotation_ % 180 != 0 ? size.transposed() : size;
 }
 
+bool video_widget::prepare_textures(bool margins)
+{
+    const AVFrame *frame = current_frame_->raw();
+    if (frame->format == AV_PIX_FMT_CUDA)
+    {
+        if (frame_uploaded_ || cuda_.upload(frame))
+        {
+            frame_uploaded_ = true;
+            if (!margins || ambient_uploaded_)
+            {
+                return true;
+            }
+            if (sampler_.sample(cuda_.textures(), frame->width, frame->height))
+            {
+                upload_ambient_light(frame);
+                ambient_uploaded_ = true;
+                return true;
+            }
+            LOG_WARN("CUDA ambient sampling failed, using host transfer");
+        }
+        emit cuda_output_failed();
+        auto downloaded = cuda_download_pool{}.download(frame);
+        if (!downloaded)
+        {
+            LOG_ERROR("CUDA frame download failed");
+            return false;
+        }
+        current_frame_ = std::move(downloaded);
+        frame = current_frame_->raw();
+        frame_uploaded_ = false;
+    }
+    if (!frame_uploaded_)
+    {
+        upload_frame(frame);
+        frame_uploaded_ = true;
+    }
+    if (margins && !ambient_uploaded_)
+    {
+        upload_ambient_light(frame);
+        ambient_uploaded_ = true;
+    }
+    return true;
+}
+
 void video_widget::upload_frame(const AVFrame *frame)
 {
     const bool high_depth = is_high_depth(frame);
@@ -464,7 +523,12 @@ void video_widget::upload_ambient_light(const AVFrame *frame)
         const int width = (i == 0) ? frame->width : (frame->width + 1) / 2;
         const int height = (i == 0) ? frame->height : (frame->height + 1) / 2;
         ambient_plane plane;
-        if (frame->format == AV_PIX_FMT_NV12 && i != 0)
+        if (frame->format == AV_PIX_FMT_CUDA)
+        {
+            constexpr int size = ambient_sampler::size;
+            plane = create_ambient_plane<uint8_t, 4>(sampler_.pixels.data() + i, size * 4, size, size);
+        }
+        else if (frame->format == AV_PIX_FMT_NV12 && i != 0)
         {
             plane = create_ambient_plane<uint8_t, 2>(frame->data[1] + (i - 1), frame->linesize[1], width, height);
         }

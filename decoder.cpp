@@ -3,12 +3,10 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
-#include <limits>
 
 extern "C"
 {
 #include <libavutil/cpu.h>
-#include <libavutil/imgutils.h>
 }
 
 namespace
@@ -38,41 +36,6 @@ void trim_audio_start(media_frame &frame, int64_t target, int skipped_samples)
     frame.set_timestamp(target);
 }
 }  // namespace
-
-void cuda_download_pool::prepare(AVFrame *dst, const AVHWFramesContext &surface, int width, int height)
-{
-    if (surface.format != AV_PIX_FMT_CUDA || surface.sw_format != AV_PIX_FMT_NV12 || width != surface.width || height != surface.height ||
-        width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0)
-    {
-        reset();
-        return;
-    }
-
-    constexpr int k_alignment = 64;
-    const int bytes = av_image_get_buffer_size(AV_PIX_FMT_NV12, width, height, k_alignment);
-    if (bytes <= 0 || bytes > std::numeric_limits<int>::max() - AV_INPUT_BUFFER_PADDING_SIZE)
-    {
-        return;
-    }
-    if (pool_ == nullptr || bytes_ != bytes)
-    {
-        reset();
-        pool_ = av_buffer_pool_init(bytes + AV_INPUT_BUFFER_PADDING_SIZE, nullptr);
-        bytes_ = bytes;
-    }
-    if (pool_ == nullptr || (dst->buf[0] = av_buffer_pool_get(pool_)) == nullptr)
-    {
-        return;
-    }
-    if (av_image_fill_arrays(dst->data, dst->linesize, dst->buf[0]->data, AV_PIX_FMT_NV12, width, height, k_alignment) < 0)
-    {
-        av_frame_unref(dst);
-        return;
-    }
-    dst->format = AV_PIX_FMT_NV12;
-    dst->width = width;
-    dst->height = height;
-}
 
 decoder::~decoder()
 {
@@ -176,6 +139,13 @@ bool decoder::open_codec_context(bool try_hardware)
             hw_pix_fmt_ = config->pix_fmt;
             hw_device_type_ = config->device_type;
             context->pkt_timebase = time_base_;
+            const bool direct = config->pix_fmt == AV_PIX_FMT_CUDA && cuda_output_.load();
+            constexpr int cuda_queue_size = 4;
+            if (direct)
+            {
+                // 排队、同步和显示中的画面都要占用 NVDEC 表面，直到最后一个引用释放。
+                context->extra_hw_frames = cuda_queue_size + 2;
+            }
             context->opaque = this;
             context->get_format = get_hw_format;
             context->hw_device_ctx = av_buffer_ref(device_ctx);
@@ -188,6 +158,10 @@ bool decoder::open_codec_context(bool try_hardware)
 
             if (avcodec_open2(context, codec, nullptr) >= 0)
             {
+                if (direct && frame_queue_)
+                {
+                    frame_queue_->limit_capacity(cuda_queue_size);
+                }
                 codec_ctx_ = context;
                 using_hw_decode_ = true;
                 LOG_INFO("decoder hardware decode enabled name {} device {}", name_, av_hwdevice_get_type_name(config->device_type));
@@ -354,29 +328,14 @@ bool decoder::precedes_target(media_frame &frame, int64_t target)
     return false;
 }
 
-std::shared_ptr<media_frame> decoder::to_software_frame(const std::shared_ptr<media_frame> &frame)
+std::shared_ptr<media_frame> decoder::output_frame(const std::shared_ptr<media_frame> &frame)
 {
     const AVFrame *src = frame->raw();
-    if (src->hw_frames_ctx == nullptr)
+    if (src->hw_frames_ctx == nullptr || (cuda_output_.load() && is_cuda_nv12(src)))
     {
         return frame;
     }
-
-    auto software_frame = std::make_shared<media_frame>();
-    AVFrame *dst = software_frame->raw();
-    const auto *surface = reinterpret_cast<const AVHWFramesContext *>(src->hw_frames_ctx->data);
-    downloads_.prepare(dst, *surface, src->width, src->height);
-    int result = av_hwframe_transfer_data(dst, src, 0);
-    if (result < 0 && dst->buf[0] != nullptr)
-    {
-        av_frame_unref(dst);
-        result = av_hwframe_transfer_data(dst, src, 0);
-    }
-    if (result < 0 || av_frame_copy_props(dst, src) < 0)
-    {
-        return nullptr;
-    }
-    return software_frame;
+    return downloads_.download(src);
 }
 
 void decoder::wait_for_video(int serial) const
@@ -414,7 +373,7 @@ void decoder::run()
 
     const auto push_held_frame = [&]()
     {
-        auto frame = held_frame != nullptr ? to_software_frame(held_frame) : nullptr;
+        auto frame = held_frame != nullptr ? output_frame(held_frame) : nullptr;
         held_frame.reset();
         if (frame == nullptr || frame_queue_ == nullptr)
         {
@@ -537,8 +496,8 @@ void decoder::run()
 
             if (using_hw_decode_ && frame->raw()->format == hw_pix_fmt_)
             {
-                auto software_frame = to_software_frame(frame);
-                if (software_frame == nullptr)
+                auto output = output_frame(frame);
+                if (output == nullptr)
                 {
                     if (raw_pkt != nullptr && !frame_emitted_for_packet && reopen_software_decoder())
                     {
@@ -559,7 +518,7 @@ void decoder::run()
                     break;
                 }
 
-                frame = software_frame;
+                frame = output;
             }
 
             if (discard_until != AV_NOPTS_VALUE)

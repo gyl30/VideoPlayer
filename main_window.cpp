@@ -3053,7 +3053,8 @@ bool main_window::start_play(const QString &path)
                         playback_rate_,
                         volume_meter_->value(),
                         load_track_choice(k_audio_track_key),
-                        deinterlace_action_->isChecked()}))
+                        deinterlace_action_->isChecked(),
+                        cuda_texture::supported()}))
     {
         LOG_ERROR("failed to start play for {}", path.toStdString());
         duration_ = 0.0;
@@ -3062,6 +3063,7 @@ bool main_window::start_play(const QString &path)
     }
 
     session_ = std::move(session);
+    connect(video_widget_, &video_widget::cuda_output_failed, session_.get(), &playback_session::use_host_frames);
     connect(session_.get(), &playback_session::frame_ready, this, &main_window::on_video_frame_ready);
     connect(session_.get(), &playback_session::seek_finished, this, &main_window::on_seek_finished);
 

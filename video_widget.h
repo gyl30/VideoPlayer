@@ -10,7 +10,9 @@
 #include <QOpenGLTexture>
 #include <QMatrix4x4>
 #include <QImage>
-#include "media_objects.h"
+#include "ambient_sampler.h"
+#include "cuda_texture.h"
+#include "hardware_frame.h"
 
 extern "C"
 {
@@ -52,6 +54,9 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     // 按屏幕显示的颜色、比例和方向生成当前画面，没有画面时返回空图像。
     [[nodiscard]] QImage capture_frame() const;
 
+   signals:
+    void cuda_output_failed();
+
    public slots:
     void on_frame_ready(std::shared_ptr<media_frame> frame);
 
@@ -65,6 +70,7 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     // 画面占控件宽高的比例。
     [[nodiscard]] QSizeF picture_scale() const;
     [[nodiscard]] AVRational display_aspect(const AVFrame *frame) const;
+    bool prepare_textures(bool margins);
     void upload_frame(const AVFrame *frame);
     void upload_ambient_light(const AVFrame *frame);
     void draw_picture(const GLuint (&textures)[3], GLfloat x_scale, GLfloat y_scale, GLfloat brightness);
@@ -74,6 +80,8 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     int tex_width_ = 0;
     int tex_height_ = 0;
     int tex_format_ = AV_PIX_FMT_NONE;
+    cuda_texture cuda_;
+    ambient_sampler sampler_;
     GLuint textures_[3] = {0, 0, 0};
     GLuint ambient_textures_[3] = {0, 0, 0};
     bool frame_uploaded_ = false;

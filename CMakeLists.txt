@@ -165,6 +165,9 @@ add_executable(VideoPlayer
     main.cpp
     demuxer.cpp
     decoder.cpp
+    hardware_frame.cpp
+    cuda_texture.cpp
+    ambient_sampler.cpp
     deinterlacer.cpp
     frame_image.cpp
     av_clock.cpp
@@ -240,6 +243,7 @@ target_link_libraries(VideoPlayer PRIVATE
     Qt6::Svg
     Qt6::Network
     PkgConfig::FFMPEG
+    ${CMAKE_DL_LIBS}
 )
 if(VIDEOPLAYER_STATIC_MEDIA)
     target_link_libraries(VideoPlayer PRIVATE SDL2::SDL2-static)

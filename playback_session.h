@@ -28,6 +28,7 @@ struct playback_options
     // 影片有多条音轨时希望使用的一条，找不到时自动选择。
     track_label audio = {};
     bool deinterlace = true;
+    bool cuda_output = false;
 };
 
 struct playback_statistics
@@ -76,6 +77,7 @@ class playback_session : public QObject
     // 载入一个字幕文件并返回它的序号，已载入过的重新读取，无法读取时返回 -1。
     int load_subtitle(const QString &path);
 
+    void use_host_frames() { video_decoder_.set_cuda_output(false); }
     void set_paused(bool paused);
     void set_rate(double rate);
     void set_volume(int percent);

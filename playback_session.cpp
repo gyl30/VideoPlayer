@@ -40,6 +40,7 @@ bool playback_session::open(const std::string &path, const playback_options &opt
 {
     LOG_INFO("playback session opening {}", path);
     clock_.set_rate(options.rate);
+    video_decoder_.set_cuda_output(options.cuda_output);
     if (!demuxer_.open(path, &video_packets_, &audio_packets_))
     {
         LOG_ERROR("failed to open demuxer");

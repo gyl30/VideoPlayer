@@ -1,5 +1,6 @@
 #include "deinterlacer.h"
 #include "hdr_tone_map.h"
+#include "hardware_frame.h"
 #include "video_scaler.h"
 extern "C"
 {
@@ -76,6 +77,10 @@ video_scaler::~video_scaler()
 
 std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
 {
+    if (src->format == AV_PIX_FMT_CUDA && !is_cuda_nv12(src))
+    {
+        return nullptr;
+    }
     if (src->format == AV_PIX_FMT_NV12)
     {
         for (int plane = 0; plane < 2; ++plane)
@@ -90,7 +95,7 @@ std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
     }
     auto result = std::make_shared<media_frame>();
     AVFrame *dst = result->raw();
-    if (is_displayable(src))
+    if (src->format == AV_PIX_FMT_CUDA || is_displayable(src))
     {
         if (av_frame_ref(dst, src) < 0)
         {

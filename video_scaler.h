@@ -16,7 +16,7 @@ class video_scaler
     ~video_scaler();
 
    public:
-    // 生成尺寸不变的 YUV420P 或 NV12 画面，失败时返回空。像素无需转换时与 src 共用缓冲。
+    // 生成尺寸不变的 YUV420P、NV12 或 CUDA NV12 画面，失败时返回空。像素无需转换时与 src 共用缓冲。
     // HDR 画面使用 YUV420P10，8 位不足以容纳它的亮度层次。
     // 输出帧的 colorspace 和 color_range 总是已确定的值，且与实际像素一致。
     std::shared_ptr<media_frame> to_display_frame(const AVFrame *src);

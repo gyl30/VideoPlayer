@@ -6,6 +6,7 @@
 #include <QMessageBox>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QScopeGuard>
 #include <QtEndian>
 #include <QtTest>
 #include "decoder.h"
@@ -92,6 +93,7 @@ class render_tests : public QObject
     void nv12_download_buffers();
     void nv12_display_layout();
     void nv12_screen_and_capture();
+    void cuda_screen_and_capture();
     void deinterlace_repairs_moving_parts();
     void deinterlace_leaves_progressive_frame();
     void color_data();
@@ -306,6 +308,78 @@ void render_tests::nv12_screen_and_capture()
         const QImage captured = surface.capture_frame();
         QVERIFY(near_color(captured.pixelColor(captured.rect().center()), expected, 4));
     }
+}
+
+void render_tests::cuda_screen_and_capture()
+{
+    if (QGuiApplication::platformName() == "offscreen" || !cuda_texture::supported())
+    {
+        QSKIP("此项需要 CUDA 和 OpenGL 显示环境");
+    }
+    AVBufferRef *device = nullptr;
+    if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_CUDA, nullptr, nullptr, 0) < 0)
+    {
+        QSKIP("未找到 CUDA 设备");
+    }
+    AVBufferRef *pool = av_hwframe_ctx_alloc(device);
+    av_buffer_unref(&device);
+    QVERIFY(pool);
+    const auto release = qScopeGuard([&] { av_buffer_unref(&pool); });
+    auto *frames = reinterpret_cast<AVHWFramesContext *>(pool->data);
+    frames->format = AV_PIX_FMT_CUDA;
+    frames->sw_format = AV_PIX_FMT_NV12;
+    frames->width = 320;
+    frames->height = 192;
+    QVERIFY(av_hwframe_ctx_init(pool) >= 0);
+
+    video_widget surface;
+    surface.resize(480, 220);
+    surface.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&surface));
+    QSignalSpy fallback(&surface, &video_widget::cuda_output_failed);
+    for (int angle : {0, 90, 180, 270})
+    {
+        auto host = std::make_shared<media_frame>();
+        auto *src = host->raw();
+        src->format = AV_PIX_FMT_NV12;
+        src->width = frames->width;
+        src->height = frames->height;
+        src->colorspace = AVCOL_SPC_BT709;
+        src->color_range = AVCOL_RANGE_MPEG;
+        QVERIFY(av_frame_get_buffer(src, 32) >= 0);
+        for (int plane = 0; plane < 2; ++plane)
+        {
+            for (int y = 0; y < (src->height >> plane); ++y)
+            {
+                for (int x = 0; x < src->width; ++x)
+                {
+                    src->data[plane][y * src->linesize[plane] + x] = static_cast<uint8_t>((angle + x + 5 * y + plane * 71) % 220 + 16);
+                }
+            }
+        }
+        auto gpu = std::make_shared<media_frame>();
+        QVERIFY(av_hwframe_get_buffer(pool, gpu->raw(), 0) >= 0);
+        QVERIFY(av_hwframe_transfer_data(gpu->raw(), src, 0) >= 0);
+        QVERIFY(av_frame_copy_props(gpu->raw(), src) >= 0);
+        QVERIFY(is_cuda_nv12(gpu->raw()));
+
+        surface.set_stream_display(angle, {1, 1});
+        surface.on_frame_ready(host);
+        const QImage screen = surface.grabFramebuffer();
+        const QImage capture = surface.capture_frame();
+        QVERIFY(!screen.isNull() && !capture.isNull());
+        surface.on_frame_ready(gpu);
+        QCOMPARE(surface.capture_frame(), capture);
+        QCOMPARE(surface.grabFramebuffer(), screen);
+        QCOMPARE(surface.grabFramebuffer(), screen);
+        QCOMPARE(surface.capture_frame(), capture);
+    }
+    if (qEnvironmentVariableIsSet("VIDEOPLAYER_TEST_CUDA_DIRECT"))
+    {
+        QCOMPARE(fallback.count(), 0);
+    }
+    surface.clear();
+    QVERIFY(!surface.has_frame());
 }
 
 void render_tests::display_frame_flips_inverted_source()
