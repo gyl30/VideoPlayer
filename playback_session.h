@@ -100,11 +100,14 @@ class playback_session : public QObject
     [[nodiscard]] QList<audio_track> playable_audio_tracks() const;
     void open_subtitles(const std::string &path);
     void start_threads(const playback_options &options);
+    void queue_latest_video_frame(std::shared_ptr<media_frame> frame);
+    void deliver_video_frame();
 
    private:
     safe_queue<std::shared_ptr<media_packet>> video_packets_{100};
     safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
     safe_queue<std::shared_ptr<media_frame>> video_frames_{16};
+    std::shared_ptr<media_frame> pending_video_frame_;
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
     av_clock clock_;
     demuxer demuxer_;

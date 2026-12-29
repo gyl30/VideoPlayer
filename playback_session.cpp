@@ -209,7 +209,7 @@ void playback_session::start_threads(const playback_options &options)
     if (has_video())
     {
         sync_thread_ = std::make_unique<video_sync_thread>(&video_frames_, &video_packets_, demuxer_.time_base(demuxer_.video_index()), &clock_);
-        connect(sync_thread_.get(), &video_sync_thread::frame_ready, this, &playback_session::frame_ready);
+        connect(sync_thread_.get(), &video_sync_thread::frame_ready, this, &playback_session::queue_latest_video_frame, Qt::DirectConnection);
         sync_thread_->set_deinterlace(options.deinterlace);
         sync_thread_->start();
         video_decoder_thread_ = std::thread([this]() { video_decoder_.run(); });
@@ -219,6 +219,23 @@ void playback_session::start_threads(const playback_options &options)
         audio_decoder_thread_ = std::thread([this]() { audio_decoder_.run(); });
     }
     demux_thread_ = std::thread([this]() { demuxer_.run(); });
+}
+
+void playback_session::queue_latest_video_frame(std::shared_ptr<media_frame> frame)
+{
+    if (!std::atomic_exchange(&pending_video_frame_, std::move(frame)))
+    {
+        QMetaObject::invokeMethod(this, &playback_session::deliver_video_frame, Qt::QueuedConnection);
+    }
+}
+
+void playback_session::deliver_video_frame()
+{
+    auto frame = std::atomic_exchange(&pending_video_frame_, std::shared_ptr<media_frame>{});
+    if (frame->serial() == video_packets_.serial())
+    {
+        emit frame_ready(std::move(frame));
+    }
 }
 
 QList<audio_track> playback_session::audio_tracks() const { return audio_backend_ != nullptr ? playable_audio_tracks() : QList<audio_track>(); }

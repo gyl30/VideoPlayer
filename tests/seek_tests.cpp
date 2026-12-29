@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QLabel>
 #include <QSettings>
 #include <QSlider>
@@ -29,6 +30,8 @@ class seek_tests : public QObject
     void paused_seek_updates_picture();
     void low_frame_rate_keeps_up();
     void video_read_ahead();
+    void resume_after_blocked_ui_data();
+    void resume_after_blocked_ui();
     void all_frames_decoded();
     void audio_starts_at_target();
 
@@ -288,6 +291,50 @@ void seek_tests::video_read_ahead()
     QVERIFY(capacity >= 4);
     QVERIFY(capacity * 3840 * 2160 * 3 / 2 <= 96 * 1024 * 1024);
     QTRY_COMPARE(large.statistics().output_frames, 2);
+}
+
+void seek_tests::resume_after_blocked_ui_data()
+{
+    QTest::addColumn<bool>("jump");
+    QTest::newRow("恢复时仅交付最新画面") << false;
+    QTest::newRow("跳转后不交付旧画面") << true;
+}
+
+void seek_tests::resume_after_blocked_ui()
+{
+    QFETCH(bool, jump);
+    QList<double> times;
+    playback_session session;
+    QVERIFY(session.open(video_only_path_.toStdString(), {}));
+    const double tick = av_q2d(session.media().time_base(session.media().video_index()));
+    connect(
+        &session,
+        &playback_session::frame_ready,
+        this,
+        [&](const std::shared_ptr<media_frame> &frame)
+        {
+            QCOMPARE(QThread::currentThread(), session.thread());
+            times.append(frame->timestamp() * tick);
+        },
+        Qt::DirectConnection);
+
+    session.seek(k_duration - 0.75);
+    QDeadlineTimer deadline(3000);
+    while (!session.finished() && !deadline.hasExpired())
+    {
+        QTest::qSleep(5);
+    }
+    QVERIFY(session.finished());
+    QVERIFY(session.statistics().output_frames >= 6);
+    QVERIFY(times.empty());
+    if (jump)
+    {
+        session.set_paused(true);
+        session.seek(5.0);
+    }
+    QTRY_VERIFY(!times.empty());
+    QCOMPARE(times.size(), 1);
+    QCOMPARE(times.first(), jump ? 5.0 : (k_frame_count - 1) * k_frame_seconds);
 }
 
 void seek_tests::all_frames_decoded()

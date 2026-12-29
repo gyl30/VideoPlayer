@@ -211,6 +211,7 @@ void video_sync_thread::run()
         {
             display_frame = deinterlacer_.process(std::move(display_frame));
         }
+        display_frame->set_serial(frame->serial());
         output_frames_.fetch_add(1, std::memory_order_relaxed);
         emit frame_ready(std::move(display_frame));
     }
