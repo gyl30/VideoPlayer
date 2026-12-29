@@ -9988,6 +9988,7 @@ dependencies = [
  "fontdb 0.23.0",
  "player-core",
  "player-x11",
+ "winit",
 ]
 
 [[package]]

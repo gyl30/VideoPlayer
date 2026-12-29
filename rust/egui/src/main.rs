@@ -8,7 +8,15 @@ use player_core::{
     ui::{self, SurfaceEvent},
 };
 
+use std::{
+    cell::{OnceCell, RefCell},
+    time::{Duration, Instant},
+};
+
 struct Viewer {
+    ctx: egui::Context,
+    idle: Option<(Instant, player_core::State)>,
+    closing: bool,
     player: Player,
     #[cfg(target_os = "linux")]
     window_events: Option<player_x11::WindowEvents>,
@@ -443,10 +451,8 @@ impl Viewer {
             }
         });
     }
-}
 
-impl eframe::App for Viewer {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn poll_window_events(&mut self) {
         #[cfg(target_os = "linux")]
         while let Some(events) = &mut self.window_events {
             match events.poll() {
@@ -461,8 +467,39 @@ impl eframe::App for Viewer {
                 }
             }
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.player.handle_close_request() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+    }
+
+    fn idle_interval(&self) -> Duration {
+        self.player
+            .refresh_interval()
+            .min(Duration::from_millis(25))
+    }
+
+    fn poll_idle(&mut self) -> Option<Duration> {
+        let (deadline, _) = self.idle.as_ref()?;
+        let now = Instant::now();
+        if *deadline > now {
+            return Some(*deadline - now);
+        }
+        self.poll_window_events();
+        self.player.tick();
+        let wait = self.idle_interval();
+        let (deadline, last) = self.idle.as_mut()?;
+        *deadline = Instant::now() + wait;
+        if self.player.needs_redraw() || self.player.state() != last {
+            self.ctx.request_repaint();
+        }
+        Some(wait)
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_window_events();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.player.handle_close_request() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            } else {
+                self.closing = true;
+            }
         }
         self.input(ctx);
         self.player.attach_winit_window(player_core::x11_id(frame));
@@ -479,10 +516,16 @@ impl eframe::App for Viewer {
             None => {}
         }
         self.window(ctx, frame);
-        ctx.request_repaint_after(self.player.refresh_interval());
+        let state = self.player.state();
+        if state.menu_open || state.playing && !state.paused {
+            self.idle = None;
+            ctx.request_repaint_after(self.player.refresh_interval());
+        } else {
+            self.idle = Some((Instant::now() + self.idle_interval(), state.clone()));
+        }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui) {
         ui.ctx()
             .accesskit_node_builder(egui::accesskit_root_id(), |node| {
                 node.set_label(self.title.as_str());
@@ -604,6 +647,18 @@ impl eframe::App for Viewer {
     }
 }
 
+struct Window<'a>(&'a RefCell<Viewer>);
+
+impl eframe::App for Window<'_> {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.0.borrow_mut().logic(ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.0.borrow_mut().ui(ui);
+    }
+}
+
 fn main() -> eframe::Result {
     let player = Player::new("egui");
     let options = eframe::NativeOptions {
@@ -613,37 +668,65 @@ fn main() -> eframe::Result {
             .with_min_inner_size([ui::layout::MIN_WIDTH as f32, ui::layout::MIN_HEIGHT as f32]),
         ..Default::default()
     };
-    eframe::run_native(
+    let mut events = winit::event_loop::EventLoop::with_user_event().build()?;
+    let viewer = OnceCell::new();
+    let slot = &viewer;
+    let mut app = eframe::create_native(
         "VideoPlayer · egui",
         options,
         Box::new(move |cc| {
             load_fonts(&cc.egui_ctx);
-            Ok(Box::new(Viewer {
-                player,
-                #[cfg(target_os = "linux")]
-                window_events: if player_core::is_wayland(cc) {
-                    None
-                } else {
-                    player_x11::WindowEvents::watch(cc)
-                        .map_err(|error| eprintln!("监听窗口事件失败 {error}"))
-                        .ok()
-                },
-                caption: Default::default(),
-                caption_texture: None,
-                frame: None,
-                background: None,
-                icons: Default::default(),
-                fullscreen: false,
-                on_top: false,
-                preview: false,
-                theme: String::new(),
-                title: String::new(),
-                controls_hover: false,
-                controls_focus: false,
-                scrubbing: false,
-            }))
+            let viewer = slot.get_or_init(|| {
+                RefCell::new(Viewer {
+                    ctx: cc.egui_ctx.clone(),
+                    idle: None,
+                    closing: false,
+                    player,
+                    #[cfg(target_os = "linux")]
+                    window_events: if player_core::is_wayland(cc) {
+                        None
+                    } else {
+                        player_x11::WindowEvents::watch(cc)
+                            .map_err(|error| eprintln!("监听窗口事件失败 {error}"))
+                            .ok()
+                    },
+                    caption: Default::default(),
+                    caption_texture: None,
+                    frame: None,
+                    background: None,
+                    icons: Default::default(),
+                    fullscreen: false,
+                    on_top: false,
+                    preview: false,
+                    theme: String::new(),
+                    title: String::new(),
+                    controls_hover: false,
+                    controls_focus: false,
+                    scrubbing: false,
+                })
+            });
+            Ok(Box::new(Window(viewer)))
         }),
-    )
+        &events,
+    );
+    let mut timeout = None;
+    loop {
+        match app.pump_eframe_app(&mut events, timeout) {
+            eframe::EframePumpStatus::Exit(0)
+                if viewer.get().is_some_and(|v| v.borrow().closing) =>
+            {
+                return Ok(());
+            }
+            eframe::EframePumpStatus::Exit(code) => {
+                return Err(eframe::Error::AppCreation(
+                    format!("窗口启动或运行失败，退出码 {code}").into(),
+                ));
+            }
+            eframe::EframePumpStatus::Continue(_) => {
+                timeout = viewer.get().and_then(|v| v.borrow_mut().poll_idle());
+            }
+        }
+    }
 }
 
 #[test]

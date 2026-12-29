@@ -154,6 +154,9 @@ impl Player {
     pub fn take_window_request(&mut self) -> Option<crate::WindowRequest> {
         self.window_request.take()
     }
+    pub fn needs_redraw(&self) -> bool {
+        self.dirty || self.window_request.is_some()
+    }
     pub fn state(&self) -> &State {
         &self.state
     }
