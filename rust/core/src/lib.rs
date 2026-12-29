@@ -14,6 +14,8 @@ mod preview;
 mod subtitle;
 mod view;
 pub use desktop::{is_wayland, x11_id};
+#[cfg(feature = "gl-memory")]
+pub use engine::gl::GlShare;
 pub use engine::yuv::YuvPlane;
 pub use player::Player;
 pub use presentation::{Presentation, Texture, YuvFrame};

@@ -163,6 +163,11 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
     del row["stage"]
 
 
+def window_manager(root, *, nvidia):
+    plugins = [] if nvidia else ["composite", "opengl"]
+    return child(root / "wm.log", "compiz", "--sm-disable", "core", *plugins, "place")
+
+
 def run(args):
     root = args.isolated
     configure_desktop(root, nvidia=args.nvidia)
@@ -172,8 +177,7 @@ def run(args):
     bus, screen = dbus.SessionBus(), display.Display()
     order = random.Random(487)
     failed = False
-    plugins = [] if args.nvidia else ["composite", "opengl"]
-    with child(root / "wm.log", "compiz", "--sm-disable", "core", *plugins, "place"):
+    with window_manager(root, nvidia=args.nvidia):
         sleep(.8)
         for i in range(0, args.rounds + 1):
             for name in order.sample(args.players, len(args.players)):

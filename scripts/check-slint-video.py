@@ -14,7 +14,7 @@ from PIL import Image, ImageChops, ImageStat
 from Xlib import X, display
 
 from benchmark_decoder import detect, prepare
-from benchmark_video import FULL, WINDOW, configure_desktop, isolated_session
+from benchmark_video import WINDOW, configure_desktop, isolated_session
 
 bench = runpy.run_path(str(Path(__file__).with_name("benchmark-frontends.py")))
 child, wait, check, PLAYER = (bench[k] for k in ("child", "wait", "check", "PLAYER"))
@@ -41,9 +41,9 @@ def shot(win, size=WINDOW):
     return Image.frombytes("RGB", size, pixels.data, "raw", "BGRX")
 
 
-def regions(image):
+def regions(image, fullscreen):
     w, h = image.size
-    if image.size == FULL:
+    if fullscreen:
         return (0, 0, w, h - 100), (0, 0, w, 55)
     return (2, 48, w - 2, h - 100), (2, 48, 50, h - 100)
 
@@ -53,6 +53,7 @@ def difference(a, b, rect):
 
 
 def capture(args, bus, screen, backend, exe):
+    full = (screen.screen().width_in_pixels, screen.screen().height_in_pixels)
     folder = args.isolated / backend
     folder.mkdir()
     env = os.environ | prepare(folder, "slint", args.hardware)
@@ -70,6 +71,8 @@ def capture(args, bus, screen, backend, exe):
         win = bench["find_window"](screen, app.pid, "slint", WINDOW)
         xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
         wait(lambda: shot(win).getpixel((120, 180)), lambda rgb: rgb[0] > 170 and rgb[2] < 75)
+        if args.gl_memory and backend == "femtovg":
+            print(bench["graphics_memory"](app.pid))
         dbus.Interface(obj, PLAYER).Pause()
         wait(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda state: state == "Paused")
         images["paused"] = shot(win)
@@ -83,9 +86,9 @@ def capture(args, bus, screen, backend, exe):
         xdo("key", "ctrl+i")
         images["restored"] = wait(lambda: shot(win), lambda image: changed(image) < 1)
         xdo("windowsize", win.id, *RESIZED)
-        for name, size in [("resized", RESIZED), ("fullscreen", FULL), ("windowed", RESIZED)]:
+        for name, size in [("resized", RESIZED), ("fullscreen", full), ("windowed", RESIZED)]:
             if name != "resized":
-                props.Set(bench["ROOT"], "Fullscreen", dbus.Boolean(size == FULL))
+                props.Set(bench["ROOT"], "Fullscreen", dbus.Boolean(size == full))
             win = bench["find_window"](screen, app.pid, "slint", size)
             sleep(.3)
             images[name] = shot(win, size)
@@ -99,26 +102,31 @@ def capture(args, bus, screen, backend, exe):
         check(decoder == "nvh264dec", "未使用 NVDEC")
     if backend == "femtovg":
         marker = "YUV texture NV12" if args.hardware else "YUV texture I420"
+        if args.gl_memory:
+            marker += " GLMemory"
         check(marker in (folder / "player.log").read_text(errors="replace"), f"未使用 {marker}")
     return images
 
 
 def run(args):
-    configure_desktop(args.isolated)
+    configure_desktop(args.isolated, nvidia=args.gl_memory)
+    if args.gl_memory:
+        os.environ.update(GST_GL_PLATFORM="glx", GST_GL_WINDOW="x11", GST_GL_API="opengl3")
     fixture(args.isolated / "bars.mkv")
     bus, screen = dbus.SessionBus(), display.Display()
-    with child(args.isolated / "wm.log", "compiz", "--sm-disable", "core", "composite", "opengl", "place"):
+    with bench["window_manager"](args.isolated, nvidia=args.gl_memory):
         sleep(.8)
         before = capture(args, bus, screen, "software", args.reference or args.exe)
         after = capture(args, bus, screen, "femtovg", args.exe)
     for name, image in after.items():
-        area, edge = regions(image)
+        fullscreen = name == "fullscreen"
+        area, edge = regions(image, fullscreen)
         delta = difference(image, before[name], area)
         bars = difference(image, before[name], edge)
         print(f"{name} 通道平均误差最大值 {delta:.2f}，氛围留白 {bars:.2f}")
         check(delta <= 5 and bars <= 5, f"{name} 画面或留白不符")
         width, height = image.size
-        span = min(width, (height - (0 if image.size == FULL else 140)) * 16 / 9)
+        span = min(width, (height - (0 if fullscreen else 140)) * 16 / 9)
         for y, row in zip((height // 4, height * 2 // 3), BARS):
             for i, color in enumerate(row):
                 rgb = image.getpixel((round(width / 2 + span * (i - 3.5) / 8), y))
@@ -131,8 +139,10 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("--reference", type=Path, help="软件渲染参照程序，默认与被测程序相同")
     parser.add_argument("--hardware", action="store_true", help="验证 NVDEC 和 NV12，默认检查 I420")
+    parser.add_argument("--gl-memory", action="store_true", help="在 NVIDIA Xwayland 会话验证 NVDEC 共享纹理")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     options = parser.parse_args()
+    options.hardware |= options.gl_memory
     if not options.isolated:
-        sys.exit(isolated_session("vp-slint-video-"))
+        sys.exit(isolated_session("vp-slint-video-", nvidia=options.gl_memory))
     run(options)

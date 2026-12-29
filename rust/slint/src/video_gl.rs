@@ -64,7 +64,32 @@ void main() {
 }
 "#;
 
-fn link(gl: &gl::Context, program: gl::Program, wide: bool) -> Result<(), String> {
+const AMBIENT: &str = r#"
+in vec2 uv;
+out vec4 color;
+uniform sampler2D luma, chroma, source;
+uniform vec4 rows[3];
+uniform vec2 axis;
+void main() {
+    vec3 sum = vec3(0.0);
+    if (axis == vec2(0.0)) {
+        ivec2 size = textureSize(luma, 0);
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                ivec2 p = ivec2((floor(gl_FragCoord.xy)*4.0 + vec2(x,y) + 0.5)*vec2(size)/128.0);
+                vec4 yuv = vec4(texelFetch(luma, p, 0).r, texelFetch(chroma, p/2, 0).rg, 1.0);
+                sum += clamp(vec3(dot(rows[2], yuv), dot(rows[1], yuv), dot(rows[0], yuv)), 0.0, 1.0);
+            }
+        color = vec4(sum * (0.6 / 16.0), 1.0);
+    } else {
+        for (int i = -3; i <= 3; ++i)
+            sum += texture(source, uv + axis * float(i)).rgb;
+        color = vec4(sum / 7.0, 1.0);
+    }
+}
+"#;
+
+fn link(gl: &gl::Context, program: gl::Program, fragment: &str, wide: bool) -> Result<(), String> {
     let filter = if wide { "#define WIDE_FILTER\n" } else { "" };
     let header = if gl.version().is_embedded {
         "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n"
@@ -72,7 +97,7 @@ fn link(gl: &gl::Context, program: gl::Program, wide: bool) -> Result<(), String
         "#version 330 core\n"
     };
     unsafe {
-        for (kind, source) in [(gl::VERTEX_SHADER, VERTEX), (gl::FRAGMENT_SHADER, FRAGMENT)] {
+        for (kind, source) in [(gl::VERTEX_SHADER, VERTEX), (gl::FRAGMENT_SHADER, fragment)] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, &format!("{header}{filter}{source}"));
             gl.compile_shader(shader);
@@ -167,10 +192,13 @@ pub(super) struct VideoGl {
     gl: gl::Context,
     program: gl::Program,
     wide: Option<gl::Program>,
+    ambient: Option<gl::Program>,
     vao: Option<gl::VertexArray>,
     framebuffer: Option<gl::Framebuffer>,
     textures: Vec<Texture>,
     limit: usize,
+    #[cfg(feature = "gl-memory")]
+    pending_read: Option<(gl::Fence, YuvFrame)>,
 }
 
 impl VideoGl {
@@ -183,6 +211,9 @@ impl VideoGl {
             let mut this = Self {
                 program: gl.create_program()?,
                 wide: None,
+                ambient: None,
+                #[cfg(feature = "gl-memory")]
+                pending_read: None,
                 limit: gl.get_parameter_i32(gl::MAX_TEXTURE_SIZE) as usize,
                 gl,
                 vao: None,
@@ -199,7 +230,7 @@ impl VideoGl {
 
     fn init(&mut self) -> Result<(), String> {
         let gl = &self.gl;
-        link(gl, self.program, false)?;
+        link(gl, self.program, FRAGMENT, false)?;
         unsafe {
             self.vao = Some(gl.create_vertex_array()?);
             self.framebuffer = Some(gl.create_framebuffer()?);
@@ -213,11 +244,66 @@ impl VideoGl {
         Ok(())
     }
 
+    fn background(
+        gl: &gl::Context,
+        ambient: &mut Option<gl::Program>,
+        textures: &mut Vec<Texture>,
+        frame: &YuvFrame,
+    ) -> Result<(), String> {
+        unsafe {
+            let program = match *ambient {
+                Some(program) => program,
+                None => {
+                    let program = gl.create_program()?;
+                    *ambient = Some(program);
+                    link(gl, program, AMBIENT, false)?;
+                    textures.push(Texture {
+                        name: gl.create_texture()?,
+                        layout: None,
+                    });
+                    program
+                }
+            };
+            gl.use_program(Some(program));
+            let loc = |name| gl.get_uniform_location(program, name);
+            gl.uniform_1_i32(loc("luma").as_ref(), 0);
+            gl.uniform_1_i32(loc("chroma").as_ref(), 1);
+            gl.uniform_1_i32(loc("source").as_ref(), 3);
+            gl.uniform_4_f32_slice(loc("rows[0]").as_ref(), frame.matrix().as_flattened());
+            gl.viewport(0, 0, 32, 32);
+            for (i, (dx, dy)) in [(0., 0.), (1., 0.), (0., 1.), (1., 0.), (0., 1.)]
+                .into_iter()
+                .enumerate()
+            {
+                let (target, source) = if i % 2 == 0 { (3, 6) } else { (6, 3) };
+                textures[target].bind(gl, 3, [32, 32], gl::RGBA, None)?;
+                gl.framebuffer_texture_2d(
+                    gl::DRAW_FRAMEBUFFER,
+                    gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D,
+                    Some(textures[target].name),
+                    0,
+                );
+                if gl.check_framebuffer_status(gl::DRAW_FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE {
+                    return Err("无法创建氛围背景纹理".into());
+                }
+                gl.bind_texture(gl::TEXTURE_2D, (i != 0).then_some(textures[source].name));
+                gl.uniform_2_f32(loc("axis").as_ref(), dx / 32., dy / 32.);
+                gl.draw_arrays(gl::TRIANGLES, 0, 3);
+            }
+            gl.bind_texture(gl::TEXTURE_2D, Some(textures[3].name));
+        }
+        Ok(())
+    }
+
     pub(super) fn render(
         &mut self,
         frame: &YuvFrame,
+        shared: Option<[NonZeroU32; 2]>,
         size: [u32; 2],
     ) -> Result<NonZeroU32, String> {
+        #[cfg(feature = "gl-memory")]
+        self.release_input();
         let [w, h] = frame.size();
         let [width, height] = size.map(|n| n as usize);
         if [w, h, width, height]
@@ -226,12 +312,15 @@ impl VideoGl {
         {
             return Err("视频尺寸超出纹理范围".into());
         }
-        let planes = frame.planes();
-        if !matches!(planes.len(), 2 | 3) {
+        let planes = if shared.is_some() {
+            Vec::new()
+        } else {
+            frame.planes()
+        };
+        if shared.is_none() && !matches!(planes.len(), 2 | 3) {
             return Err("不支持的视频平面数量".into());
         }
-        let background = frame.background();
-        let nv12 = planes.len() == 2;
+        let nv12 = shared.is_some() || planes.len() == 2;
         let gl = &self.gl;
         let [x, y] = frame.uv_scale();
         let dx = x / width as f32;
@@ -242,7 +331,7 @@ impl VideoGl {
             } else {
                 let program = unsafe { gl.create_program()? };
                 self.wide = Some(program);
-                link(gl, program, true)?;
+                link(gl, program, FRAGMENT, true)?;
                 program
             }
         } else {
@@ -251,7 +340,7 @@ impl VideoGl {
         let dst = size.map(|n| n as i32);
         // Slint 仍可能引用前一张图，交替使用两个输出纹理。
         self.textures.swap(4, 5);
-        with_saved_state(gl, || unsafe {
+        let result = with_saved_state(gl, || unsafe {
             gl.bind_vertex_array(self.vao);
             gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, self.framebuffer);
             self.textures[4].bind(gl, 0, dst, gl::RGBA, None)?;
@@ -282,7 +371,23 @@ impl VideoGl {
                     Some((plane.data, plane.stride)),
                 )?;
             }
-            if let Some(bg) = &background {
+            if let Some(ids) = shared {
+                for (i, id) in ids.into_iter().enumerate() {
+                    gl.active_texture(gl::TEXTURE0 + i as u32);
+                    gl.bind_texture(gl::TEXTURE_2D, Some(gl::NativeTexture(id)));
+                }
+                if x > 1. || y > 1. {
+                    Self::background(gl, &mut self.ambient, &mut self.textures, frame)?;
+                    gl.framebuffer_texture_2d(
+                        gl::DRAW_FRAMEBUFFER,
+                        gl::COLOR_ATTACHMENT0,
+                        gl::TEXTURE_2D,
+                        Some(output),
+                        0,
+                    );
+                    gl.viewport(0, 0, dst[0], dst[1]);
+                }
+            } else if let Some(bg) = frame.background() {
                 let size = bg.size();
                 self.textures[3].bind(
                     gl,
@@ -308,13 +413,41 @@ impl VideoGl {
                 return Err(format!("视频渲染错误 {error:#x}"));
             }
             Ok(output.0)
-        })
+        });
+        #[cfg(feature = "gl-memory")]
+        if shared.is_some() {
+            // 窗口交换会提交绘制。保留最多一帧，避免解码器在 GPU 读取完成前复用纹理。
+            unsafe {
+                match gl.fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                    Ok(fence) => self.pending_read = Some((fence, frame.clone())),
+                    Err(_) => gl.finish(),
+                }
+            }
+        }
+        result
+    }
+
+    #[cfg(feature = "gl-memory")]
+    fn release_input(&mut self) {
+        if let Some((fence, _frame)) = self.pending_read.take() {
+            unsafe {
+                let status = self
+                    .gl
+                    .client_wait_sync(fence, gl::SYNC_FLUSH_COMMANDS_BIT, 0);
+                if !matches!(status, gl::ALREADY_SIGNALED | gl::CONDITION_SATISFIED) {
+                    self.gl.finish();
+                }
+                self.gl.delete_sync(fence);
+            }
+        }
     }
 
     // 仅在原 GL 上下文仍为当前上下文时释放。窗口异常销毁时不能在 Drop 中调用 GL。
-    pub(super) fn destroy(self) {
+    pub(super) fn destroy(mut self) {
+        #[cfg(feature = "gl-memory")]
+        self.release_input();
         unsafe {
-            for texture in &self.textures {
+            for texture in self.textures.drain(..) {
                 self.gl.delete_texture(texture.name);
             }
             if let Some(fbo) = self.framebuffer {
@@ -324,6 +457,9 @@ impl VideoGl {
                 self.gl.delete_vertex_array(vao);
             }
             if let Some(program) = self.wide {
+                self.gl.delete_program(program);
+            }
+            if let Some(program) = self.ambient {
                 self.gl.delete_program(program);
             }
             self.gl.delete_program(self.program);

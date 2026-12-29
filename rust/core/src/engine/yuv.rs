@@ -34,8 +34,14 @@ pub(super) fn matrix(color: VideoColorimetry) -> Option<[[f32; 4]; 3]> {
     Some([row(0., r), row(-kb * b / kg, -kr * r / kg), row(b, 0.)])
 }
 
+enum Storage {
+    Host(Mapped),
+    #[cfg(feature = "gl-memory")]
+    Gl(super::gl::Native, OnceLock<Option<Mapped>>),
+}
+
 pub(crate) struct Yuv {
-    frame: Mapped,
+    frame: Storage,
     pub matrix: [[f32; 4]; 3],
     rgb: OnceLock<Pixels>,
 }
@@ -70,14 +76,61 @@ impl Yuv {
 
     pub(super) fn new(frame: Mapped, matrix: [[f32; 4]; 3]) -> Self {
         Self {
-            frame,
+            frame: Storage::Host(frame),
             matrix,
             rgb: OnceLock::new(),
         }
     }
 
+    #[cfg(feature = "gl-memory")]
+    pub(super) fn native(frame: super::gl::Native, matrix: [[f32; 4]; 3]) -> Self {
+        Self {
+            frame: Storage::Gl(frame, OnceLock::new()),
+            matrix,
+            rgb: OnceLock::new(),
+        }
+    }
+
+    #[cfg(feature = "gl-memory")]
+    pub(crate) fn shared_nv12(
+        &self,
+        share: &super::gl::GlShare,
+    ) -> Option<[std::num::NonZeroU32; 2]> {
+        match &self.frame {
+            Storage::Host(_) => None,
+            Storage::Gl(frame, _) => frame.texture_ids(share),
+        }
+    }
+
+    fn info(&self) -> &VideoInfo {
+        match &self.frame {
+            Storage::Host(frame) => frame.info(),
+            #[cfg(feature = "gl-memory")]
+            Storage::Gl(frame, _) => &frame.info,
+        }
+    }
+
+    fn mapped(&self) -> Option<&Mapped> {
+        match &self.frame {
+            Storage::Host(frame) => Some(frame),
+            #[cfg(feature = "gl-memory")]
+            Storage::Gl(frame, cpu) => cpu
+                .get_or_init(|| {
+                    VideoFrame::from_buffer_readable(frame.buffer.clone(), &frame.info)
+                        .inspect_err(|_| eprintln!("GL 视频帧无法映射到主存"))
+                        .ok()
+                })
+                .as_ref(),
+        }
+    }
+
+    #[cfg(feature = "gl-memory")]
+    pub(super) fn mapping_failed(&self) -> bool {
+        matches!(&self.frame, Storage::Gl(_, cpu) if matches!(cpu.get(), Some(None)))
+    }
+
     pub fn chroma_transform(&self) -> [f32; 4] {
-        let site = self.frame.info().chroma_site();
+        let site = self.info().chroma_site();
         let [w, h] = self.size();
         let axis = |n: usize, flag| {
             let span = (2 * n.div_ceil(2)) as f32;
@@ -92,14 +145,21 @@ impl Yuv {
     }
 
     pub fn size(&self) -> [usize; 2] {
-        [self.frame.width() as usize, self.frame.height() as usize]
+        [self.info().width() as usize, self.info().height() as usize]
     }
 
     pub fn planes(&self) -> Vec<YuvPlane<'_>> {
-        (0..self.frame.n_planes())
+        let Some(frame) = self.mapped() else {
+            return Vec::new();
+        };
+        #[cfg(feature = "gl-memory")]
+        if matches!(&self.frame, Storage::Gl(..)) && !Self::uploadable(frame) {
+            return Vec::new();
+        }
+        (0..frame.n_planes())
             .map(|i| YuvPlane {
-                data: self.frame.plane_data(i).expect("映射时已检查平面"),
-                stride: self.frame.plane_stride()[i as usize] as usize,
+                data: frame.plane_data(i).expect("映射时已检查平面"),
+                stride: frame.plane_stride()[i as usize] as usize,
             })
             .collect()
     }
@@ -107,6 +167,9 @@ impl Yuv {
     fn sampler(&self) -> impl Fn(usize, usize) -> [u8; 3] + '_ {
         let planes = self.planes();
         move |x, y| {
+            if planes.is_empty() {
+                return [0; 3];
+            }
             let luma = planes[0].data[y * planes[0].stride + x];
             let (x, y) = (x / 2, y / 2);
             let row = y * planes[1].stride;
@@ -132,7 +195,11 @@ impl Yuv {
 
     pub(super) fn bgra(&self) -> &[u8] {
         self.rgb.get_or_init(|| {
-            if let Some(rgb) = convert(&self.frame, VideoFormat::Bgra) {
+            let Some(frame) = self.mapped() else {
+                let [width, height] = self.size();
+                return Pixels::Owned([0, 0, 0, 255].repeat(width * height));
+            };
+            if let Some(rgb) = convert(frame, VideoFormat::Bgra) {
                 return Pixels::Mapped(Box::new(rgb));
             }
             let sample = self.sampler();
@@ -176,6 +243,14 @@ mod tests {
         let (pic, ..) = Picture::from_sample(&sample).unwrap();
         assert!(!matches!(pic.bgra, Pixels::Yuv(_)));
         assert!(pic.bgra[0] > 245 && pic.bgra[16] < 10);
+        #[cfg(feature = "gl-memory")]
+        {
+            let native = super::super::gl::Native { info, buffer };
+            let yuv = Yuv::native(native, [[0.; 4]; 3]);
+            assert!(yuv.planes().is_empty());
+            assert!(!yuv.mapping_failed());
+            assert!(yuv.bgra()[0] > 245 && yuv.bgra()[16] < 10);
+        }
     }
 
     #[test]

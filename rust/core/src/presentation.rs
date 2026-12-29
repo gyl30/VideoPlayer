@@ -64,12 +64,19 @@ impl Player {
     }
 }
 
+#[derive(Clone)]
 pub struct YuvFrame {
     pixels: Arc<crate::engine::yuv::Yuv>,
     uv_scale: [f32; 2],
 }
 
 impl YuvFrame {
+    /// 纹理归此帧所有，调用方必须在释放帧前完成所有读取。
+    #[cfg(feature = "gl-memory")]
+    pub fn shared_nv12(&self, share: &crate::GlShare) -> Option<[std::num::NonZeroU32; 2]> {
+        self.pixels.shared_nv12(share)
+    }
+
     pub fn size(&self) -> [usize; 2] {
         self.pixels.size()
     }
@@ -113,6 +120,8 @@ impl Player {
     }
 
     pub fn take_yuv_frame(&mut self) -> Option<YuvFrame> {
+        #[cfg(feature = "gl-memory")]
+        self.recover_gl_mapping();
         if !self.opts.yuv || !self.dirty {
             return None;
         }

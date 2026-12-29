@@ -2,6 +2,8 @@ mod audio;
 mod capture;
 mod decoder;
 mod details;
+#[cfg(feature = "gl-memory")]
+pub(crate) mod gl;
 mod overlay;
 mod text;
 mod timeline;
@@ -47,8 +49,6 @@ impl Picture {
     ) -> Option<(Self, gst::Fraction, gst_video::VideoTransferFunction)> {
         let caps = sample.caps()?;
         let info = gst_video::VideoInfo::from_caps(caps).ok()?;
-        let frame =
-            gst_video::VideoFrame::from_buffer_readable(sample.buffer_owned()?, &info).ok()?;
         let width = info.width() as usize;
         let height = info.height() as usize;
         if width == 0 || height == 0 || width.checked_mul(height)? > 4096 * 4320 {
@@ -67,6 +67,20 @@ impl Picture {
                 color.transfer(),
             )
         };
+        #[cfg(feature = "gl-memory")]
+        if hdr.is_none()
+            && !info
+                .chroma_site()
+                .contains(gst_video::VideoChromaSite::ALT_LINE)
+            && let Some(native) = gl::Native::from_sample(sample, &info)
+            && let Some(matrix) = yuv::matrix(color)
+        {
+            return Some(picture(Pixels::Yuv(Arc::new(yuv::Yuv::native(
+                native, matrix,
+            )))));
+        }
+        let frame =
+            gst_video::VideoFrame::from_buffer_readable(sample.buffer_owned()?, &info).ok()?;
         if matches!(info.format(), VideoFormat::I420 | VideoFormat::Nv12)
             && hdr.is_none()
             && yuv::Yuv::uploadable(&frame)
@@ -159,6 +173,8 @@ impl Picture {
 
 #[derive(Default)]
 pub struct Options {
+    #[cfg(feature = "gl-memory")]
+    pub gl: Option<gl::GlShare>,
     pub audio_only: bool,
     pub yuv: bool,
     pub sub_delay: i32,
@@ -197,7 +213,7 @@ pub struct Session {
     step_speed: f64,
     seek_target: Option<(f64, Instant)>,
     audio_only: bool,
-    yuv: bool,
+    display_caps: gst::Caps,
     decode: Decode,
     pending_tracks: Option<Tracks>,
     text_layout: Option<text::TextLayout>,
@@ -269,16 +285,28 @@ fn video_caps(display: bool, yuv: bool) -> gst::Caps {
     }
 }
 
-fn set_video_output(sink: &gst_app::AppSink, display: bool, yuv: bool) -> Result<()> {
-    let caps = video_caps(display, yuv);
-    sink.set_caps(Some(&caps));
+fn set_video_output(
+    sink: &gst_app::AppSink,
+    display: bool,
+    display_caps: &gst::Caps,
+) -> Result<()> {
+    let caps = if display {
+        display_caps.clone()
+    } else {
+        video_caps(false, false)
+    };
+    apply_video_caps(sink, &caps).context("无法恢复视频格式，已保留仅音频模式")
+}
+
+fn apply_video_caps(sink: &gst_app::AppSink, caps: &gst::Caps) -> Result<()> {
+    let previous = sink.caps();
+    sink.set_caps(Some(caps));
     if !sink.send_event(gst::event::Reconfigure::new())
-        && display
         && let Some(current) = sink.static_pad("sink").and_then(|pad| pad.current_caps())
-        && !current.can_intersect(&caps)
+        && !current.can_intersect(caps)
     {
-        sink.set_caps(Some(&video_caps(false, false)));
-        anyhow::bail!("无法恢复视频格式，已保留仅音频模式");
+        sink.set_caps(previous.as_ref());
+        anyhow::bail!("视频管线拒绝切换到 {caps}，已保留原格式");
     }
     Ok(())
 }
@@ -317,7 +345,22 @@ impl Session {
             .build()
             .context("缺少 GStreamer playback 插件")?;
         let yuv = opts.yuv && !reader;
-        let caps = video_caps(!opts.audio_only && decode != Decode::Timeline, yuv);
+        let display_caps = video_caps(decode != Decode::Timeline, yuv);
+        #[cfg(feature = "gl-memory")]
+        let display_caps = if decode == Decode::PreferHardware
+            && yuv
+            && let Some(share) = &opts.gl
+        {
+            share.configure(&pipeline);
+            gl::nv12_caps()
+        } else {
+            display_caps
+        };
+        let caps = if opts.audio_only {
+            video_caps(false, false)
+        } else {
+            display_caps.clone()
+        };
         let sink = gst_app::AppSink::builder()
             .caps(&caps)
             .max_buffers(1)
@@ -367,7 +410,7 @@ impl Session {
             step_speed: 1.,
             seek_target: None,
             audio_only: opts.audio_only,
-            yuv,
+            display_caps,
             decode,
             pending_tracks: None,
             text_layout: None,
@@ -691,7 +734,7 @@ impl Session {
     }
 
     pub fn set_audio_only(&mut self, enabled: bool, speed: f64) -> Result<()> {
-        set_video_output(&self.sink, !enabled, self.yuv)?;
+        set_video_output(&self.sink, !enabled, &self.display_caps)?;
         if enabled {
             self.picture = None;
             self.original = None;
@@ -699,7 +742,7 @@ impl Session {
             && self.has_video()
             && let Err(error) = self.seek(self.position, speed)
         {
-            set_video_output(&self.sink, false, self.yuv)?;
+            set_video_output(&self.sink, false, &self.display_caps)?;
             return Err(error);
         }
         self.audio_only = enabled;
@@ -764,7 +807,10 @@ mod tests {
                 .build();
             pad.store_sticky_event(&gst::event::Caps::new(&caps))
                 .unwrap();
-            assert_eq!(set_video_output(&sink, true, false).is_ok(), supported);
+            assert_eq!(
+                set_video_output(&sink, true, &video_caps(true, false)).is_ok(),
+                supported
+            );
             assert!(sink.caps().unwrap().can_intersect(&caps));
         }
         pad.set_active(false).unwrap();
