@@ -48,9 +48,9 @@ def fixture(path):
 
 
 @contextmanager
-def child(log, *args, capture=False):
+def child(log, *args, capture=False, env=None):
     with log.open("wb") as out, sp.Popen(
-        args, stdout=sp.PIPE if capture else out, stderr=out
+        args, stdout=sp.PIPE if capture else out, stderr=out, env=env
     ) as process:
         try:
             yield process

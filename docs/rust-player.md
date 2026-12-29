@@ -217,6 +217,27 @@ python3 scripts/benchmark-playback.py --fps 24 target/release/player-gtk4
 cargo test --locked -p player-core library::tests::save_large_playlist -- --ignored --exact --nocapture
 ```
 
+### 对比全部前端
+
+除上面的依赖外，还需要 `python3-psutil`、GStreamer 的 `x264enc` 和 H.264 解码插件。在仓库根目录运行，默认使用 `build/VideoPlayer` 和 `target/release/player-*`。可用 `--cpp`、`--bin-dir` 改路径，用 `--players cpp slint gtk4` 选取子集。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target VideoPlayer
+cargo build --release --workspace --locked
+for height in 1080 2160; do
+    python3 -B scripts/benchmark-frontends.py --height "$height" > "sw-$height.jsonl"
+    python3 -B scripts/benchmark-frontends.py --height "$height" --hardware > "hw-$height.jsonl"
+done
+```
+
+每种条件使用一段 10 秒、60 fps 的无声 H.264 样片。帧号条带上下是移动的灰阶色块。每个前端使用独立配置，先预热一轮，再按固定种子打乱顺序测五轮。每行记录一次启动，`trial=0` 只用于预热。遇到失败会保留已测字段、阶段和错误，继续测其他前端，最后返回非零。比较时按分辨率、前端和实际解码器分组，报告成功数、失败数、中位数和范围。停帧单独统计，保留零帧率。
+
+- `hardware` 是偏好，`decoder` 是日志中实际出帧的解码器。Rust 在打开拖动预览前取样，避免混入预览的软解记录。C++ 在退出后读取刷盘的日志。
+- `window` 和 `full` 分别在 1080×680 和 1200×800 窗口采样约 1.3 秒。`fps` 按观察到的帧号变化计数，`advanced` 是源帧推进量，`max_gap_ms` 是采样内连续未换帧的最长时间。全屏指虚拟桌面全屏，4K 是输入分辨率。
+- `cpu_pct` 和 `rss_mib` 包括播放器的子进程。RSS 求和可能重复计算共享页。单核满载按 100% 计，`paused_pct` 和 `idle_pct` 分别在暂停跳转和停止播放 300 毫秒后测一秒。桌面合成器不计入。
+- `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
+
 ## 离线解码与渲染基准
 
 下列命令生成 180 帧无音轨的 1080p VP8 测试视频。需要安装 GStreamer 工具和 VP8 编码插件。

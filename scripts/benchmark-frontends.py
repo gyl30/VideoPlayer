@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""在隔离 X11 会话中比较播放器的出帧、CPU、内存与交互延迟，逐次输出 JSON。"""
+import argparse
+import json
+import os
+from pathlib import Path
+import random
+import runpy
+import subprocess as sp
+import sys
+from time import monotonic, sleep
+
+import dbus
+import psutil
+from Xlib import display
+
+from benchmark_decoder import detect, prepare
+from benchmark_drag import measure_drag
+from benchmark_video import (FULL, WINDOW, configure_desktop, fixture,
+                             frame_id, isolated_session, sample_frames)
+
+PLAYERS = "cpp gpui gtk4 egui slint iced dioxus tauri makepad floem xilem".split()
+ROOT = "org.mpris.MediaPlayer2"
+common = runpy.run_path(str(Path(__file__).with_name("compare-players.py")))
+child, wait, check, PLAYER = (common[k] for k in ("child", "await_value", "check", "PLAYER"))
+
+
+def cpu_seconds(process):
+    total = 0.
+    for p in [process, *process.children(recursive=True)]:
+        times = p.cpu_times()
+        total += times.user + times.system
+    return total
+
+
+def stationary(cpu):
+    sleep(.3)
+    initial, start = cpu(), monotonic()
+    sleep(1)
+    return round(100 * (cpu() - initial) / (monotonic() - start), 1)
+
+
+def playback(window, size, cpu):
+    sleep(.3)
+    last = wait(lambda: frame_id(window, size), lambda n: n is not None)
+    initial = cpu()
+    data = sample_frames(window, size, last, 1.3, 60)
+    used = cpu() - initial
+    elapsed = data.pop("elapsed")
+    return dict(**data, fps=round(data["changes"] / elapsed, 2),
+                cpu_pct=round(100 * used / elapsed, 1))
+
+
+def find_window(screen, pid, name, size):
+    match = ["--name", "视频播放器|VideoPlayer"] if name == "makepad" else ["--pid", str(pid)]
+
+    def locate():
+        ids = sp.run(["xdotool", "search", "--onlyvisible", *match], capture_output=True).stdout
+        for xid in ids.split():
+            window = screen.create_resource_object("window", int(xid))
+            box = window.get_geometry()
+            if (box.width, box.height) == size:
+                return window
+
+    return wait(locate)
+
+
+def measure(row, folder, exe, clip, bus, screen):
+    name = row["name"]
+    env = prepare(folder, name, row["hardware"])
+    if name == "gpui":
+        env["VK_ICD_FILENAMES"] = "/dev/null"
+    service = common["SERVICE"] + ("" if name == "cpp" else "_" + name)
+    check(not bus.name_has_owner(service), f"{service} 已被占用")
+    row["stage"] = "startup"
+    sp.run(["xdotool", "mousemove", "1150", "40"], check=True, timeout=3)
+    begin = monotonic()
+    with child(folder / "player.log", exe, clip, env=os.environ | env) as app:
+        win = find_window(screen, app.pid, name, WINDOW)
+        wait(lambda: frame_id(win), lambda n: n is not None)
+        row["startup_ms"] = round((monotonic() - begin) * 1000)
+        wait(lambda: bus.name_has_owner(service))
+        obj = bus.get_object(service, "/org/mpris/MediaPlayer2")
+        player = dbus.Interface(obj, PLAYER)
+        props = dbus.Interface(obj, dbus.PROPERTIES_IFACE)
+        process = psutil.Process(app.pid)
+
+        def cpu():
+            return cpu_seconds(process)
+
+        def position():
+            return int(props.Get(PLAYER, "Position"))
+
+        def state(expected):
+            wait(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda s: s == expected)
+
+        def fullscreen(enabled):
+            props.Set(ROOT, "Fullscreen", dbus.Boolean(enabled))
+            wait(lambda: bool(props.Get(ROOT, "Fullscreen")) == enabled)
+            return find_window(screen, app.pid, name, FULL if enabled else WINDOW)
+
+        row["stage"] = "window"
+        state("Playing")
+        sp.run(["xdotool", "windowactivate", "--sync", str(win.id)], check=True, timeout=3)
+        row["window"] = playback(win, WINDOW, cpu)
+        tree = [process, *process.children(recursive=True)]
+        row["processes"] = len(tree)
+        row["rss_mib"] = round(sum(p.memory_info().rss for p in tree) / 2**20, 1)
+        row["stage"] = "fullscreen"
+        row["full"] = playback(fullscreen(True), FULL, cpu)
+        player.Pause()
+        state("Paused")
+        win = fullscreen(False)
+        row["stage"] = "seek"
+        sleep(.2)
+        track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
+        start = monotonic()
+        player.SetPosition(track, 7_000_000)
+        target = 7 * 60
+        while frame_id(win) != target:
+            if monotonic() - start > 3:
+                raise RuntimeError(f"未显示目标帧 {target}，实际 {frame_id(win)}")
+            sleep(.003)
+        row["seek_ms"] = round((monotonic() - start) * 1000)
+        row["paused_pct"] = stationary(cpu)
+        check(frame_id(win) == target and abs(position() - 7_000_000) < 100_000, "暂停位置不符")
+        if name != "cpp":
+            row["decoder"] = detect(folder, name)
+        row["stage"] = "drag"
+        row.update(measure_drag(win, position, cpu))
+        row["stage"] = "idle"
+        player.Stop()
+        state("Stopped")
+        row["idle_pct"] = stationary(cpu)
+        row["stage"] = "quit"
+        dbus.Interface(obj, ROOT).Quit()
+        check(app.wait(timeout=5) == 0, "退出失败")
+    if name == "cpp":
+        row["decoder"] = detect(folder, name)
+    for stage in ("window", "full"):
+        row["stage"] = stage
+        check(row[stage]["advanced"] > 0, f"{stage} 帧号未推进")
+    del row["stage"]
+
+
+def run(args):
+    root = args.isolated
+    configure_desktop(root)
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", WEBKIT_DISABLE_DMABUF_RENDERER="1")
+    clip = root / "frames.mkv"
+    fixture(clip, 60, args.height, h264=True)
+    bus, screen = dbus.SessionBus(), display.Display()
+    order = random.Random(487)
+    failed = False
+    with child(root / "wm.log", "compiz", "--sm-disable", "core", "composite", "opengl", "place"):
+        sleep(.8)
+        for i in range(0, args.rounds + 1):
+            for name in order.sample(args.players, len(args.players)):
+                folder = root / f"{i}-{name}"
+                folder.mkdir(mode=0o700)
+                exe = args.cpp if name == "cpp" else args.bin_dir / f"player-{name}"
+                row = dict(name=name, height=args.height, hardware=args.hardware, trial=i)
+                try:
+                    measure(row, folder, exe, clip, bus, screen)
+                except Exception as error:
+                    row["error"] = str(error)
+                    failed = True
+                print(json.dumps(row, ensure_ascii=False), flush=True)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--players", choices=PLAYERS, nargs="+", default=PLAYERS)
+    parser.add_argument("--bin-dir", type=Path, default=Path("target/release"))
+    parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
+    parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
+    parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
+    parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if len(set(args.players)) != len(args.players):
+        parser.error("前端名称不能重复")
+    if args.rounds < 0:
+        parser.error("轮数不能为负数")
+    if not args.isolated:
+        sys.exit(isolated_session("vp-frontends-"))
+    sys.exit(run(args))
