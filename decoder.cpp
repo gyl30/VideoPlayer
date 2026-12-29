@@ -371,6 +371,7 @@ void decoder::run()
     std::shared_ptr<media_packet> pkt;
     int current_serial = 0;
     int64_t discard_until = AV_NOPTS_VALUE;
+    int64_t latest_preroll_pts = AV_NOPTS_VALUE;
     // 目标之前的最后一帧视频：它在目标时刻仍在显示，片尾之后也只有它可用。
     std::shared_ptr<media_frame> held_frame;
 
@@ -424,6 +425,7 @@ void decoder::run()
             }
             held_frame.reset();
             discard_until = discard_target(pkt->seek_target());
+            latest_preroll_pts = AV_NOPTS_VALUE;
             audio_shift_ = discard_until != AV_NOPTS_VALUE ? static_cast<int64_t>(pkt->audio_shift() / av_q2d(time_base_)) : 0;
             discarded_end_ = AV_NOPTS_VALUE;
             break_offset_ = 0;
@@ -449,7 +451,23 @@ void decoder::run()
             // 换到的流无法解码，按无声继续播放。
             continue;
         }
+        const bool preroll = discard_until != AV_NOPTS_VALUE && raw_pkt && raw_pkt->pts != AV_NOPTS_VALUE &&
+                             raw_pkt->pts <= discard_until && codec_ctx_->codec_id == AV_CODEC_ID_H264;
+        // H.264 按解码顺序送包。只有已送入更接近目标的画面时，才可跳过更早的非参考帧。
+        const bool skip_nonref = preroll && raw_pkt->pts < latest_preroll_pts;
+        if (skip_nonref)
+        {
+            codec_ctx_->skip_frame = AVDISCARD_NONREF;
+        }
         int ret = codec_ctx_ != nullptr ? avcodec_send_packet(codec_ctx_, raw_pkt) : AVERROR_EOF;
+        if (skip_nonref)
+        {
+            codec_ctx_->skip_frame = AVDISCARD_DEFAULT;
+        }
+        if (preroll && ret >= 0)
+        {
+            latest_preroll_pts = std::max(latest_preroll_pts, raw_pkt->pts);
+        }
         if ((ret < 0 || hw_rejected_) && raw_pkt != nullptr && using_hw_decode_ && reopen_software_decoder())
         {
             ret = avcodec_send_packet(codec_ctx_, raw_pkt);

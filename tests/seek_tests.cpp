@@ -32,6 +32,7 @@ class seek_tests : public QObject
     void video_read_ahead();
     void paused_seek_read_ahead();
     void paused_seek_reuses_exact_frame();
+    void paused_seek_preserves_nonreference_b_frames();
     void buffered_seek_supersedes_pending_delivery();
     void resume_after_blocked_ui_data();
     void resume_after_blocked_ui();
@@ -370,6 +371,49 @@ void seek_tests::paused_seek_reuses_exact_frame()
     QCOMPARE(shown.first(), 5.0);
     session.set_paused(false);
     QTRY_VERIFY(shown.last() > 5.0);
+}
+
+void seek_tests::paused_seek_preserves_nonreference_b_frames()
+{
+    QProcess encoders;
+    encoders.start("ffmpeg", {"-hide_banner", "-encoders"});
+    QVERIFY(encoders.waitForFinished());
+    if (!encoders.readAllStandardOutput().contains("libx264 "))
+    {
+        QSKIP("此项需要 FFmpeg 的 libx264 编码器");
+    }
+    const QString path = directory_.filePath("b-frames.mkv");
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "color=size=64x48:rate=10:duration=2,geq=lum='16+10*N':cb=128:cr=128",
+                               "-c:v",
+                               "libx264",
+                               "-qp",
+                               "8",
+                               "-x264-params",
+                               "bframes=2:b-adapt=0:b-pyramid=none:scenecut=0",
+                               path});
+
+    std::shared_ptr<media_frame> shown;
+    playback_session session;
+    QVERIFY(session.open(path.toStdString(), {}));
+    session.set_paused(true);
+    connect(&session, &playback_session::frame_ready, this, [&](const auto &frame) { shown = frame; });
+
+    // 900 和 1200 毫秒的 P 帧之间有两张非参考 B 帧，亮度分别为 116 和 126。
+    for (const int target : {1050, 1000})
+    {
+        session.seek(target / 1000.0);
+        QTRY_VERIFY_WITH_TIMEOUT(shown && shown->timestamp() == target, 2000);
+        QCOMPARE(shown->raw()->pict_type, AV_PICTURE_TYPE_B);
+        QVERIFY(std::abs(shown->raw()->data[0][0] - 116) <= 2);
+
+        session.step_forward();
+        QTRY_COMPARE_WITH_TIMEOUT(shown->timestamp(), 1100, 2000);
+        QCOMPARE(shown->raw()->pict_type, AV_PICTURE_TYPE_B);
+        QVERIFY(std::abs(shown->raw()->data[0][0] - 126) <= 2);
+    }
 }
 
 void seek_tests::buffered_seek_supersedes_pending_delivery()
