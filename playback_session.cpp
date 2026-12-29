@@ -1,5 +1,6 @@
 #include <QFileInfo>
 #include <algorithm>
+#include <utility>
 #include "log.h"
 #include "media_files.h"
 #include "playback_session.h"
@@ -9,8 +10,24 @@ extern "C"
 #include <libavutil/imgutils.h>
 }
 
+playback_session::playback_session(const std::string &path, bool hardware_decode)
+{
+    auto ready = std::async(std::launch::async | std::launch::deferred, &playback_session::open_input, this, path, hardware_decode);
+    startup_ = startup_input{path, hardware_decode, std::move(ready)};
+}
+
+bool playback_session::prepared_for(const std::string &path, bool hardware_decode) const
+{
+    return startup_ && startup_->path == path && startup_->hardware_decode == hardware_decode;
+}
+
 playback_session::~playback_session()
 {
+    if (startup_)
+    {
+        demuxer_.stop();
+        startup_.reset();    // 释放最后一个 future 时等待异步探测退出。
+    }
     LOG_INFO("playback session stopping");
     video_decoder_.stop();
     audio_decoder_.stop();
@@ -36,16 +53,37 @@ playback_session::~playback_session()
     LOG_INFO("playback session stopped");
 }
 
-bool playback_session::open(const std::string &path, const playback_options &options)
+bool playback_session::open_input(const std::string &path, bool hardware_decode)
 {
     LOG_INFO("playback session opening {}", path);
-    clock_.set_rate(options.rate);
-    video_decoder_.set_cuda_output(options.cuda_output);
     if (!demuxer_.open(path, &video_packets_, &audio_packets_))
     {
         LOG_ERROR("failed to open demuxer");
         return false;
     }
+    return !has_video() || open_video(hardware_decode);
+}
+
+bool playback_session::open(const std::string &path, const playback_options &options)
+{
+    if (startup_)
+    {
+        if (!prepared_for(path, options.hardware_decode))
+        {
+            return false;
+        }
+        auto input = std::exchange(startup_, std::nullopt);
+        if (!input->ready.get())
+        {
+            return false;
+        }
+    }
+    else if (!open_input(path, options.hardware_decode))
+    {
+        return false;
+    }
+    clock_.set_rate(options.rate);
+    video_decoder_.set_cuda_output(options.cuda_output);
     const QList<audio_track> audio = playable_audio_tracks();
     QList<track_label> audio_labels;
     for (const audio_track &track : audio)
@@ -61,7 +99,7 @@ bool playback_session::open(const std::string &path, const playback_options &opt
         LOG_ERROR("no playable stream in {}", path);
         return false;
     }
-    if ((has_video() && !open_video(options.hardware_decode)) || (demuxer_.audio_index() >= 0 && !open_audio(options)))
+    if (demuxer_.audio_index() >= 0 && !open_audio(options))
     {
         return false;
     }

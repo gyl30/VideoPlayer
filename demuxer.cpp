@@ -230,8 +230,10 @@ bool demuxer::open(const std::string &url, safe_queue<std::shared_ptr<media_pack
     url_ = url;
     video_queue_ = v_q;
     audio_queue_ = a_q;
-    abort_.store(false);
-    eof_reached_.store(false);
+    if (abort_.load())
+    {
+        return false;
+    }
 
     fmt_ctx_ = avformat_alloc_context();
     if (fmt_ctx_ == nullptr)

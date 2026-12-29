@@ -66,7 +66,8 @@ int main(int argc, char* argv[])
         return role == instance_role::forwarded ? 0 : 1;
     }
 
-    main_window window;
+    const QString first = urls.isEmpty() ? QString{} : urls.first().toLocalFile();
+    main_window window(nullptr, !first.isEmpty() && QFileInfo(first).isFile() ? first : QString{});
     window.setWindowIcon(QIcon(":/icons/app_icon.svg"));
     QObject::connect(&instance, &single_instance::media_requested, &window, &main_window::open_media);
     file_open_filter open_filter;

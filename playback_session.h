@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <algorithm>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -60,7 +61,10 @@ class playback_session : public QObject
 
    public:
     playback_session() = default;
+    playback_session(const std::string &path, bool hardware_decode);
     ~playback_session() override;
+
+    [[nodiscard]] bool prepared_for(const std::string &path, bool hardware_decode) const;
 
     bool open(const std::string &path, const playback_options &options);
 
@@ -97,6 +101,7 @@ class playback_session : public QObject
     void seek_finished(bool success, double position);
 
    private:
+    bool open_input(const std::string &path, bool hardware_decode);
     bool open_video(bool hardware_decode);
     bool open_audio(const playback_options &options);
     [[nodiscard]] QList<audio_track> playable_audio_tracks() const;
@@ -127,6 +132,14 @@ class playback_session : public QObject
     std::thread demux_thread_;
     std::thread video_decoder_thread_;
     std::thread audio_decoder_thread_;
+
+    struct startup_input
+    {
+        std::string path;
+        bool hardware_decode;
+        std::future<bool> ready;
+    };
+    std::optional<startup_input> startup_;
 };
 
 #endif

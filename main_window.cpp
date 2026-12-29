@@ -65,6 +65,7 @@
 
 namespace
 {
+constexpr auto k_hardware_decode_key = "playback/hardware_decode_enabled";
 constexpr int k_resize_border_width = 8;
 constexpr int k_resume_prompt_minimum_second = 10;
 constexpr int k_resume_prompt_near_end_margin_second = 30;
@@ -236,9 +237,14 @@ void update_playlist_item_icon(QTreeWidgetItem *item)
 }
 }    // namespace
 
-main_window::main_window(QWidget *parent) : QMainWindow(parent)
+main_window::main_window(QWidget *parent, const QString &startup_file) : QMainWindow(parent)
 {
     LOG_INFO("main window initializing");
+    if (!startup_file.isEmpty())
+    {
+        startup_session_ = std::make_unique<playback_session>(normalize_media_path(startup_file).toStdString(),
+                                                               open_settings().value(k_hardware_decode_key, false).toBool());
+    }
     setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
     setWindowTitle("视频播放器");
     resize(1080, 680);
@@ -2174,7 +2180,7 @@ void main_window::restore_persistent_state()
     volume_meter_->setValue(std::clamp(settings.value("audio/volume", k_default_volume).toInt(), 0, volume_meter::k_full_volume));
     {
         const QSignalBlocker blocker(hardware_decode_action_);
-        hardware_decode_action_->setChecked(settings.value("playback/hardware_decode_enabled", false).toBool());
+        hardware_decode_action_->setChecked(settings.value(k_hardware_decode_key, false).toBool());
     }
     {
         const QSignalBlocker blocker(deinterlace_action_);
@@ -2615,7 +2621,7 @@ void main_window::on_audio_only_toggled(bool checked)
 void main_window::on_hardware_decode_toggled(bool checked)
 {
     LOG_INFO("hardware decode preference changed enabled {}", checked);
-    open_settings().setValue("playback/hardware_decode_enabled", checked);
+    open_settings().setValue(k_hardware_decode_key, checked);
 }
 
 void main_window::on_video_frame_ready(std::shared_ptr<media_frame> frame)
@@ -3081,9 +3087,15 @@ bool main_window::close_session()
 
 bool main_window::start_play(const QString &path)
 {
-    auto session = std::make_unique<playback_session>();
-    if (!session->open(path.toStdString(),
-                       {hardware_decode_action_->isChecked(),
+    const auto file = path.toStdString();
+    const bool hardware = hardware_decode_action_->isChecked();
+    auto session = std::move(startup_session_);
+    if (!session || !session->prepared_for(file, hardware))
+    {
+        session = std::make_unique<playback_session>();
+    }
+    if (!session->open(file,
+                       {hardware,
                         playback_rate_,
                         volume_meter_->value(),
                         load_track_choice(k_audio_track_key),

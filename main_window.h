@@ -47,7 +47,7 @@ class main_window : public QMainWindow
     Q_OBJECT
 
    public:
-    explicit main_window(QWidget *parent = nullptr);
+    explicit main_window(QWidget *parent = nullptr, const QString &startup_file = {});
     ~main_window() override;
 
     // 激活窗口，把文件或目录加入当前播放列表并播放第一个。
@@ -324,6 +324,7 @@ class main_window : public QMainWindow
     int audio_delay_ms_ = 0;
 
     // 为空表示没有在播放。
+    std::unique_ptr<playback_session> startup_session_;
     std::unique_ptr<playback_session> session_;
     // 有画面且时长已知时才有。
     std::unique_ptr<thumbnail_reader> thumbnails_;

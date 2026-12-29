@@ -103,6 +103,7 @@ class player_tests : public QObject
     void sync_stop_data();
     void sync_stop();
     void stop_before_decode();
+    void startup_input();
     void audio_subsystem();
     void finish_playback_data();
     void finish_playback();
@@ -310,6 +311,23 @@ void player_tests::finish_playback()
     {
         QVERIFY(elapsed.elapsed() >= (path == audio_path_ ? 3700 : rate == 0.5 ? 1600 : 700));
     }
+}
+
+void player_tests::startup_input()
+{
+    const auto path = video_only_path_.toStdString();
+    playback_session prepared(path, false);
+    QVERIFY(!prepared.prepared_for(path, true));
+    QVERIFY(!prepared.prepared_for(audio_path_.toStdString(), false));
+    QVERIFY(!prepared.open(audio_path_.toStdString(), {}));
+    QSignalSpy frames(&prepared, &playback_session::frame_ready);
+    QVERIFY(prepared.open(path, {}));
+    QVERIFY(frames.wait(2000));
+    QVERIFY(!prepared.prepared_for(path, false));
+
+    playback_session missing(path + ".missing", false);
+    QVERIFY(!missing.open(path + ".missing", {}));
+    playback_session cancelled(path, false);
 }
 
 void player_tests::seek_after_eof()
