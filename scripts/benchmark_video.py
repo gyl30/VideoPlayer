@@ -42,7 +42,7 @@ def configure_desktop(root, *, nvidia=False):
     os.environ.pop("WAYLAND_DISPLAY", None)
 
 
-def fixture(path, fps, height, *, h264=False, key_seconds=1, duration=10):
+def fixture(path, fps, height, *, h264=False, key_seconds=1, duration=10, b_frames=False):
     frames = bytearray()
     for i in range(duration * fps):
         row = [16] + [235 if i & (1 << bit) else 16 for bit in range(FRAME_BITS)] + [235]
@@ -53,7 +53,8 @@ def fixture(path, fps, height, *, h264=False, key_seconds=1, duration=10):
         else:
             frames.extend(marker * 90)
         frames.extend(bytes([128]) * (160 * 90 // 2))
-    encoder = (["x264enc", "speed-preset=ultrafast", "tune=zerolatency", "threads=4",
+    reorder = ["bframes=3", "b-adapt=false", "b-pyramid=true"] if b_frames else []
+    encoder = (["x264enc", "speed-preset=ultrafast", "tune=zerolatency", "threads=4", *reorder,
                 f"key-int-max={fps * key_seconds}", "!", "matroskamux"] if h264 else
                ["vp8enc", "deadline=1", "cpu-used=16", "threads=4",
                 f"keyframe-max-dist={fps * key_seconds}", "!", "webmmux"])

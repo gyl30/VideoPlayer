@@ -229,7 +229,8 @@ def run(args):
     configure_desktop(root, nvidia=args.nvidia)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     clip = root / "frames.mkv"
-    fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1, duration=args.soak + 10)
+    fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1,
+            duration=args.soak + 10, b_frames=args.b_frames)
     bus, screen = dbus.SessionBus(), display.Display()
     order = random.Random(487)
     failed = False
@@ -244,7 +245,7 @@ def run(args):
                 folder = root / (f"{i}-{name}-baseline" if args.cpp_baseline and j == 0 else f"{i}-{name}")
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
-                           matched_drag=args.matched_drag, media_info=args.media_info)
+                           matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames)
                 if args.cpp_baseline:
                     row["variant"] = "baseline" if j == 0 else "candidate"
                 if args.soak:
@@ -252,6 +253,9 @@ def run(args):
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia,
                             soak=args.soak, follow_up=args.follow_up)
+                    if args.cpp_baseline and args.hardware and row["decoder"].endswith(":software"):
+                        row["stage"] = "decoder"
+                        raise RuntimeError("硬解对照中出现软件解码，本轮不可用于硬解比较")
                 except Exception as error:
                     row["error"] = str(error)
                     failed = True
@@ -269,6 +273,7 @@ if __name__ == "__main__":
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
     parser.add_argument("--matched-drag", action="store_true", help="用两秒关键帧间隔，严格核对拖动到第五秒的第 300 帧")
+    parser.add_argument("--b-frames", action="store_true", help="在 H.264 样片中加入连续三张 B 帧，包含参考和非参考帧")
     parser.add_argument("--media-info", action="store_true", help="在窗口和全屏播放时显示媒体信息，跳转前关闭")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
