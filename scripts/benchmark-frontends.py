@@ -13,7 +13,7 @@ from time import monotonic, sleep
 
 import dbus
 import psutil
-from Xlib import display
+from Xlib import X, display
 from Xlib.error import BadDrawable
 
 from benchmark_decoder import detect, prepare
@@ -51,6 +51,13 @@ def playback(window, size, cpu):
     elapsed = data.pop("elapsed")
     return dict(**data, fps=round(data["changes"] / elapsed, 2),
                 cpu_pct=round(100 * used / elapsed, 1))
+
+
+def info_visible(window):
+    width = 300
+    pixels = window.get_image(80, 75, width, 90, X.ZPixmap, 0xffffff).data[::4]
+    vertical_edges = sum(abs(a - b) > 80 for a, b in zip(pixels, pixels[width:]))
+    return vertical_edges > 100
 
 
 def find_window(screen, pid, name, size):
@@ -115,10 +122,17 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
             wait(lambda: bool(props.Get(ROOT, "Fullscreen")) == enabled)
             return find_window(screen, app.pid, name, full if enabled else WINDOW)
 
-        row["stage"] = "window"
         state("Playing")
         sp.run(["xdotool", "windowactivate", "--sync", str(win.id)], check=True, timeout=3)
+        if row.get("media_info"):
+            row["stage"] = "open_info"
+            check(not info_visible(win), "打开媒体信息前画面已有文字")
+            sp.run(["xdotool", "key", "ctrl+i"], check=True, timeout=3)
+            wait(lambda: info_visible(win))
+        row["stage"] = "window"
         row["window"] = playback(win, WINDOW, cpu)
+        if row.get("media_info"):
+            check(info_visible(win), "窗口播放期间媒体信息消失")
         tree = [process, *process.children(recursive=True)]
         row["processes"] = len(tree)
         row["rss_mib"] = round(sum(p.memory_info().rss for p in tree) / 2**20, 1)
@@ -127,10 +141,18 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
             row["nvidia"] = graphics_memory(app.pid)
         row["full_size"] = full
         row["stage"] = "fullscreen"
-        row["full"] = playback(fullscreen(True), full, cpu)
+        full_win = fullscreen(True)
+        row["full"] = playback(full_win, full, cpu)
+        if row.get("media_info"):
+            check(info_visible(full_win), "全屏播放期间媒体信息消失")
         player.Pause()
         state("Paused")
         win = fullscreen(False)
+        if row.get("media_info"):
+            row["stage"] = "close_info"
+            wait(lambda: info_visible(win))
+            sp.run(["xdotool", "key", "ctrl+i"], check=True, timeout=3)
+            wait(lambda: not info_visible(win))
         row["stage"] = "seek"
         sleep(.2)
         track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
@@ -191,7 +213,7 @@ def run(args):
                 folder.mkdir(mode=0o700)
                 exe = args.cpp if name == "cpp" else args.bin_dir / f"player-{name}"
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
-                           matched_drag=args.matched_drag)
+                           matched_drag=args.matched_drag, media_info=args.media_info)
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia)
                 except Exception as error:
@@ -208,6 +230,7 @@ if __name__ == "__main__":
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
     parser.add_argument("--matched-drag", action="store_true", help="用两秒关键帧间隔，严格核对拖动到第五秒的第 300 帧")
+    parser.add_argument("--media-info", action="store_true", help="在窗口和全屏播放时显示媒体信息，跳转前关闭")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
