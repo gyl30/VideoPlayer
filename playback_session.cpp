@@ -288,6 +288,7 @@ void playback_session::set_paused(bool paused)
     paused ? clock_.pause() : clock_.resume();
     if (sync_thread_ != nullptr)
     {
+        video_frames_.set_prefetch(!paused);
         sync_thread_->paused(paused);
     }
 }

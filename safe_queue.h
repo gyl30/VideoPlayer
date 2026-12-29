@@ -23,7 +23,7 @@ class safe_queue
     {
         std::unique_lock<std::mutex> lock(mutex_);
 
-        cond_not_full_.wait(lock, [this, force] { return force || queue_.size() < max_size_ || abort_flag_.load(); });
+        cond_not_full_.wait(lock, [this, force] { return force || !full_locked() || abort_flag_.load(); });
 
         if (abort_flag_.load())
         {
@@ -77,6 +77,16 @@ class safe_queue
         max_size_ = std::min(max_size_, std::max(size_t{1}, limit));
     }
 
+    void set_prefetch(bool enabled)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        prefetch_ = enabled;
+        if (enabled)
+        {
+            cond_not_full_.notify_all();
+        }
+    }
+
     [[nodiscard]] size_t capacity() const
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -98,7 +108,7 @@ class safe_queue
     [[nodiscard]] bool full()
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        return queue_.size() >= max_size_;
+        return full_locked();
     }
 
     [[nodiscard]] int serial() const { return serial_.load(); }
@@ -106,9 +116,12 @@ class safe_queue
     void add_serial() { serial_.fetch_add(1); }
 
    private:
+    [[nodiscard]] bool full_locked() const { return queue_.size() >= max_size_ || (!prefetch_ && !queue_.empty()); }
+
     std::queue<T> queue_;
     mutable std::mutex mutex_;
     size_t max_size_{0};
+    bool prefetch_{true};
     std::atomic<bool> abort_flag_{false};
     std::condition_variable cond_not_full_;
     std::condition_variable cond_not_empty_;
