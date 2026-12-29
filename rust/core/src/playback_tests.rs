@@ -1751,3 +1751,61 @@ fn full_launch_queue_rejects_the_forwarding_instance() {
     assert_eq!(ack, [0]);
     assert!(p.pending_launches.is_empty());
 }
+
+#[test]
+fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("red.webm");
+    fixture(&file, RED);
+    let mut player = Player::with_options(
+        "planes",
+        tmp.path().into(),
+        vec![file],
+        Options {
+            yuv: true,
+            ..Default::default()
+        },
+    );
+    wait_for(&mut player, |p| {
+        p.session.as_ref().unwrap().picture.is_some()
+    });
+    player.resize(320, 240);
+    let held = player.take_yuv_frame().unwrap();
+    assert_eq!(held.size(), [160, 90]);
+    assert_eq!(held.uv_scale(), [1., 4. / 3.]);
+    assert_eq!(held.planes().len(), 3);
+    let bg = held.background().unwrap();
+    assert_eq!(bg.size(), [32, 32]);
+    assert!(bg.as_ref()[2] > 140 && bg.as_ref()[0] < 10);
+    assert!(player.frame().is_none());
+    player.dispatch(Action::Info);
+    assert!(player.take_yuv_frame().is_none());
+    assert!(player.frame().is_some());
+    player.dispatch(Action::Info);
+    assert!(player.take_yuv_frame().is_some());
+    player.pick(crate::menu::Choice::ToggleAudio);
+    assert!(player.take_yuv_frame().is_none());
+    player.pick(crate::menu::Choice::ToggleAudio);
+    wait_for(&mut player, |p| p.plain_video().is_some());
+    assert!(player.take_yuv_frame().is_some());
+    for (fit, scale) in [
+        (1, [1., 1.]),
+        (2, [1., 4. / 3.]),
+        (3, [1., 1.7625]),
+        (4, [0.75, 1.]),
+        (5, [1., 1.]),
+    ] {
+        player.fit = fit;
+        player.invalidate_frame();
+        let frame = player.take_yuv_frame().unwrap();
+        assert_eq!(frame.uv_scale(), scale);
+        assert_eq!(frame.background().is_some(), matches!(fit, 2 | 3));
+    }
+    player.disable_yuv();
+    assert!(player.take_yuv_frame().is_none());
+    let frame = player.frame().unwrap();
+    let center = frame.rgba.len() / 2;
+    assert!(frame.rgba[center] > 210 && frame.rgba[center + 2] < 40);
+    player.stop();
+    assert!(held.planes()[1].data[0] < 110 && held.planes()[2].data[0] > 220);
+}

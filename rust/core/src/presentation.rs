@@ -63,3 +63,65 @@ impl Player {
         }
     }
 }
+
+pub struct YuvFrame {
+    pixels: Arc<crate::engine::yuv::Yuv>,
+    uv_scale: [f32; 2],
+}
+
+impl YuvFrame {
+    pub fn size(&self) -> [usize; 2] {
+        self.pixels.size()
+    }
+
+    /// 两个平面表示 NV12 的 Y、UV，三个平面表示 I420 的 Y、U、V。
+    pub fn planes(&self) -> Vec<crate::YuvPlane<'_>> {
+        self.pixels.planes()
+    }
+
+    /// 每行与归一化的 [Y, U, V, 1] 点乘，依次得到 R、G、B。
+    pub fn matrix(&self) -> [[f32; 4]; 3] {
+        self.pixels.matrix
+    }
+
+    /// 以画面中心为原点，视口坐标乘此比例得到纹理坐标。
+    pub fn uv_scale(&self) -> [f32; 2] {
+        self.uv_scale
+    }
+
+    pub fn background(&self) -> Option<Texture> {
+        self.uv_scale
+            .iter()
+            .any(|&scale| scale > 1.)
+            .then(|| Texture(Arc::new(self.pixels.background())))
+    }
+}
+
+impl Player {
+    pub fn invalidate_frame(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn disable_yuv(&mut self) {
+        self.opts.yuv = false;
+        self.invalidate_frame();
+    }
+
+    pub fn take_yuv_frame(&mut self) -> Option<YuvFrame> {
+        if !self.opts.yuv || !self.dirty {
+            return None;
+        }
+        let pic = self.plain_video()?;
+        let crate::engine::Pixels::Yuv(pixels) = &pic.bgra else {
+            return None;
+        };
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let (tw, th) = crate::view::picture_size(pic, w, h, self.fit);
+        let frame = YuvFrame {
+            pixels: Arc::clone(pixels),
+            uv_scale: [(w / tw) as f32, (h / th) as f32],
+        };
+        self.dirty = false;
+        Some(frame)
+    }
+}

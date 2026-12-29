@@ -78,6 +78,20 @@ pub struct Player {
 
 impl Player {
     pub fn new(id: &'static str) -> Self {
+        Self::from_args(id, Options::default())
+    }
+
+    pub fn new_with_yuv(id: &'static str) -> Self {
+        Self::from_args(
+            id,
+            Options {
+                yuv: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn from_args(id: &'static str, opts: Options) -> Self {
         let dir = directories::ProjectDirs::from("org", "gyl30", &format!("VideoPlayer-{id}"))
             .expect("无法确定配置目录")
             .config_dir()
@@ -86,11 +100,15 @@ impl Player {
             .skip(1)
             .filter_map(|p| library::argument(p.to_str()?))
             .collect();
-        let mut player = Self::create(id, dir, paths);
+        let mut player = Self::with_options(id, dir, paths, opts);
         player.desktop.watch_appearance();
         player
     }
+    #[cfg(test)]
     pub(crate) fn create(id: &str, dir: PathBuf, paths: Vec<PathBuf>) -> Self {
+        Self::with_options(id, dir, paths, Options::default())
+    }
+    fn with_options(id: &str, dir: PathBuf, paths: Vec<PathBuf>, opts: Options) -> Self {
         let desktop = Desktop::new(id, &dir, &paths);
         let lib = Library::load(&dir);
         let mut p = Self {
@@ -105,7 +123,7 @@ impl Player {
             session: None,
             subtitle_files: Vec::new(),
             playing_list: None,
-            opts: Options::default(),
+            opts,
             menu: Default::default(),
             info: false,
             fit: 0,

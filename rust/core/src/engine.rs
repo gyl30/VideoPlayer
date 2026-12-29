@@ -6,6 +6,7 @@ mod overlay;
 mod text;
 mod timeline;
 mod tracks;
+pub(crate) mod yuv;
 use crate::{hdr::ToneMap, library::Library};
 use anyhow::{Context, Result, ensure};
 use decoder::Decode;
@@ -18,9 +19,10 @@ use std::{
 };
 pub(crate) use tracks::TrackLabel;
 
-// 紧密排列的 SDR 帧沿用 GStreamer 的只读映射。旋转、去填充或色调映射才分配像素。
+// 解码帧可以保留原始平面。统一按 BGRA 读取时才转换颜色。
 pub enum Pixels {
-    Mapped(Box<gst_video::VideoFrame<gst_video::video_frame::Readable>>),
+    Mapped(Box<yuv::Mapped>),
+    Yuv(Arc<yuv::Yuv>),
     Owned(Vec<u8>),
 }
 impl std::ops::Deref for Pixels {
@@ -29,6 +31,7 @@ impl std::ops::Deref for Pixels {
         match self {
             Self::Mapped(frame) => frame.plane_data(0).expect("映射时已检查 BGRA 平面"),
             Self::Owned(data) => data,
+            Self::Yuv(data) => data.bgra(),
         }
     }
 }
@@ -48,22 +51,47 @@ impl Picture {
             gst_video::VideoFrame::from_buffer_readable(sample.buffer_owned()?, &info).ok()?;
         let width = info.width() as usize;
         let height = info.height() as usize;
+        if width == 0 || height == 0 || width.checked_mul(height)? > 4096 * 4320 {
+            return None;
+        }
+        let color = info.colorimetry();
+        let hdr = ToneMap::new(caps, color);
+        let picture = |bgra| {
+            (
+                Self {
+                    width: width as i32,
+                    height: height as i32,
+                    bgra,
+                },
+                info.fps(),
+                color.transfer(),
+            )
+        };
+        if matches!(info.format(), VideoFormat::I420 | VideoFormat::Nv12)
+            && hdr.is_none()
+            && let Some(matrix) = yuv::matrix(color)
+        {
+            let yuv = yuv::Yuv::new(frame, matrix)?;
+            return Some(picture(Pixels::Yuv(Arc::new(yuv))));
+        }
+        let frame = match info.format() {
+            VideoFormat::I420
+            | VideoFormat::Nv12
+            | VideoFormat::I42010le
+            | VideoFormat::I42012le => yuv::convert(&frame, VideoFormat::Rgba64Le)?,
+            _ => frame,
+        };
         let stride = usize::try_from(frame.plane_stride()[0]).ok()?;
-        let pixel_size = match info.format() {
+        let pixel_size = match frame.format() {
             VideoFormat::Rgba64Le => 8,
             VideoFormat::Bgra => 4,
             _ => return None,
         };
         let row_size = width.checked_mul(pixel_size)?;
-        if stride < row_size
-            || width == 0
-            || height == 0
-            || width.checked_mul(height)? > 4096 * 4320
-        {
+        if stride < row_size {
             return None;
         }
         let data = frame.plane_data(0).ok()?;
-        let hdr = ToneMap::new(caps, info.colorimetry());
         let bgra = if pixel_size == 4
             && hdr.is_none()
             && stride == row_size
@@ -94,15 +122,7 @@ impl Picture {
             }
             Pixels::Owned(bgra)
         };
-        Some((
-            Self {
-                width: width as i32,
-                height: height as i32,
-                bgra,
-            },
-            info.fps(),
-            info.colorimetry().transfer(),
-        ))
+        Some(picture(bgra))
     }
     // GStreamer 1.20 的 videoflip 会把 10 位 YUV 降为 8 位。色调映射后再处理方向。
     fn orient(&mut self, orientation: Orientation) {
@@ -139,6 +159,7 @@ impl Picture {
 #[derive(Default)]
 pub struct Options {
     pub audio_only: bool,
+    pub yuv: bool,
     pub sub_delay: i32,
     pub audio_delay: i32,
 }
@@ -175,6 +196,7 @@ pub struct Session {
     step_speed: f64,
     seek_target: Option<(f64, Instant)>,
     audio_only: bool,
+    yuv: bool,
     decode: Decode,
     pending_tracks: Option<Tracks>,
     text_layout: Option<text::TextLayout>,
@@ -222,10 +244,23 @@ fn set_flag(pipeline: &gst::Element, name: &str, on: bool) {
     }
 }
 
-fn video_caps(display: bool) -> gst::Caps {
+fn video_caps(display: bool, yuv: bool) -> gst::Caps {
     let caps = gst::Caps::builder("video/x-raw");
     if display {
-        caps.field("format", gst::List::new(["BGRA", "RGBA64_LE"]))
+        let formats = if yuv {
+            // 只声明 8 位 I420 会让 videoconvert 优先降位，保留高位深供色调映射。
+            gst::List::new([
+                "BGRA",
+                "RGBA64_LE",
+                "I420",
+                "NV12",
+                "I420_10LE",
+                "I420_12LE",
+            ])
+        } else {
+            gst::List::new(["BGRA", "RGBA64_LE"])
+        };
+        caps.field("format", formats)
             .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
             .build()
     } else {
@@ -233,15 +268,15 @@ fn video_caps(display: bool) -> gst::Caps {
     }
 }
 
-fn set_video_output(sink: &gst_app::AppSink, display: bool) -> Result<()> {
-    let caps = video_caps(display);
+fn set_video_output(sink: &gst_app::AppSink, display: bool, yuv: bool) -> Result<()> {
+    let caps = video_caps(display, yuv);
     sink.set_caps(Some(&caps));
     if !sink.send_event(gst::event::Reconfigure::new())
         && display
         && let Some(current) = sink.static_pad("sink").and_then(|pad| pad.current_caps())
         && !current.can_intersect(&caps)
     {
-        sink.set_caps(Some(&video_caps(false)));
+        sink.set_caps(Some(&video_caps(false, false)));
         anyhow::bail!("无法恢复视频格式，已保留仅音频模式");
     }
     Ok(())
@@ -280,7 +315,8 @@ impl Session {
             .property("uri", uri(&path)?)
             .build()
             .context("缺少 GStreamer playback 插件")?;
-        let caps = video_caps(!opts.audio_only && decode != Decode::Timeline);
+        let yuv = opts.yuv && !reader;
+        let caps = video_caps(!opts.audio_only && decode != Decode::Timeline, yuv);
         let sink = gst_app::AppSink::builder()
             .caps(&caps)
             .max_buffers(1)
@@ -330,6 +366,7 @@ impl Session {
             step_speed: 1.,
             seek_target: None,
             audio_only: opts.audio_only,
+            yuv,
             decode,
             pending_tracks: None,
             text_layout: None,
@@ -653,7 +690,7 @@ impl Session {
     }
 
     pub fn set_audio_only(&mut self, enabled: bool, speed: f64) -> Result<()> {
-        set_video_output(&self.sink, !enabled)?;
+        set_video_output(&self.sink, !enabled, self.yuv)?;
         if enabled {
             self.picture = None;
             self.original = None;
@@ -661,7 +698,7 @@ impl Session {
             && self.has_video()
             && let Err(error) = self.seek(self.position, speed)
         {
-            set_video_output(&self.sink, false)?;
+            set_video_output(&self.sink, false, self.yuv)?;
             return Err(error);
         }
         self.audio_only = enabled;
@@ -714,7 +751,9 @@ mod tests {
     #[test]
     fn rejected_video_format_keeps_the_audio_stream_usable() {
         gst::init().unwrap();
-        let sink = gst_app::AppSink::builder().caps(&video_caps(false)).build();
+        let sink = gst_app::AppSink::builder()
+            .caps(&video_caps(false, false))
+            .build();
         let pad = sink.static_pad("sink").unwrap();
         pad.set_active(true).unwrap();
         for (format, supported) in [("NV12", false), ("BGRA", true)] {
@@ -724,7 +763,7 @@ mod tests {
                 .build();
             pad.store_sticky_event(&gst::event::Caps::new(&caps))
                 .unwrap();
-            assert_eq!(set_video_output(&sink, true).is_ok(), supported);
+            assert_eq!(set_video_output(&sink, true, false).is_ok(), supported);
             assert!(sink.caps().unwrap().can_intersect(&caps));
         }
         pad.set_active(false).unwrap();

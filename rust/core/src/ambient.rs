@@ -1,5 +1,4 @@
 //! 与 C++ 画面留白效果采用相同的采样网格、模糊半径和亮度。
-//! 此处输入是经过方向校正和色调映射的 BGRA 帧。
 use crate::engine::Picture;
 
 const N: usize = 32;
@@ -7,15 +6,22 @@ const SAMPLES: usize = 4;
 
 pub fn background(pic: &Picture) -> Picture {
     let pixels = &*pic.bgra;
+    sampled(pic.width, pic.height, |x, y| {
+        let i = (y * pic.width as usize + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    })
+}
+
+pub(crate) fn sampled(width: i32, height: i32, pixel: impl Fn(usize, usize) -> [u8; 3]) -> Picture {
     let mut grid = [[0f32; 3]; N * N];
     let point = |i, size: i32| (2 * i + 1) * size as usize / (2 * N * SAMPLES);
     for y in 0..N * SAMPLES {
-        let start = point(y, pic.height) * pic.width as usize;
+        let row = point(y, height);
         for x in 0..N * SAMPLES {
-            let i = (start + point(x, pic.width)) * 4;
+            let bgr = pixel(point(x, width), row);
             let cell = &mut grid[(y / SAMPLES) * N + x / SAMPLES];
-            for (sum, value) in cell.iter_mut().zip(&pixels[i..i + 3]) {
-                *sum += f32::from(*value);
+            for (sum, value) in cell.iter_mut().zip(bgr) {
+                *sum += f32::from(value);
             }
         }
     }
