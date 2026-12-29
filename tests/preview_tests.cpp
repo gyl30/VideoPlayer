@@ -6,6 +6,7 @@
 #include "log.h"
 #include "media_fixture.h"
 #include "main_window.h"
+#include "seek_slider.h"
 #include "thumbnail_reader.h"
 
 class preview_tests : public QObject
@@ -20,7 +21,9 @@ class preview_tests : public QObject
     void follows_stream_shape_data();
     void follows_stream_shape();
     void latest_request_wins();
+    void queued_preview_is_superseded();
     void unreadable_file_is_silent();
+    void same_second_follows_mouse();
     void hover_shows_picture();
     void sound_has_no_picture();
 
@@ -96,6 +99,8 @@ void preview_tests::shows_requested_picture()
     {
         QVERIFY(color_at(seconds).blue() > 200 && color_at(seconds).red() < 60);
     }
+    QVERIFY(color_at(5.0).red() > 200);
+    QVERIFY(color_at(12.5).blue() > 200);
 }
 
 void preview_tests::follows_stream_shape_data()
@@ -134,6 +139,24 @@ void preview_tests::latest_request_wins()
     QVERIFY(shown.pixelColor(50, 50).blue() > 200);
 }
 
+void preview_tests::queued_preview_is_superseded()
+{
+    thumbnail_reader reader({path("color.mkv").toStdString(), 0, 0, {0, 1}}, {200, 200});
+    QList<QColor> colors;
+    connect(&reader, &thumbnail_reader::ready, &reader, [&colors](const QImage &image) { colors.append(image.pixelColor(50, 50)); });
+    reader.request(2.0);
+    QTRY_COMPARE(colors.size(), 1);
+    QVERIFY(colors.first().red() > 200);
+    colors.clear();
+
+    reader.request(2.0);
+    QTest::qSleep(80);
+    reader.request(15.0);
+    QTRY_VERIFY(!colors.isEmpty());
+    QCOMPARE(colors.size(), 1);
+    QVERIFY(colors.first().blue() > 200);
+}
+
 void preview_tests::unreadable_file_is_silent()
 {
     thumbnail_reader reader({path("missing.mkv").toStdString(), 0, 0, {0, 1}}, {200, 200});
@@ -160,6 +183,25 @@ void preview_tests::hover(double ratio) const
     const QPointF position(slider_->width() * ratio, 8);
     QMouseEvent move(QEvent::MouseMove, position, slider_->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(slider_, &move);
+}
+
+void preview_tests::same_second_follows_mouse()
+{
+    open("color.mkv");
+    auto *seek = qobject_cast<seek_slider *>(slider());
+    QVERIFY(seek != nullptr);
+    seek->set_chapters({{0.0, "第一章"}});
+    QSignalSpy requested(seek, &seek_slider::time_hovered);
+    hover(0.4);
+    const auto *tip = window_->findChild<QLabel *>("seekTimeTip");
+    QVERIFY(tip != nullptr && tip->text().contains("第一章"));
+    const int left = tip->x();
+    hover(0.41);
+    QVERIFY(tip->x() > left);
+    QCOMPARE(requested.size(), 1);
+    seek->set_chapters({{0.0, "新标题"}});
+    hover(0.41);
+    QVERIFY(tip->text().contains("新标题"));
 }
 
 void preview_tests::hover_shows_picture()

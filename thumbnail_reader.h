@@ -1,14 +1,13 @@
 #ifndef THUMBNAIL_READER_H
 #define THUMBNAIL_READER_H
 
+#include <QCache>
 #include <QImage>
 #include <QObject>
 #include <QSize>
 #include <atomic>
 #include <condition_variable>
-#include <map>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
 #include "video_scaler.h"
@@ -45,6 +44,7 @@ class thumbnail_reader : public QObject
 
    private:
     void run();
+    [[nodiscard]] bool superseded() const { return stopped_.load() || processing_ != requested_.load(); }
     [[nodiscard]] bool open();
     [[nodiscard]] QImage read(double seconds);
     [[nodiscard]] bool read_keyframe(AVPacket *packet) const;
@@ -57,14 +57,17 @@ class thumbnail_reader : public QObject
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable condition_;
-    std::optional<double> requested_;
+    double seconds_ = 0.0;
+    std::atomic<quint64> requested_{0};
     std::atomic<bool> stopped_{false};
     // 以下仅后台线程使用。
+    quint64 processing_ = 0;
     AVFormatContext *format_ = nullptr;
     AVCodecContext *codec_ = nullptr;
     video_scaler scaler_;
-    // 以关键帧的时间戳为键，来回移动鼠标时不重复解码。
-    std::map<int64_t, QImage> cache_;
+    // 不同目标时间可以落在同一关键帧，图片只按实际占用计费一次。
+    QCache<int64_t, int64_t> keyframes_{4096};
+    QCache<int64_t, QImage> images_{20 * 1024 * 1024};
 };
 
 #endif

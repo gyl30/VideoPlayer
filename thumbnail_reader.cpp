@@ -8,7 +8,6 @@
 
 namespace
 {
-constexpr size_t k_max_cached_images = 200;
 constexpr int k_decoder_threads = 4;
 // 没有索引的文件可能落在离关键帧很远处，不值得为小图一直读下去。
 constexpr int k_max_skipped_packets = 2000;
@@ -33,7 +32,8 @@ void thumbnail_reader::request(double seconds)
 {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        requested_ = seconds;
+        seconds_ = seconds;
+        ++requested_;
     }
     condition_.notify_all();
     if (!thread_.joinable())
@@ -52,18 +52,25 @@ void thumbnail_reader::run()
     while (true)
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        condition_.wait(lock, [this]() { return stopped_.load() || requested_.has_value(); });
+        condition_.wait(lock, [this]() { return stopped_.load() || processing_ != requested_.load(); });
         if (stopped_.load())
         {
             return;
         }
-        const double seconds = *requested_;
-        requested_.reset();
+        const double seconds = seconds_;
+        processing_ = requested_.load();
         lock.unlock();
 
-        if (const QImage image = read(seconds); !image.isNull())
+        if (const QImage image = read(seconds); !image.isNull() && !superseded())
         {
-            emit ready(image);
+            QMetaObject::invokeMethod(this,
+                                      [this, request = processing_, image]()
+                                      {
+                                          if (request == requested_.load())
+                                          {
+                                              emit ready(image);
+                                          }
+                                      });
         }
     }
 }
@@ -78,7 +85,7 @@ bool thumbnail_reader::open()
     format_->interrupt_callback.callback = [](void *self) { return static_cast<thumbnail_reader *>(self)->stopped_.load() ? 1 : 0; };
     format_->interrupt_callback.opaque = this;
     if (avformat_open_input(&format_, source_.path.c_str(), nullptr, nullptr) < 0 || avformat_find_stream_info(format_, nullptr) < 0 ||
-        source_.stream_index >= static_cast<int>(format_->nb_streams))
+        source_.stream_index < 0 || source_.stream_index >= static_cast<int>(format_->nb_streams))
     {
         return false;
     }
@@ -106,6 +113,14 @@ QImage thumbnail_reader::read(double seconds)
     const AVStream *stream = format_->streams[source_.stream_index];
     const int64_t start = format_->start_time != AV_NOPTS_VALUE ? format_->start_time : 0;
     const int64_t target = av_rescale_q(start + static_cast<int64_t>(seconds * AV_TIME_BASE), AV_TIME_BASE_Q, stream->time_base);
+    if (const auto *pts = keyframes_.object(target))
+    {
+        if (const auto *image = images_.object(*pts))
+        {
+            return *image;
+        }
+    }
+
     AVPacket *packet = av_packet_alloc();
     DEFER(av_packet_free(&packet););
     if (packet == nullptr || av_seek_frame(format_, source_.stream_index, target, AVSEEK_FLAG_BACKWARD) < 0 || !read_keyframe(packet))
@@ -113,29 +128,29 @@ QImage thumbnail_reader::read(double seconds)
         return {};
     }
 
-    if (const auto cached = cache_.find(packet->pts); cached != cache_.end())
+    if (packet->pts != AV_NOPTS_VALUE)
     {
-        return cached->second;
+        keyframes_.insert(target, new int64_t(packet->pts));
+        if (const auto *image = images_.object(packet->pts))
+        {
+            return *image;
+        }
     }
     const QImage image = decode(packet);
     if (!image.isNull() && packet->pts != AV_NOPTS_VALUE)
     {
-        if (cache_.size() >= k_max_cached_images)
-        {
-            cache_.clear();
-        }
-        cache_.emplace(packet->pts, image);
+        images_.insert(packet->pts, new QImage(image), image.sizeInBytes());
     }
     return image;
 }
 
 bool thumbnail_reader::read_keyframe(AVPacket *packet) const
 {
-    for (int count = 0; count < k_max_skipped_packets && av_read_frame(format_, packet) >= 0; ++count)
+    for (int count = 0; count < k_max_skipped_packets && !superseded() && av_read_frame(format_, packet) >= 0; ++count)
     {
         if (packet->stream_index == source_.stream_index && (packet->flags & AV_PKT_FLAG_KEY) != 0)
         {
-            return true;
+            return !superseded();
         }
         av_packet_unref(packet);
     }
@@ -152,7 +167,7 @@ QImage thumbnail_reader::decode(const AVPacket *packet)
     {
         return {};
     }
-    return render(frame);
+    return superseded() ? QImage{} : render(frame);
 }
 
 QImage thumbnail_reader::render(const AVFrame *frame)

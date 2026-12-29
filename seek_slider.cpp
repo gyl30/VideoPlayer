@@ -12,6 +12,7 @@ seek_slider::seek_slider(QWidget *parent) : QSlider(Qt::Horizontal, parent) { se
 void seek_slider::set_chapters(const QList<media_chapter> &chapters)
 {
     chapters_ = chapters;
+    hovered_seconds_ = -1;
     update();
 }
 
@@ -116,6 +117,10 @@ void seek_slider::changeEvent(QEvent *event)
     {
         hide_time_tip();
     }
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+    {
+        hovered_seconds_ = -1;
+    }
     QSlider::changeEvent(event);
 }
 
@@ -140,15 +145,19 @@ void seek_slider::show_time_tip(const QMouseEvent *event)
         time_tip_->setAttribute(Qt::WA_TransparentForMouseEvents);
     }
     const int seconds = value_at(event);
-    const auto next = std::find_if(chapters_.cbegin(), chapters_.cend(), [seconds](const media_chapter &chapter) { return chapter.start > seconds; });
-    QString text = format_time(seconds);
-    if (next != chapters_.cbegin())
+    const bool changed = seconds != hovered_seconds_;
+    if (changed)
     {
-        constexpr int max_title_width = 320;
-        text += "  " + time_tip_->fontMetrics().elidedText(std::prev(next)->title, Qt::ElideRight, max_title_width);
+        const auto next = std::find_if(chapters_.cbegin(), chapters_.cend(), [seconds](const media_chapter &chapter) { return chapter.start > seconds; });
+        QString text = format_time(seconds);
+        if (next != chapters_.cbegin())
+        {
+            constexpr int max_title_width = 320;
+            text += "  " + time_tip_->fontMetrics().elidedText(std::prev(next)->title, Qt::ElideRight, max_title_width);
+        }
+        time_tip_->setText(text);
+        time_tip_->adjustSize();
     }
-    time_tip_->setText(text);
-    time_tip_->adjustSize();
 
     constexpr int gap = 6;
     const QPoint top = mapTo(window(), QPoint(static_cast<int>(event->position().x()), 0));
@@ -158,7 +167,7 @@ void seek_slider::show_time_tip(const QMouseEvent *event)
     time_tip_->raise();
     // 新画面取到之前先移动旧的，避免闪烁。
     place_preview();
-    if (seconds != hovered_seconds_)
+    if (changed)
     {
         hovered_seconds_ = seconds;
         emit time_hovered(seconds);
