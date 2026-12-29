@@ -23,6 +23,7 @@ class navigation_tests : public QObject
     void steps_one_frame();
     void stepping_pauses_playback();
     void paused_slider_key_updates_frame();
+    void paused_slider_move_supersedes_nearby_seek();
     void stepping_stops_at_edges();
     void resumes_from_stepped_frame_data();
     void resumes_from_stepped_frame();
@@ -188,6 +189,18 @@ void navigation_tests::paused_slider_key_updates_frame()
     QTRY_COMPARE_WITH_TIMEOUT(frame(), 0, 1000);
     QCOMPARE(slider->value(), 0);
     QCOMPARE(window_->position(), 0.0);
+    QCOMPARE(window_->status().state, playback_state::paused);
+}
+
+void navigation_tests::paused_slider_move_supersedes_nearby_seek()
+{
+    open(video_only_path_);
+    window_->execute(player_command::pause);
+    auto *slider = window_->findChild<QSlider *>("seekSlider");
+    window_->seek_to(5.75);
+    slider->triggerAction(QAbstractSlider::SliderSingleStepAdd);
+    QTRY_COMPARE(frame(), 60);
+    QCOMPARE(window_->position(), 6.0);
     QCOMPARE(window_->status().state, playback_state::paused);
 }
 

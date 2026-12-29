@@ -109,12 +109,17 @@ void thumbnail_reader::run()
     }
 }
 
+bool thumbnail_reader::supports_exact(const AVCodecParameters *par)
+{
+    return par && par->codec_id == AV_CODEC_ID_H264 && par->format == AV_PIX_FMT_YUV420P && par->width > 0 && par->width <= 4096 &&
+           par->height > 0 && par->height <= 2160 && par->width * par->height >= 3840 * 2160;
+}
+
 std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
 {
     const AVStream *stream = format_->streams[source_.stream_index];
     const auto *par = stream->codecpar;
-    if (par->codec_id != AV_CODEC_ID_H264 || par->format != AV_PIX_FMT_YUV420P || static_cast<int64_t>(par->width) * par->height < 3840 * 2160 ||
-        par->width > 4096 || par->height > 2160 || !(seconds >= 0.0 && seconds <= k_max_media_seconds))
+    if (!supports_exact(par) || !(seconds >= 0.0 && seconds <= k_max_media_seconds))
     {
         return {};
     }

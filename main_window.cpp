@@ -504,7 +504,7 @@ QWidget *main_window::create_seek_row()
             {
                 if (session_ && !slider_seek_->isSliderDown())
                 {
-                    request_seek(slider_seek_->sliderPosition(), true);
+                    request_seek(slider_seek_->sliderPosition(), seek_mode::deferred);
                 }
             });
     connect(slider_seek_, &QSlider::sliderPressed, this, &main_window::on_slider_pressed);
@@ -865,7 +865,7 @@ void main_window::create_timers()
                                       {
                                           if (pending_seek_target_ >= 0.0)
                                           {
-                                              execute_seek(pending_seek_target_);
+                                              execute_seek(seek_mode::deferred);
                                           }
                                       });
     // 拖动音量时会连续变化，停下后只写一次配置。
@@ -1589,7 +1589,7 @@ void main_window::shift_audio(int milliseconds)
     audio_delay_reset_->setEnabled(delay != 0);
     session_->set_audio_delay(delay / 1000.0);
     // 连续按键合并为一次跳转，跳转后按新的时间重新读取声音。
-    request_seek(position(), true);
+    request_seek(position(), seek_mode::deferred);
 }
 
 void main_window::show_delay_hint(const QString &name, int milliseconds)
@@ -1603,7 +1603,7 @@ void main_window::select_audio_track(int stream_index)
     LOG_INFO("audio track selected {}", stream_index);
     session_->select_audio(stream_index);
     // 跳转到当前位置，丢弃已缓冲的旧音轨。
-    request_seek(position(), false);
+    request_seek(position());
 }
 
 void main_window::choose_subtitle()
@@ -1924,7 +1924,7 @@ void main_window::seek_to(double seconds)
 {
     if (session_ != nullptr)
     {
-        request_seek(seconds, false);
+        request_seek(seconds);
     }
 }
 
@@ -2309,7 +2309,7 @@ void main_window::restore_playback_progress(bool allow_resume)
 
     LOG_INFO("restoring playback progress path {} second {}", current_media_path_.toStdString(), saved_second);
     last_saved_progress_second_ = saved_second;
-    request_seek(saved_second, false);
+    request_seek(saved_second);
 }
 
 void main_window::set_always_on_top(bool enabled)
@@ -2452,7 +2452,7 @@ void main_window::on_toggle_pause()
 
     if (paused_ && audio_needs_seek_)
     {
-        request_seek(position(), false);
+        request_seek(position());
     }
     paused_ = !paused_;
     LOG_INFO("toggle pause state new state paused {}", paused_);
@@ -2699,7 +2699,7 @@ void main_window::do_seek_relative(double seconds)
     {
         return;
     }
-    request_seek(position() + seconds, true);
+    request_seek(position() + seconds, seek_mode::deferred);
 }
 
 void main_window::show_hint(const QString &text)
@@ -2737,7 +2737,7 @@ void main_window::step_frame(bool forward)
     }
     else
     {
-        request_seek(*previous, false);
+        request_seek(*previous, seek_mode::previous_frame);
     }
 }
 
@@ -2782,7 +2782,7 @@ void main_window::check_loop()
 {
     if (!paused_ && !slider_seek_->isSliderDown() && pending_seek_target_ < 0.0 && session_->position() >= *loop_end_)
     {
-        request_seek(*loop_start_, false);
+        request_seek(*loop_start_);
     }
 }
 
@@ -2813,7 +2813,7 @@ int main_window::current_chapter() const
 
 void main_window::go_to_chapter(int index)
 {
-    request_seek(chapters_[index].start, false);
+    request_seek(chapters_[index].start);
     show_hint(chapters_[index].title);
 }
 
@@ -2837,7 +2837,7 @@ void main_window::go_to_adjacent_chapter(bool forward)
     }
 }
 
-void main_window::request_seek(double target, bool deferred)
+void main_window::request_seek(double target, seek_mode mode)
 {
     if (thumbnails_)
     {
@@ -2846,19 +2846,27 @@ void main_window::request_seek(double target, bool deferred)
     preview_ = seek_preview::none;
     pending_seek_target_ = bounded_seek_target(target);
     update_seek_display(pending_seek_target_);
-    if (deferred)
+    if (mode == seek_mode::deferred)
     {
         seek_commit_timer_->start();
         return;
     }
     seek_commit_timer_->stop();
-    execute_seek(pending_seek_target_);
+    execute_seek(mode);
 }
 
-void main_window::execute_seek(double target)
+void main_window::execute_seek(seek_mode mode)
 {
+    const double target = pending_seek_target_;
+    const auto &media = session_->media();
+    const bool preview = paused_ && thumbnails_ && !audio_only_mode_ && mode != seek_mode::previous_frame && target != session_->position() &&
+                         session_->using_hardware_decode() && thumbnail_reader::supports_exact(media.codec_par(media.video_index()));
     audio_needs_seek_ = false;
     session_->seek(target);
+    if (preview && pending_seek_target_ >= 0.0)
+    {
+        thumbnails_->request_exact(target);
+    }
     // 恢复到上次位置时无需重写同一个值。
     save_current_playback_progress(static_cast<int>(target) != last_saved_progress_second_);
 }
@@ -2866,7 +2874,7 @@ void main_window::execute_seek(double target)
 void main_window::on_seek_finished(bool success, double position)
 {
     LOG_INFO("UI received seek finish callback time {}", position);
-    if (pending_seek_target_ >= 0.0 && std::abs(pending_seek_target_ - position) > 0.5)
+    if (seek_commit_timer_->isActive())
     {
         return;
     }
@@ -2920,12 +2928,7 @@ void main_window::on_slider_released()
 {
     if (session_ != nullptr)
     {
-        const double target = slider_seek_->value();
-        request_seek(target, false);
-        if (paused_ && thumbnails_ && !audio_only_mode_ && session_->using_hardware_decode())
-        {
-            thumbnails_->request_exact(target);
-        }
+        request_seek(slider_seek_->value());
         update_playback_timers();
     }
 }
@@ -3036,7 +3039,7 @@ bool main_window::continue_playback()
         if (row == finished_row && session_ != nullptr)
         {
             // 重复同一个文件只需跳回开头，保留已选的音轨和字幕。
-            request_seek(0.0, false);
+            request_seek(0.0);
             return true;
         }
         if (start_playlist_item(playlist_id, row, false))
@@ -3057,7 +3060,7 @@ void main_window::finish_playback()
     // 终点设在片尾时，播完先于到达终点。
     if (is_looping())
     {
-        request_seek(*loop_start_, false);
+        request_seek(*loop_start_);
         return;
     }
     if (continue_playback())

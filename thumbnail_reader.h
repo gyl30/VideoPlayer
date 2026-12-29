@@ -38,6 +38,7 @@ class thumbnail_reader : public QObject
 
     // 来不及处理的旧请求会被新请求取代，首次请求时才打开文件。
     void request(double seconds);
+    [[nodiscard]] static bool supports_exact(const AVCodecParameters *par);
     void request_exact(double seconds);
     void cancel_exact();
 

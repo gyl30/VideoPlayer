@@ -219,8 +219,14 @@ class main_window : public QMainWindow
 
     // 跳转与进度
     void do_seek_relative(double seconds);
-    void request_seek(double target, bool deferred);
-    void execute_seek(double target);
+    enum class seek_mode
+    {
+        immediate,
+        deferred,
+        previous_frame
+    };
+    void request_seek(double target, seek_mode mode = seek_mode::immediate);
+    void execute_seek(seek_mode mode);
     void on_seek_finished(bool success, double position);
     [[nodiscard]] double bounded_seek_target(double target) const;
     void update_time_label(double position);
