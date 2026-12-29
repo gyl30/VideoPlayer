@@ -15,6 +15,7 @@ use xilem::{
     },
     winit::{
         application::ApplicationHandler,
+        dpi::PhysicalSize,
         event::WindowEvent,
         event_loop::ActiveEventLoop,
         window::{Fullscreen, WindowLevel},
@@ -139,6 +140,8 @@ pub struct Desktop {
     masonry: MasonryState<'static>,
     driver: Driver,
     root: (WindowId, WidgetId),
+    presented: Option<PhysicalSize<u32>>,
+    pending_size: Option<PhysicalSize<u32>>,
 }
 
 impl Desktop {
@@ -152,6 +155,8 @@ impl Desktop {
         copypasta::ClipboardContext::prepare(events.owned_display_handle());
         Self {
             root: (windows[0].id, windows[0].root_widget.id()),
+            presented: None,
+            pending_size: None,
             masonry: MasonryState::new(events.create_proxy(), windows, default_property_set()),
             driver: Driver {
                 input,
@@ -178,6 +183,8 @@ impl ApplicationHandler<MasonryUserEvent> for Desktop {
     }
 
     fn suspended(&mut self, events: &ActiveEventLoop) {
+        self.presented = None;
+        self.pending_size = None;
         self.masonry.handle_suspended(events);
     }
 
@@ -192,6 +199,23 @@ impl ApplicationHandler<MasonryUserEvent> for Desktop {
         id: xilem::winit::window::WindowId,
         event: WindowEvent,
     ) {
+        match event {
+            WindowEvent::Resized(size) => {
+                if let Some(previous) = self.pending_size.replace(size)
+                    && previous != size
+                    && self.presented == Some(size)
+                    && self.driver.input.borrow().xid.is_some()
+                {
+                    // X11 连续缩放后回到原尺寸，Masonry 0.4 跳过重配，旧交换链已失效。
+                    self.masonry.handle_suspended(events);
+                    self.masonry.handle_resumed(events, &mut self.driver);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.presented = self.pending_size.take().or(self.presented);
+            }
+            _ => {}
+        }
         let (captured, drag) = {
             let mut input = self.driver.input.borrow_mut();
             let view = input.viewport;
