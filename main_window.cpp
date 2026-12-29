@@ -499,6 +499,14 @@ QWidget *main_window::create_seek_row()
     seek_layout->addWidget(slider_seek_, 1);
     seek_layout->addWidget(lbl_duration_);
 
+    connect(slider_seek_, &QSlider::actionTriggered, this,
+            [this]
+            {
+                if (session_ && !slider_seek_->isSliderDown())
+                {
+                    request_seek(slider_seek_->sliderPosition(), true);
+                }
+            });
     connect(slider_seek_, &QSlider::sliderPressed, this, &main_window::on_slider_pressed);
     connect(slider_seek_, &QSlider::sliderReleased, this, &main_window::on_slider_released);
     connect(slider_seek_, &QSlider::sliderMoved, this, &main_window::update_time_label);
@@ -871,6 +879,21 @@ void main_window::create_timers()
                                                           set_playlist_scrollbar_visible(false);
                                                       }
                                                   });
+}
+
+void main_window::update_playback_timers()
+{
+    const bool track_progress = session_ && !slider_seek_->isSliderDown();
+    const auto enable = [](QTimer *timer, bool active)
+    {
+        if (timer->isActive() != active)
+        {
+            active ? timer->start() : timer->stop();
+        }
+    };
+    enable(ui_timer_, track_progress && (!paused_ || !media_info_overlay_->isHidden()));
+    enable(loop_timer_, track_progress && !paused_ && is_looping());
+    enable(subtitle_timer_, session_ && subtitle_index_ >= 0 && subtitles_visible_ && !audio_only_mode_);
 }
 
 void main_window::install_event_filters()
@@ -1509,6 +1532,7 @@ void main_window::update_media_info_overlay()
         media_info_overlay_->refresh(*session_, position(), playback_rate_, volume_meter_->value());
     }
     media_info_overlay_->setVisible(visible);
+    update_playback_timers();
     media_info_overlay_->place(video_frame_->rect());
 }
 
@@ -1634,7 +1658,6 @@ void main_window::update_subtitle_menu()
                 this,
                 [this]() { set_subtitles_visible(false); });
         subtitle_menu_->addSeparator();
-        subtitle_timer_->start();
     }
     int number = 0;
     for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
@@ -1724,6 +1747,7 @@ void main_window::set_subtitles_visible(bool visible)
 {
     subtitles_visible_ = visible;
     open_settings().setValue("playback/subtitles_visible", visible);
+    update_playback_timers();
     update_subtitle();
 }
 
@@ -2433,6 +2457,7 @@ void main_window::on_toggle_pause()
     paused_ = !paused_;
     LOG_INFO("toggle pause state new state paused {}", paused_);
     session_->set_paused(paused_);
+    update_playback_timers();
     if (!paused_ && thumbnails_)
     {
         preview_ = seek_preview::none;
@@ -2441,6 +2466,10 @@ void main_window::on_toggle_pause()
     update_play_button();
     if (paused_)
     {
+        if (!slider_seek_->isSliderDown())
+        {
+            update_seek_display(position());
+        }
         save_current_playback_progress(true);
     }
 }
@@ -2609,6 +2638,7 @@ void main_window::on_playlist_item_activated(QTreeWidgetItem *item, int)
 void main_window::on_audio_only_toggled(bool checked)
 {
     audio_only_mode_ = checked;
+    update_subtitle();
     if (checked)
     {
         video_widget_->clear();
@@ -2626,9 +2656,13 @@ void main_window::on_hardware_decode_toggled(bool checked)
 
 void main_window::on_video_frame_ready(std::shared_ptr<media_frame> frame)
 {
-    if (paused_ && thumbnails_)
+    if (paused_)
     {
-        thumbnails_->cancel_exact();
+        if (thumbnails_)
+        {
+            thumbnails_->cancel_exact();
+        }
+        on_update_ui();
     }
     const auto preview = std::exchange(preview_, seek_preview::none);
     if (!audio_only_mode_)
@@ -2740,7 +2774,7 @@ void main_window::set_loop(std::optional<double> start, std::optional<double> en
     loop_start_ = start;
     loop_end_ = end;
     slider_seek_->set_loop(start, end);
-    is_looping() ? loop_timer_->start() : loop_timer_->stop();
+    update_playback_timers();
     loop_action_->setText(QString(is_looping() ? "取消 AB 循环" : (start.has_value() ? "设置 AB 循环终点" : "设置 AB 循环起点")) + "\tL");
 }
 
@@ -2879,7 +2913,7 @@ double main_window::bounded_seek_target(double target) const
 void main_window::on_slider_pressed()
 {
     LOG_INFO("slider pressed");
-    ui_timer_->stop();
+    update_playback_timers();
 }
 
 void main_window::on_slider_released()
@@ -2892,7 +2926,7 @@ void main_window::on_slider_released()
         {
             thumbnails_->request_exact(target);
         }
-        ui_timer_->start();
+        update_playback_timers();
     }
 }
 
@@ -3054,11 +3088,9 @@ bool main_window::close_session()
     }
 
     save_current_playback_progress(true);
-    ui_timer_->stop();
     seek_commit_timer_->stop();
-    subtitle_timer_->stop();
-    set_loop(std::nullopt, std::nullopt);
     session_.reset();
+    set_loop(std::nullopt, std::nullopt);
     thumbnails_.reset();
     preview_ = seek_preview::none;
     update_chapter_menu();
@@ -3147,7 +3179,7 @@ bool main_window::start_play(const QString &path)
     update_play_button();
     update_placeholders();
     update_fullscreen_action();
-    ui_timer_->start();
+    update_playback_timers();
     // 用键盘触发播放时保留按钮焦点。
     if (qobject_cast<QAbstractButton *>(QApplication::focusWidget()) == nullptr)
     {

@@ -114,6 +114,7 @@ class main_window : public QMainWindow
     // 最大化和全屏时隐藏主题边框。
     void update_window_frame();
     void create_timers();
+    void update_playback_timers();
     void install_playback_shortcuts();
     void setup_accessibility();
     void install_event_filters();
@@ -323,8 +324,8 @@ class main_window : public QMainWindow
     int subtitle_delay_ms_ = 0;
     int audio_delay_ms_ = 0;
 
-    // 为空表示没有在播放。
     std::unique_ptr<playback_session> startup_session_;
+    // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;
     // 有画面且时长已知时才有。
     std::unique_ptr<thumbnail_reader> thumbnails_;

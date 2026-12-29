@@ -22,6 +22,7 @@ class navigation_tests : public QObject
     void steps_one_frame_data();
     void steps_one_frame();
     void stepping_pauses_playback();
+    void paused_slider_key_updates_frame();
     void stepping_stops_at_edges();
     void resumes_from_stepped_frame_data();
     void resumes_from_stepped_frame();
@@ -172,6 +173,21 @@ void navigation_tests::steps_one_frame()
     }
     press(Qt::Key_Period);
     QTRY_COMPARE(frame(), current + 1);
+    QCOMPARE(window_->status().state, playback_state::paused);
+}
+
+void navigation_tests::paused_slider_key_updates_frame()
+{
+    open(video_only_path_);
+    window_->execute(player_command::pause);
+    seek(3.0);
+    QTRY_COMPARE(frame(), 30);
+    auto *slider = window_->findChild<QSlider *>("seekSlider");
+    slider->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(slider, Qt::Key_Home);
+    QTRY_COMPARE_WITH_TIMEOUT(frame(), 0, 1000);
+    QCOMPARE(slider->value(), 0);
+    QCOMPARE(window_->position(), 0.0);
     QCOMPARE(window_->status().state, playback_state::paused);
 }
 
