@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""在隔离桌面中对照 Slint 软件画布和原生 YUV 纹理的实际显示结果。"""
+
+import argparse
+import os
+from pathlib import Path
+import runpy
+import subprocess as sp
+import sys
+from time import sleep
+
+import dbus
+from PIL import Image, ImageChops, ImageStat
+from Xlib import X, display
+
+from benchmark_decoder import detect, prepare
+from benchmark_video import FULL, WINDOW, configure_desktop, isolated_session
+
+bench = runpy.run_path(str(Path(__file__).with_name("benchmark-frontends.py")))
+child, wait, check, PLAYER = (bench[k] for k in ("child", "wait", "check", "PLAYER"))
+SERVICE = bench["common"]["SERVICE"] + "_slint"
+RESIZED = (1091, 635)
+BARS = (
+    ("e02020", "e0e020", "20e020", "eeeeee", "111111", "20e0e0", "e020e0", "2020e0"),
+    ("78a4b8", "a19987", "d49a68", "8299a5", "dbc3ce", "a68cae", "88af91", "dfc5a3"),
+)
+
+
+def fixture(path):
+    pixels = b"".join(bytes.fromhex(color) * 40 for line in BARS for _ in range(90) for color in line)
+    sp.run(["gst-launch-1.0", "-q", "fdsrc", "!", "rawvideoparse", "format=rgb",
+            "width=320", "height=180", "!", "videoscale", "method=0", "!", "videoconvert", "!",
+            "video/x-raw,format=I420,width=1920,height=1080,colorimetry=bt709", "!",
+            "imagefreeze", "num-buffers=250", "!", "x264enc", "speed-preset=ultrafast",
+            "tune=zerolatency", "threads=4", "!", "matroskamux", "!", "filesink",
+            f"location={path}"], input=pixels, check=True, timeout=30)
+
+
+def shot(win, size=WINDOW):
+    pixels = win.get_image(0, 0, *size, X.ZPixmap, 0xffffff)
+    return Image.frombytes("RGB", size, pixels.data, "raw", "BGRX")
+
+
+def regions(image):
+    w, h = image.size
+    if image.size == FULL:
+        return (0, 0, w, h - 100), (0, 0, w, 55)
+    return (2, 48, w - 2, h - 100), (2, 48, 50, h - 100)
+
+
+def difference(a, b, rect):
+    return max(ImageStat.Stat(ImageChops.difference(a.crop(rect), b.crop(rect))).mean)
+
+
+def capture(args, bus, screen, backend, exe):
+    folder = args.isolated / backend
+    folder.mkdir()
+    env = os.environ | prepare(folder, "slint", args.hardware)
+    env.update(SLINT_BACKEND="winit-" + backend, VP_VIDEO_TRACE="1")
+    images = {}
+
+    def xdo(*cmd):
+        sp.run(["xdotool", *map(str, cmd)], check=True, timeout=4)
+
+    with child(folder / "player.log", exe, args.isolated / "bars.mkv", env=env) as app:
+        xdo("mousemove", 1150, 40)
+        wait(lambda: bus.name_has_owner(SERVICE))
+        obj = bus.get_object(SERVICE, "/org/mpris/MediaPlayer2")
+        props = dbus.Interface(obj, dbus.PROPERTIES_IFACE)
+        win = bench["find_window"](screen, app.pid, "slint", WINDOW)
+        xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
+        wait(lambda: shot(win).getpixel((120, 180)), lambda rgb: rgb[0] > 170 and rgb[2] < 75)
+        dbus.Interface(obj, PLAYER).Pause()
+        wait(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda state: state == "Paused")
+        images["paused"] = shot(win)
+
+        def changed(image):
+            return difference(image, images["paused"], (20, 60, 420, 260))
+
+        xdo("key", "ctrl+i")
+        overlay = wait(lambda: shot(win), lambda image: changed(image) > 10)
+        check(difference(overlay, images["paused"], (550, 60, 1020, 580)) <= 5, "浮层外画面异常")
+        xdo("key", "ctrl+i")
+        images["restored"] = wait(lambda: shot(win), lambda image: changed(image) < 1)
+        xdo("windowsize", win.id, *RESIZED)
+        for name, size in [("resized", RESIZED), ("fullscreen", FULL), ("windowed", RESIZED)]:
+            if name != "resized":
+                props.Set(bench["ROOT"], "Fullscreen", dbus.Boolean(size == FULL))
+            win = bench["find_window"](screen, app.pid, "slint", size)
+            sleep(.3)
+            images[name] = shot(win, size)
+        dbus.Interface(obj, bench["ROOT"]).Quit()
+        check(app.wait(timeout=5) == 0, f"{backend} 退出失败")
+    for name, image in images.items():
+        image.save(folder / f"{name}.png")
+    decoder = detect(folder, "slint")
+    print(backend, decoder)
+    if args.hardware:
+        check(decoder == "nvh264dec", "未使用 NVDEC")
+    if backend == "femtovg":
+        marker = "YUV texture NV12" if args.hardware else "YUV texture I420"
+        check(marker in (folder / "player.log").read_text(errors="replace"), f"未使用 {marker}")
+    return images
+
+
+def run(args):
+    configure_desktop(args.isolated)
+    fixture(args.isolated / "bars.mkv")
+    bus, screen = dbus.SessionBus(), display.Display()
+    with child(args.isolated / "wm.log", "compiz", "--sm-disable", "core", "composite", "opengl", "place"):
+        sleep(.8)
+        before = capture(args, bus, screen, "software", args.reference or args.exe)
+        after = capture(args, bus, screen, "femtovg", args.exe)
+    for name, image in after.items():
+        area, edge = regions(image)
+        delta = difference(image, before[name], area)
+        bars = difference(image, before[name], edge)
+        print(f"{name} 通道平均误差最大值 {delta:.2f}，氛围留白 {bars:.2f}")
+        check(delta <= 5 and bars <= 5, f"{name} 画面或留白不符")
+        width, height = image.size
+        span = min(width, (height - (0 if image.size == FULL else 140)) * 16 / 9)
+        for y, row in zip((height // 4, height * 2 // 3), BARS):
+            for i, color in enumerate(row):
+                rgb = image.getpixel((round(width / 2 + span * (i - 3.5) / 8), y))
+                check(max(abs(x - v) for x, v in zip(rgb, bytes.fromhex(color))) <= 10,
+                      f"{name} 色块 {color} 实际为 {rgb}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--reference", type=Path, help="软件渲染参照程序，默认与被测程序相同")
+    parser.add_argument("--hardware", action="store_true", help="验证 NVDEC 和 NV12，默认检查 I420")
+    parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    if not options.isolated:
+        sys.exit(isolated_session("vp-slint-video-"))
+    run(options)

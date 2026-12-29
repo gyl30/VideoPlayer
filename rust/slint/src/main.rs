@@ -1,3 +1,5 @@
+mod video;
+mod video_gl;
 #[path = "../../winit_input.rs"]
 mod winit_input;
 use player_core::{Action, Control, Player, ui};
@@ -302,8 +304,9 @@ fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    let player = Rc::new(RefCell::new(Player::new("slint")));
     let viewer = Viewer::new()?;
+    let (output, player) = video::VideoOutput::attach(&viewer);
+    let player = Rc::new(RefCell::new(player));
     let input = bind_input(&viewer, player.clone());
     let session = player.clone();
     viewer.window().on_close_requested(move || {
@@ -364,13 +367,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             None => {}
         }
-        if let Some(frame) = player.frame() {
-            ui.set_picture(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                &frame.rgba,
-                frame.width,
-                frame.height,
-            )));
-        }
+        output.update(&ui, &mut player);
         let state = player.state().clone();
         drop(player);
         let visual = input.borrow().chrome.visual;
