@@ -432,6 +432,9 @@ def check_mpris(name, player, props, status):
             wait(lambda: props.Get(iface, key), lambda actual: actual == value)
 
     try:
+        track = props.Get(interface, "Metadata")["mpris:trackid"]
+        player.SetPosition(track, 12_000_000)
+        check(wait(next_event) == ("Seeked", 12_000_000), f"{name} 暂停跳转信号错误")
         props.Set(interface, "Rate", 100.)
         expect(Rate=2.)
         props.Set(interface, "Rate", .1)
@@ -515,8 +518,9 @@ def capture(folder, name, screen, bus, clips, mode=None):
         wait(status, lambda v: v == "Playing")
         player.Pause()
         wait(status, lambda v: v == "Paused")
-        track = props.Get(interface, "Metadata")["mpris:trackid"]
-        player.SetPosition(track, 12000000)
+        if mode != "mpris":
+            track = props.Get(interface, "Metadata")["mpris:trackid"]
+            player.SetPosition(track, 12_000_000)
 
         def window():
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
