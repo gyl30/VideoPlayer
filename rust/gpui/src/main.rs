@@ -59,6 +59,8 @@ enum Drag {
 
 struct Viewer {
     player: Player,
+    rendered: ui::State,
+    pointer: Option<gpui::Point<gpui::Pixels>>,
     caption: player_core::TitleBar,
     caption_image: Option<Arc<RenderImage>>,
     frameless_x11: bool,
@@ -129,6 +131,8 @@ impl Viewer {
         .detach();
         Self {
             player,
+            rendered: Default::default(),
+            pointer: None,
             caption: Default::default(),
             caption_image: None,
             frameless_x11: title::hide_x11_frame(window),
@@ -235,8 +239,17 @@ impl Viewer {
         }
         if let Some(frame) = self.player.frame() {
             replace_image(&mut self.image, frame, window);
+        } else if self.player.state() == &self.rendered
+            && self.pointer == Self::pointer(window)
+            && !(self.caption.scrolling() && self.header_height(window) > 0.)
+        {
+            return;
         }
         cx.notify();
+    }
+
+    fn pointer(window: &Window) -> Option<gpui::Point<gpui::Pixels>> {
+        window.is_window_hovered().then(|| window.mouse_position())
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -261,7 +274,7 @@ impl Viewer {
     }
 
     fn controls(&mut self, width: u32, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.player.state().clone();
+        let state = &self.rendered;
         let (_, fg, accent, hover) = player_core::palette(&state.theme);
         let style = state.controls_style();
         let timeline = state.timeline.clone();
@@ -328,12 +341,12 @@ impl Viewer {
                 }
             }));
         let mut button = |c: Control| {
-            let enabled = c.enabled(&state);
-            let tip = c.tooltip(&state);
+            let enabled = c.enabled(state);
+            let tip = c.tooltip(state);
             let mut el = div()
                 .id(("control", c as usize))
                 .role(gpui::Role::Button)
-                .aria_label(c.label(&state))
+                .aria_label(c.label(state))
                 .when(c == Control::Playlist, |d| {
                     d.aria_expanded(state.playlist_open)
                 })
@@ -355,7 +368,7 @@ impl Viewer {
                         .hover(|d| d.bg(rgb(style.hover)))
                         .on_click(cx.listener(move |this, _, _, _| this.player.dispatch(c.into())))
                 });
-            if let Some(icon) = c.icon(&state) {
+            if let Some(icon) = c.icon(state) {
                 let size = c.icon_size();
                 let image = self.icons.entry(icon).or_insert_with(|| {
                     let mut rgba = icon.rgba(size);
@@ -522,8 +535,9 @@ impl Viewer {
         }
     }
 
-    fn release(&mut self, e: &gpui::MouseUpEvent, window: &mut Window, _: &mut Context<Self>) {
+    fn release(&mut self, e: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pressed.take().is_some() {
+            cx.notify();
             return;
         }
         self.drag_to(e.position.x, window);
@@ -546,6 +560,8 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rendered.clone_from(self.player.state());
+        self.pointer = Self::pointer(window);
         let header = self.header_height(window) > 0.;
         let frame = self.window_frame(window);
         let inset = px(frame.width as f32);
