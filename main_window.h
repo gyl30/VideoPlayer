@@ -9,6 +9,7 @@
 #include <QRect>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 #include <QUrl>
 #include <memory>
 #include <optional>
@@ -354,6 +355,7 @@ class main_window : public QMainWindow
     QString current_media_path_;
     QString current_playback_playlist_id_;
     int current_playback_row_ = -1;
+    QThreadPool progress_writer_;
     int last_saved_progress_second_ = 0;
     bool keep_saved_progress_ = false;
 };

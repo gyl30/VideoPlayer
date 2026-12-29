@@ -240,6 +240,7 @@ void update_playlist_item_icon(QTreeWidgetItem *item)
 main_window::main_window(QWidget *parent, const QString &startup_file) : QMainWindow(parent)
 {
     LOG_INFO("main window initializing");
+    progress_writer_.setMaxThreadCount(1);
     if (!startup_file.isEmpty())
     {
         startup_session_ = std::make_unique<playback_session>(normalize_media_path(startup_file).toStdString(),
@@ -1473,6 +1474,7 @@ void main_window::update_playback_rate_button()
 
 void main_window::show_recent_history_menu()
 {
+    progress_writer_.waitForDone();
     recent_history_menu_->clear();
     const QList<playback_history_item> items = load_playback_history(k_recent_history_menu_limit);
     for (const playback_history_item &item : items)
@@ -1489,7 +1491,12 @@ void main_window::show_recent_history_menu()
     else
     {
         recent_history_menu_->addSeparator();
-        connect(recent_history_menu_->addAction("清空播放历史"), &QAction::triggered, this, &clear_playback_history);
+        connect(recent_history_menu_->addAction("清空播放历史"), &QAction::triggered, this,
+                [this]()
+                {
+                    progress_writer_.waitForDone();
+                    clear_playback_history();
+                });
     }
 
     const int x = std::max(0, (width() - recent_history_menu_->sizeHint().width()) / 2);
@@ -2243,6 +2250,7 @@ void main_window::save_persistent_state()
 
 void main_window::save_playlist_state(bool record_open)
 {
+    progress_writer_.waitForDone();
     QSettings settings = open_settings();
     if (record_open)
     {
@@ -2281,8 +2289,21 @@ void main_window::save_current_playback_progress(bool force)
     {
         return;
     }
+    const auto save = [playlist = current_playback_playlist_id_, path = current_media_path_, duration = static_cast<int>(duration_),
+                       current_second, watched_to_end]()
+    {
+        save_playback_position(playlist, path, duration, current_second, watched_to_end);
+    };
+    if (force)
+    {
+        progress_writer_.waitForDone();
+        save();
+    }
+    else if (!progress_writer_.tryStart(save))
+    {
+        return;
+    }
     last_saved_progress_second_ = current_second;
-    save_playback_position(current_playback_playlist_id_, current_media_path_, static_cast<int>(duration_), current_second, watched_to_end);
 }
 
 void main_window::restore_playback_progress(bool allow_resume)
