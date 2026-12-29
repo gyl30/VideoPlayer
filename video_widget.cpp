@@ -14,6 +14,10 @@ extern "C"
 #include <libavutil/rational.h>
 }
 
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+
 #ifndef GL_R16
 #define GL_R16 0x822A
 #endif
@@ -81,7 +85,7 @@ using ambient_plane = std::array<uint8_t, static_cast<size_t>(k_ambient_size) * 
 bool is_high_depth(const AVFrame *frame) { return frame->format == AV_PIX_FMT_YUV420P10; }
 
 // 每格只取少量采样点，耗时与分辨率无关。10 位画面也折算为 8 位。
-template <typename sample_type>
+template <typename sample_type, int step = 1>
 ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width, int height)
 {
     constexpr int k_unit = sizeof(sample_type) == 1 ? 1 : 4;
@@ -98,7 +102,7 @@ ambient_plane create_ambient_plane(const uint8_t *data, int linesize, int width,
         const auto *row = reinterpret_cast<const sample_type *>(data + (static_cast<ptrdiff_t>(position(y, height)) * linesize));
         for (int x = 0; x < k_points; ++x)
         {
-            cells[index(x / k_samples, y / k_samples)] += static_cast<float>(row[position(x, width)]) / (k_samples * k_samples * k_unit);
+            cells[index(x / k_samples, y / k_samples)] += static_cast<float>(row[step * position(x, width)]) / (k_samples * k_samples * k_unit);
         }
     }
 
@@ -268,14 +272,15 @@ void video_widget::initializeGL()
                                       "uniform sampler2D texY;\n"
                                       "uniform sampler2D texU;\n"
                                       "uniform sampler2D texV;\n"
+                                      "uniform bool nv12;\n"
                                       "uniform float sampleScale;\n"
                                       "uniform mat4 colorMatrix;\n"
                                       "uniform float brightness;\n"
                                       "void main() {\n"
                                       "    vec3 yuv;\n"
                                       "    yuv.x = texture2D(texY, vTexCoord).r;\n"
-                                      "    yuv.y = texture2D(texU, vTexCoord).r;\n"
-                                      "    yuv.z = texture2D(texV, vTexCoord).r;\n"
+                                      "    yuv.yz = texture2D(texU, vTexCoord).rg;\n"
+                                      "    if (!nv12) yuv.z = texture2D(texV, vTexCoord).r;\n"
                                       "    vec4 color = clamp(colorMatrix * vec4(yuv * sampleScale, 1.0), 0.0, 1.0);\n"
                                       "    gl_FragColor = vec4(tone_map(color.rgb) * brightness, 1.0);\n"
                                       "}\n");
@@ -357,6 +362,7 @@ void video_widget::paintGL()
             upload_ambient_light(raw);
             ambient_uploaded_ = true;
         }
+        program_->setUniformValue("nv12", 0);
         program_->setUniformValue("sampleScale", 1.0F);
         // 着色器只需处理留边。按实际帧缓冲像素向上取整，覆盖边界像素。
         const auto draw = [this] { draw_picture(ambient_textures_, 1.0F, 1.0F, k_ambient_brightness); };
@@ -380,6 +386,7 @@ void video_widget::paintGL()
         }
     }
     // 10 位数据存放在 16 位纹理的低位，折算成与 8 位相同的刻度。
+    program_->setUniformValue("nv12", raw->format == AV_PIX_FMT_NV12 ? 1 : 0);
     program_->setUniformValue("sampleScale", is_high_depth(raw) ? 65535.0F / 1020.0F : 1.0F);
     draw_picture(textures_, x_scale, y_scale, 1.0F);
     program_->release();
@@ -427,23 +434,25 @@ QSize video_widget::picture_size() const
 void video_widget::upload_frame(const AVFrame *frame)
 {
     const bool high_depth = is_high_depth(frame);
+    const bool nv12 = frame->format == AV_PIX_FMT_NV12;
     const GLenum type = high_depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-    const bool resize = frame->width != tex_width_ || frame->height != tex_height_ || high_depth != tex_high_depth_;
+    const bool resize = frame->width != tex_width_ || frame->height != tex_height_ || frame->format != tex_format_;
     tex_width_ = frame->width;
     tex_height_ = frame->height;
-    tex_high_depth_ = high_depth;
+    tex_format_ = frame->format;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < (nv12 ? 2 : 3); ++i)
     {
+        const GLenum format = nv12 && i == 1 ? GL_RG : GL_RED;
         const int w = i == 0 ? tex_width_ : (tex_width_ + 1) / 2;
         const int h = i == 0 ? tex_height_ : (tex_height_ + 1) / 2;
         glBindTexture(GL_TEXTURE_2D, textures_[i]);
         if (resize)
         {
-            glTexImage2D(GL_TEXTURE_2D, 0, high_depth ? GL_R16 : GL_RED, w, h, 0, GL_RED, type, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, high_depth ? GL_R16 : static_cast<GLint>(format), w, h, 0, format, type, nullptr);
         }
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame->linesize[i] / (high_depth ? 2 : 1));
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED, type, frame->data[i]);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame->linesize[i] / (high_depth || format == GL_RG ? 2 : 1));
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, type, frame->data[i]);
     }
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
@@ -454,8 +463,16 @@ void video_widget::upload_ambient_light(const AVFrame *frame)
     {
         const int width = (i == 0) ? frame->width : (frame->width + 1) / 2;
         const int height = (i == 0) ? frame->height : (frame->height + 1) / 2;
-        const ambient_plane plane = is_high_depth(frame) ? create_ambient_plane<uint16_t>(frame->data[i], frame->linesize[i], width, height)
-                                                         : create_ambient_plane<uint8_t>(frame->data[i], frame->linesize[i], width, height);
+        ambient_plane plane;
+        if (frame->format == AV_PIX_FMT_NV12 && i != 0)
+        {
+            plane = create_ambient_plane<uint8_t, 2>(frame->data[1] + (i - 1), frame->linesize[1], width, height);
+        }
+        else
+        {
+            plane = is_high_depth(frame) ? create_ambient_plane<uint16_t>(frame->data[i], frame->linesize[i], width, height)
+                                         : create_ambient_plane<uint8_t>(frame->data[i], frame->linesize[i], width, height);
+        }
         glBindTexture(GL_TEXTURE_2D, ambient_textures_[i]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, k_ambient_size, k_ambient_size, 0, GL_RED, GL_UNSIGNED_BYTE, plane.data());
     }

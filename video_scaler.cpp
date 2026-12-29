@@ -1,3 +1,4 @@
+#include "deinterlacer.h"
 #include "hdr_tone_map.h"
 #include "video_scaler.h"
 extern "C"
@@ -56,6 +57,10 @@ AVPixelFormat display_format(const AVFrame *frame)
 // 像素布局与显示格式相同，可以直接引用；倒置存储的画面仍需转换。
 bool is_displayable(const AVFrame *frame)
 {
+    if (frame->format == AV_PIX_FMT_NV12)
+    {
+        return frame->linesize[0] > 0 && frame->linesize[1] > 0 && frame->linesize[1] % 2 == 0 && !deinterlacer::is_interlaced(frame);
+    }
     return (frame->format == AV_PIX_FMT_YUVJ420P || frame->format == display_format(frame)) && frame->linesize[0] > 0 && frame->linesize[1] > 0 &&
            frame->linesize[2] > 0;
 }
@@ -71,6 +76,18 @@ video_scaler::~video_scaler()
 
 std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
 {
+    if (src->format == AV_PIX_FMT_NV12)
+    {
+        for (int plane = 0; plane < 2; ++plane)
+        {
+            const int row = av_image_get_linesize(AV_PIX_FMT_NV12, src->width, plane);
+            const int stride = src->linesize[plane];
+            if (src->data[plane] == nullptr || row <= 0 || (stride > -row && stride < row))
+            {
+                return nullptr;
+            }
+        }
+    }
     auto result = std::make_shared<media_frame>();
     AVFrame *dst = result->raw();
     if (is_displayable(src))
@@ -83,7 +100,7 @@ std::shared_ptr<media_frame> video_scaler::to_display_frame(const AVFrame *src)
         {
             dst->color_range = src->format == AV_PIX_FMT_YUVJ420P ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         }
-        dst->format = display_format(src);
+        dst->format = src->format == AV_PIX_FMT_YUVJ420P ? AV_PIX_FMT_YUV420P : src->format;
         dst->colorspace = resolve_color_space(src);
         return result;
     }

@@ -8,7 +8,8 @@
 class deinterlacer
 {
    public:
-    // 传入 8 位平面格式的画面，未标记为隔行或处理失败时原样返回。
+    static bool is_interlaced(const AVFrame *frame);
+    // 只处理隔行 YUV420P，其他格式或处理失败时原样返回。
     std::shared_ptr<media_frame> process(std::shared_ptr<media_frame> frame);
 
    private:

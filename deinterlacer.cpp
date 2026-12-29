@@ -8,15 +8,6 @@ namespace
 constexpr int k_comb_limit = 36;
 constexpr int k_motion_limit = 8;
 
-bool is_interlaced(const AVFrame *frame)
-{
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
-    return (frame->flags & AV_FRAME_FLAG_INTERLACED) != 0;
-#else
-    return frame->interlaced_frame != 0;
-#endif
-}
-
 // 以偶数行为准，处理其间的一行；before 为上一帧同一行，没有时为空。
 void repair_row(uint8_t *out, const uint8_t *row, ptrdiff_t stride, const uint8_t *before, ptrdiff_t before_stride, int width)
 {
@@ -33,6 +24,15 @@ void repair_row(uint8_t *out, const uint8_t *row, ptrdiff_t stride, const uint8_
     }
 }
 }    // namespace
+
+bool deinterlacer::is_interlaced(const AVFrame *frame)
+{
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
+    return (frame->flags & AV_FRAME_FLAG_INTERLACED) != 0;
+#else
+    return frame->interlaced_frame != 0;
+#endif
+}
 
 std::shared_ptr<media_frame> deinterlacer::process(std::shared_ptr<media_frame> frame)
 {

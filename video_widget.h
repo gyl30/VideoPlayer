@@ -67,14 +67,13 @@ class video_widget : public QOpenGLWidget, protected QOpenGLFunctions
     [[nodiscard]] AVRational display_aspect(const AVFrame *frame) const;
     void upload_frame(const AVFrame *frame);
     void upload_ambient_light(const AVFrame *frame);
-    // 用指定的三个分量纹理绘制居中矩形，比例相对于整个控件。
     void draw_picture(const GLuint (&textures)[3], GLfloat x_scale, GLfloat y_scale, GLfloat brightness);
     static QMatrix4x4 get_color_matrix(AVColorSpace space, AVColorRange range);
 
    private:
     int tex_width_ = 0;
     int tex_height_ = 0;
-    bool tex_high_depth_ = false;
+    int tex_format_ = AV_PIX_FMT_NONE;
     GLuint textures_[3] = {0, 0, 0};
     GLuint ambient_textures_[3] = {0, 0, 0};
     bool frame_uploaded_ = false;

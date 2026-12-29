@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <QAbstractButton>
 #include <QApplication>
 #include <QFileDialog>
@@ -87,6 +88,8 @@ class render_tests : public QObject
     void display_frame_shares_pixels_data();
     void display_frame_shares_pixels();
     void display_frame_flips_inverted_source();
+    void nv12_display_layout();
+    void nv12_screen_and_capture();
     void deinterlace_repairs_moving_parts();
     void deinterlace_leaves_progressive_frame();
     void color_data();
@@ -152,6 +155,114 @@ void render_tests::display_frame_shares_pixels()
     QCOMPARE(int(shown->raw()->colorspace), int(AVCOL_SPC_BT470BG));
     QCOMPARE(int(shown->raw()->color_range), expected_range);
     QCOMPARE(src->format, format);
+}
+
+void render_tests::nv12_display_layout()
+{
+    video_scaler scaler;
+    media_frame source;
+    AVFrame *src = source.raw();
+    src->format = AV_PIX_FMT_NV12;
+    src->width = 65;
+    src->height = 49;
+    src->color_range = AVCOL_RANGE_JPEG;
+    QCOMPARE(av_frame_get_buffer(src, 32), 0);
+    for (int plane = 0; plane < 2; ++plane)
+    {
+        const int rows = plane == 0 ? 49 : 25;
+        for (int y = 0; y < rows; ++y)
+        {
+            std::memset(src->data[plane] + y * src->linesize[plane], 60 + y, static_cast<size_t>(src->linesize[plane]));
+        }
+    }
+
+    const auto shown = scaler.to_display_frame(src);
+    QVERIFY(shown != nullptr);
+    QCOMPARE(shown->raw()->format, int(AV_PIX_FMT_NV12));
+    QCOMPARE(shown->raw()->color_range, AVCOL_RANGE_JPEG);
+    QVERIFY(shown->raw()->data[0] == src->data[0]);
+    QVERIFY(shown->raw()->data[1] == src->data[1]);
+    const int stride = src->linesize[1];
+    src->linesize[1] = 65;
+    QVERIFY(scaler.to_display_frame(src) == nullptr);
+    src->linesize[1] = stride - 1;
+    const auto odd = scaler.to_display_frame(src);
+    QVERIFY(odd != nullptr);
+    QCOMPARE(odd->raw()->format, int(AV_PIX_FMT_YUV420P));
+
+    src->linesize[1] = stride;
+    src->data[0] += 48 * src->linesize[0];
+    src->linesize[0] *= -1;
+    const auto flipped = scaler.to_display_frame(src);
+    QVERIFY(flipped != nullptr);
+    QCOMPARE(flipped->raw()->format, int(AV_PIX_FMT_YUV420P));
+    QCOMPARE(int(flipped->raw()->data[0][0]), 108);
+
+    src->linesize[0] *= -1;
+    src->data[0] -= 48 * src->linesize[0];
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
+    src->flags |= AV_FRAME_FLAG_INTERLACED;
+#else
+    src->interlaced_frame = 1;
+#endif
+    const auto interlaced = scaler.to_display_frame(src);
+    QVERIFY(interlaced != nullptr);
+    QCOMPARE(interlaced->raw()->format, int(AV_PIX_FMT_YUV420P));
+    QVERIFY(deinterlacer::is_interlaced(interlaced->raw()));
+}
+
+void render_tests::nv12_screen_and_capture()
+{
+    if (QGuiApplication::platformName() == "offscreen")
+    {
+        QSKIP("此项需要 OpenGL 显示环境，使用 xvfb-run 和 xcb 执行");
+    }
+    video_widget surface;
+    surface.resize(320, 160);
+    surface.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&surface));
+    for (const auto format : {AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P10, AV_PIX_FMT_NV12})
+    {
+        auto frame = std::make_shared<media_frame>();
+        AVFrame *raw = frame->raw();
+        raw->width = 66;
+        raw->height = 50;
+        raw->format = format;
+        raw->colorspace = AVCOL_SPC_BT709;
+        raw->color_range = AVCOL_RANGE_MPEG;
+        QCOMPARE(av_frame_get_buffer(raw, 32), 0);
+        const bool nv12 = format == AV_PIX_FMT_NV12;
+        const int values[] = {nv12 ? 63 : 32, nv12 ? 102 : 240, nv12 ? 240 : 118};
+        for (int i = 0; i < 3; ++i)
+        {
+            const int plane = nv12 && i == 2 ? 1 : i;
+            const int width = i == 0 ? 66 : 33;
+            const int height = i == 0 ? 50 : 25;
+            for (int y = 0; y < height; ++y)
+            {
+                uint8_t *row = raw->data[plane] + y * raw->linesize[plane];
+                if (format == AV_PIX_FMT_YUV420P10)
+                {
+                    std::fill_n(reinterpret_cast<uint16_t *>(row), width, static_cast<uint16_t>(values[i] * 4));
+                }
+                else
+                {
+                    for (int x = 0; x < width; ++x)
+                    {
+                        row[nv12 && i > 0 ? 2 * x + i - 1 : x] = static_cast<uint8_t>(values[i]);
+                    }
+                }
+            }
+        }
+        surface.on_frame_ready(frame);
+        const QColor expected = nv12 ? Qt::red : Qt::blue;
+        const QImage screen = surface.grabFramebuffer();
+        QVERIFY(near_color(screen.pixelColor(screen.rect().center()), expected, 4));
+        const QColor margin = nv12 ? QColor(153, 0, 0) : QColor(0, 0, 153);
+        QVERIFY(near_color(screen.pixelColor(2, screen.height() / 2), margin, 4));
+        const QImage captured = surface.capture_frame();
+        QVERIFY(near_color(captured.pixelColor(captured.rect().center()), expected, 4));
+    }
 }
 
 void render_tests::display_frame_flips_inverted_source()
