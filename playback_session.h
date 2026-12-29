@@ -108,6 +108,8 @@ class playback_session : public QObject
     safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
     safe_queue<std::shared_ptr<media_frame>> video_frames_{16};
     std::shared_ptr<media_frame> pending_video_frame_;
+    std::optional<int64_t> buffered_target_;
+    std::optional<int> pending_seek_serial_;
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
     av_clock clock_;
     demuxer demuxer_;

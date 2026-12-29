@@ -3,6 +3,8 @@
 
 #include <QThread>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <optional>
 #include "av_clock.h"
 #include "deinterlacer.h"
@@ -27,9 +29,10 @@ class video_sync_thread : public QThread
     // 去除隔行画面的梳齿纹，从下一帧起生效。
     void set_deinterlace(bool enabled) { deinterlace_.store(enabled); }
     // 暂停时再显示一帧。
-    void step() { ++pending_steps_; }
+    void step();
+    void clock_changed();
     // 仅在暂停且目标时间戳已预读时复用画面，不移动解复用器。
-    [[nodiscard]] bool try_seek_buffered(double target);
+    [[nodiscard]] std::optional<int64_t> try_seek_buffered(double target);
     // 当前画面的开始时间，跳转后的画面尚未显示时为空。
     [[nodiscard]] std::optional<double> shown_frame_start() const;
     [[nodiscard]] bool finished() const;
@@ -51,17 +54,19 @@ class video_sync_thread : public QThread
     std::atomic<quint64> output_frames_{0};
     std::atomic<quint64> late_frames_{0};
     std::atomic<int> finished_serial_{-1};
+    mutable std::mutex control_;
+    std::condition_variable changed_;
     // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
-    std::atomic<int> shown_serial_{-1};
-    std::atomic<double> shown_start_{0.0};
-    std::atomic<int> pending_steps_{0};
-    std::atomic<int64_t> pending_seek_pts_{AV_NOPTS_VALUE};
+    int shown_serial_ = -1;
+    double shown_start_ = 0.0;
+    int pending_steps_ = 0;
+    int64_t pending_seek_pts_ = AV_NOPTS_VALUE;
     video_scaler scaler_;
     deinterlacer deinterlacer_;
     std::atomic<bool> deinterlace_{true};
     av_clock *clock_ = nullptr;
     AVRational time_base_{0, 1};
-    std::atomic<bool> paused_{false};
+    bool paused_ = false;
     safe_queue<std::shared_ptr<media_frame>> *frame_queue_ = nullptr;
     safe_queue<std::shared_ptr<media_packet>> *packet_queue_ = nullptr;
 

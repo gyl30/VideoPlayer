@@ -32,6 +32,7 @@ class seek_tests : public QObject
     void video_read_ahead();
     void paused_seek_read_ahead();
     void paused_seek_reuses_exact_frame();
+    void buffered_seek_supersedes_pending_delivery();
     void resume_after_blocked_ui_data();
     void resume_after_blocked_ui();
     void all_frames_decoded();
@@ -369,6 +370,37 @@ void seek_tests::paused_seek_reuses_exact_frame()
     QCOMPARE(shown.first(), 5.0);
     session.set_paused(false);
     QTRY_VERIFY(shown.last() > 5.0);
+}
+
+void seek_tests::buffered_seek_supersedes_pending_delivery()
+{
+    QList<double> pictures;
+    QList<double> completed;
+    playback_session session;
+    QVERIFY(session.open(video_only_path_.toStdString(), {}));
+    session.set_paused(true);
+    const double tick = av_q2d(session.media().time_base(session.media().video_index()));
+    connect(&session, &playback_session::frame_ready, this,
+            [&](const std::shared_ptr<media_frame> &frame) { pictures.append(frame->timestamp() * tick); });
+    connect(&session, &playback_session::seek_finished, this, [&](bool success, double time)
+            {
+                QVERIFY(success);
+                completed.append(time);
+            });
+
+    session.seek(2.9);
+    QDeadlineTimer deadline(2000);
+    while ((!session.previous_frame_position().has_value() || session.statistics().video.count == 0) && !deadline.hasExpired())
+    {
+        QTest::qSleep(2);
+    }
+    QVERIFY(!deadline.hasExpired());
+    QVERIFY(pictures.empty());
+    session.seek(3.0);
+    QTRY_VERIFY(!pictures.empty());
+    QTRY_VERIFY(!completed.empty());
+    QCOMPARE(pictures, QList<double>{3.0});
+    QCOMPARE(completed, QList<double>{3.0});
 }
 
 void seek_tests::resume_after_blocked_ui_data()

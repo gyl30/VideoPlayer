@@ -204,8 +204,13 @@ void playback_session::start_threads(const playback_options &options)
         [this](bool success, double position)
         {
             QMetaObject::invokeMethod(this,
-                                      [this, success, position]()
+                                      [this, success, position, serial = video_packets_.serial()]()
                                       {
+                                          if (pending_seek_serial_ != serial)
+                                          {
+                                              return;
+                                          }
+                                          pending_seek_serial_.reset();
                                           if (!success)
                                           {
                                               clock_.set(clock_.get(), -1);
@@ -242,6 +247,12 @@ void playback_session::deliver_video_frame()
     auto frame = std::atomic_exchange(&pending_video_frame_, std::shared_ptr<media_frame>{});
     if (frame->serial() == video_packets_.serial())
     {
+        // 预读命中不更换序号，队列中仍可能有上一次步进尚未显示的画面。
+        if (buffered_target_ && frame->timestamp() < *buffered_target_)
+        {
+            return;
+        }
+        buffered_target_.reset();
         emit frame_ready(std::move(frame));
     }
 }
@@ -307,9 +318,15 @@ void playback_session::set_rate(double rate)
     {
         // 时钟随声音输出切换倍速，避免与尚未播完的旧倍速声音错开。
         audio_backend_->set_playback_rate(rate);
-        return;
     }
-    clock_.set_rate(rate);
+    else
+    {
+        clock_.set_rate(rate);
+    }
+    if (sync_thread_ != nullptr)
+    {
+        sync_thread_->clock_changed();
+    }
 }
 
 void playback_session::set_volume(int percent)
@@ -350,8 +367,10 @@ std::optional<double> playback_session::previous_frame_position() const
 
 void playback_session::seek(double target)
 {
-    if (audio_backend_ == nullptr && sync_thread_ != nullptr && sync_thread_->try_seek_buffered(target))
+    buffered_target_ = audio_backend_ == nullptr && sync_thread_ != nullptr ? sync_thread_->try_seek_buffered(target) : std::nullopt;
+    if (buffered_target_)
     {
+        pending_seek_serial_.reset();
         emit seek_finished(true, target);
         return;
     }
@@ -360,8 +379,13 @@ void playback_session::seek(double target)
         audio_backend_->flush();
     }
     demuxer_.seek(target);
+    pending_seek_serial_ = video_packets_.serial();
     // 停在目标处，由跳转后最先输出的音频或画面重新驱动。
     clock_.set(target, -1);
+    if (sync_thread_ != nullptr)
+    {
+        sync_thread_->clock_changed();
+    }
     // 先中止旧包再腾出帧队列空间，此时新序号的帧可能已经入队。
     const auto discard_old_frames = [](auto &frames, int serial)
     {
