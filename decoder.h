@@ -21,7 +21,8 @@ class decoder
               safe_queue<std::shared_ptr<media_frame>> *frame_queue,
               const std::string &name,
               bool try_hardware_decode = true,
-              AVRational time_base = AVRational{0, 1});
+              AVRational time_base = AVRational{0, 1},
+              AVRational frame_rate = AVRational{0, 1});
 
     // 跳转后等 video 解码到目标再输出音频，避免声音先走、画面被判为落后而丢帧。
     void start_after(const decoder *video) { video_ = video; }
@@ -54,6 +55,7 @@ class decoder
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     AVHWDeviceType hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
     AVRational time_base_{0, 1};
+    AVRational frame_rate_{0, 1};
     // 换流后所用的流，未换过时为 -1。
     int stream_index_ = -1;
     // 以下三项仅用于跳转后丢弃目标之前的声音，单位为 time_base_。

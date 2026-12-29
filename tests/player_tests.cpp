@@ -14,6 +14,11 @@
 #include "video_widget.h"
 
 #ifdef TEST_FFMPEG_FAILURES
+extern "C"
+{
+#include <libavutil/cpu.h>
+}
+
 namespace
 {
 std::atomic<bool> fail_stream_info{false};
@@ -24,6 +29,7 @@ std::atomic<bool> fail_seek{false};
 std::atomic<int> read_error{0};
 std::atomic<bool> fail_audio_device{false};
 int audio_changes = -1;
+thread_local int requested_threads = -1;
 }
 
 extern "C"
@@ -55,6 +61,7 @@ void __wrap_avformat_close_input(AVFormatContext **context)
 
 int __wrap_avcodec_open2(AVCodecContext *context, const AVCodec *codec, AVDictionary **options)
 {
+    requested_threads = context->thread_count;
     if (context->codec_type == fail_codec_type.load())
     {
         return AVERROR(EINVAL);
@@ -111,6 +118,7 @@ class player_tests : public QObject
     void adds_many_paths();
     void window_interaction();
 #ifdef TEST_FFMPEG_FAILURES
+    void software_decode_budget();
     void init_failure_data();
     void init_failure();
     void unsupported_audio_track();
@@ -561,6 +569,31 @@ void player_tests::window_interaction()
 }
 
 #ifdef TEST_FFMPEG_FAILURES
+void player_tests::software_decode_budget()
+{
+    const auto check = [](AVCodecID codec, int width, AVPixelFormat format, AVRational rate, int limit)
+    {
+        AVCodecParameters stream{};
+        stream.codec_type = AVMEDIA_TYPE_VIDEO;
+        stream.codec_id = codec;
+        stream.format = format;
+        stream.width = width;
+        stream.height = width * 9 / 16;
+        stream.sample_aspect_ratio = {1, 1};
+        decoder video;
+        requested_threads = -1;
+        QVERIFY(video.open(&stream, nullptr, nullptr, "Video", false, {1, 1000}, rate));
+        QCOMPARE(requested_threads, std::min(limit, av_cpu_count()));
+    };
+    check(AV_CODEC_ID_H264, 1920, AV_PIX_FMT_YUV420P, {30000, 1001}, 4);
+    check(AV_CODEC_ID_H264, 3840, AV_PIX_FMT_YUV420P, {24, 1}, 6);
+    check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {30, 1}, 8);
+    check(AV_CODEC_ID_H264, 3840, AV_PIX_FMT_YUV420P, {60, 1}, 8);
+    check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {60000, 1001}, 0);
+    check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {0, 1}, 0);
+    check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV444P10LE, {24, 1}, 0);
+}
+
 void player_tests::seek_failure()
 {
     safe_queue<std::shared_ptr<media_packet>> packets(1000);

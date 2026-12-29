@@ -13,6 +13,22 @@ namespace
 {
 constexpr int k_cuda_queue_size = 2;
 
+int software_threads(const AVCodecParameters &stream, AVRational rate)
+{
+    const bool h264 = stream.codec_id == AV_CODEC_ID_H264;
+    const int64_t pixels = static_cast<int64_t>(stream.width) * stream.height;
+    constexpr int k_uhd_pixels = 3840 * 2160;
+    // 帧并行解码会为每个线程保留参考帧。低帧率影片可减少并行度。
+    if ((h264 || stream.codec_id == AV_CODEC_ID_HEVC) && pixels > 0 && pixels <= k_uhd_pixels &&
+        (stream.format == AV_PIX_FMT_YUV420P || stream.format == AV_PIX_FMT_YUV420P10LE) &&
+        rate.num > 0 && rate.den > 0 && rate.num <= 30LL * rate.den)
+    {
+        const int limit = pixels <= 1920 * 1080 ? 4 : (h264 ? 6 : 8);
+        return std::min(limit, av_cpu_count());
+    }
+    return h264 && pixels >= k_uhd_pixels ? std::min(8, av_cpu_count()) : 0;
+}
+
 // 裁掉目标之前的采样，使音频恰好从目标处开始。
 void trim_audio_start(media_frame &frame, int64_t target, int skipped_samples)
 {
@@ -182,12 +198,7 @@ bool decoder::open_codec_context(bool try_hardware)
     }
 
     codec_ctx_->pkt_timebase = time_base_;
-    codec_ctx_->thread_count = 0;
-    if (codec->id == AV_CODEC_ID_H264 && static_cast<int64_t>(codec_ctx_->width) * codec_ctx_->height >= 3840 * 2160)
-    {
-        // 4K 帧并行解码时，每个额外的工作线程还会保留参考帧。
-        codec_ctx_->thread_count = std::min(8, av_cpu_count());
-    }
+    codec_ctx_->thread_count = software_threads(*codec_par_, frame_rate_);
     if (avcodec_open2(codec_ctx_, codec, nullptr) < 0)
     {
         LOG_ERROR("decoder avcodec open2 failed name {}", name_);
@@ -195,7 +206,7 @@ bool decoder::open_codec_context(bool try_hardware)
         return false;
     }
 
-    LOG_INFO("decoder software decode enabled name {}", name_);
+    LOG_INFO("decoder software decode enabled name {} threads {}", name_, codec_ctx_->thread_count);
     return true;
 }
 
@@ -226,12 +237,14 @@ bool decoder::open(const AVCodecParameters *par,
                    safe_queue<std::shared_ptr<media_frame>> *frame_queue,
                    const std::string &name,
                    bool try_hardware_decode,
-                   AVRational time_base)
+                   AVRational time_base,
+                   AVRational frame_rate)
 {
     packet_queue_ = packet_queue;
     frame_queue_ = frame_queue;
     name_ = name;
     time_base_ = time_base;
+    frame_rate_ = frame_rate;
     video_decoder_ = (par != nullptr && par->codec_type == AVMEDIA_TYPE_VIDEO);
 
     if (par == nullptr)

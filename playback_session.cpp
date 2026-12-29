@@ -77,7 +77,8 @@ bool playback_session::open_video(bool hardware_decode)
 {
     const int index = demuxer_.video_index();
     const auto *parameters = demuxer_.codec_par(index);
-    if (!video_decoder_.open(parameters, &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index)))
+    const AVRational rate = demuxer_.frame_rate(index);
+    if (!video_decoder_.open(parameters, &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index), rate))
     {
         LOG_ERROR("failed to open video decoder");
         return false;
@@ -87,7 +88,6 @@ bool playback_session::open_video(bool hardware_decode)
     {
         constexpr int k_video_queue_bytes = 96 * 1024 * 1024;
         int capacity = k_video_queue_bytes / frame_bytes;
-        const AVRational rate = demuxer_.frame_rate(index);
         if (capacity < 16 && rate.num > 0 && rate.den > 0)
         {
             // 大画面最多预读约八分之一秒，低帧率仍保留四帧。
