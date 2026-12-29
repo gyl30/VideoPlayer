@@ -225,6 +225,41 @@ fn refresh_tracks_video_rate_and_paused_scrubbing() {
 }
 
 #[test]
+fn paused_preview_preserves_the_current_video_and_redraws_overlays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("paused.webm");
+    fixture(&video, RED);
+    let mut p = Player::create("paused", tmp.path().to_owned(), vec![video]);
+    wait_for(&mut p, |p| p.session.as_ref().unwrap().picture.is_some());
+    p.dispatch(Action::Pause);
+    p.resize(640, 360);
+    p.preview.fraction = Some(0.2);
+    let first = crate::view::draw(&mut p).unwrap();
+    p.preview.fraction = Some(0.8);
+    let second = crate::view::draw(&mut p).unwrap();
+    assert!(first.rgba != second.rgba);
+    p.preview.fraction = Some(0.2);
+    assert!(first.rgba == crate::view::draw(&mut p).unwrap().rgba);
+
+    p.resize(640, 480);
+    let bars = crate::view::draw(&mut p).unwrap();
+    assert!((135..=155).contains(&bars.rgba[0]));
+    p.fit = 5;
+    assert!(crate::view::draw(&mut p).unwrap().rgba[0] > 210);
+    p.session.as_mut().unwrap().picture = Some(std::sync::Arc::new(crate::engine::Picture {
+        width: 1,
+        height: 1,
+        bgra: crate::engine::Pixels::Owned(vec![255, 0, 0, 255]),
+    }));
+    assert_eq!(
+        &crate::view::draw(&mut p).unwrap().rgba[..4],
+        &[0, 0, 255, 255]
+    );
+    p.dispatch(Action::Leave);
+    assert!(p.preview.backdrop.is_none());
+}
+
+#[test]
 fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("preview.webm");

@@ -55,6 +55,7 @@ impl Worker {
 #[derive(Default)]
 pub struct Preview {
     pub fraction: Option<f64>,
+    pub backdrop: Option<view::Backdrop>,
     worker: Option<Worker>,
     target: Option<u64>,
     cache: VecDeque<(u64, Picture)>,
@@ -63,6 +64,7 @@ pub struct Preview {
 impl Preview {
     pub fn clear(&mut self) {
         self.fraction = None;
+        self.backdrop = None;
         self.target = None;
         if self.worker.as_ref().is_some_and(|w| w.decoding.is_none()) {
             self.worker = None;

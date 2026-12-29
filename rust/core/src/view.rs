@@ -398,9 +398,63 @@ pub fn screenshot(p: &Picture, path: &Path, fit: usize, sideways: bool) -> Resul
     Ok(())
 }
 
+pub(crate) struct Backdrop {
+    picture: std::sync::Weak<Picture>,
+    size: (u32, u32),
+    viewport: f64,
+    fit: usize,
+    pixels: Vec<u8>,
+}
+
+fn media_layer(p: &mut Player) -> Result<(ImageSurface, Canvas)> {
+    let (width, height) = p.size;
+    let viewport = Layout::new(p).viewport_width(p);
+    let picture = p
+        .session
+        .as_ref()
+        .filter(|s| s.paused && p.preview.fraction.is_some() && !p.opts.audio_only && !p.info)
+        .and_then(|s| s.picture.as_ref());
+    if let (Some(pic), Some(layer)) = (picture, &p.preview.backdrop)
+        && layer.picture.as_ptr() == std::sync::Arc::as_ptr(pic)
+        && layer.size == p.size
+        && layer.viewport == viewport
+        && layer.fit == p.fit
+    {
+        let image = ImageSurface::create_for_data(
+            layer.pixels.clone(),
+            Format::Rgb24,
+            width as i32,
+            height as i32,
+            width as i32 * 4,
+        )?;
+        let canvas = Canvas::new(&image)?;
+        return Ok((image, canvas));
+    }
+    p.preview.backdrop = None;
+    let image = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
+    let c = Canvas::new(&image)?;
+    c.cr.save()?;
+    c.cr.rectangle(0., 0., viewport, height as f64);
+    c.cr.clip();
+    c.media(p, viewport, height as f64)?;
+    c.cr.restore()?;
+    if let Some(pic) = picture {
+        image.with_data(|pixels| {
+            p.preview.backdrop = Some(Backdrop {
+                picture: std::sync::Arc::downgrade(pic),
+                size: p.size,
+                viewport,
+                fit: p.fit,
+                pixels: pixels.to_vec(),
+            });
+        })?;
+    }
+    Ok((image, c))
+}
+
 pub fn draw(p: &mut Player) -> Result<Frame> {
     let (width, height) = p.size;
-    let (w, h) = (width as f64, height as f64);
+    let w = width as f64;
     if matches!(p.fit, 0 | 4 | 5)
         && let Some(pic) = p.plain_video()
     {
@@ -412,14 +466,7 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
             return Ok(half_frame(pic));
         }
     }
-    let mut canvas = ImageSurface::create(Format::Rgb24, width as i32, height as i32)?;
-    let c = Canvas::new(&canvas)?;
-    let viewport = Layout::new(p).viewport_width(p);
-    c.cr.save()?;
-    c.cr.rectangle(0., 0., viewport, h);
-    c.cr.clip();
-    c.media(p, viewport, h)?;
-    c.cr.restore()?;
+    let (mut canvas, c) = media_layer(p)?;
     let h = overlay_bottom(p);
     if p.menu.panel != Panel::Closed
         && (p.menu.panel != Panel::List || p.state.controls || p.interaction.over_drawer)

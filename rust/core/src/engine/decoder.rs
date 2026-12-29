@@ -40,6 +40,18 @@ pub(super) fn configure(pipeline: &gst::Element, mode: Decode) {
         "force-sw-decoders",
         mode != Decode::PreferHardware,
     );
+    if mode == Decode::Preview {
+        pipeline.connect("element-setup", false, |args| {
+            let element = args[1].get::<gst::Element>().ok()?;
+            // 预览只取一个关键帧，帧级并行会在每次跳转时预解码后续画面。
+            if element.factory().is_some_and(|f| f.name() == "avdec_h264")
+                && element.has_property_with_type("max-threads", i32::static_type())
+            {
+                element.set_property("max-threads", 1i32);
+            }
+            None
+        });
+    }
     if mode != Decode::PreferHardware {
         return;
     }
