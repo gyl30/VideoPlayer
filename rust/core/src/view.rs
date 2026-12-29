@@ -14,6 +14,7 @@ mod toolbar_popup;
 #[cfg(target_os = "linux")]
 pub(crate) use toolbar_popup::ToolbarPopup;
 mod playlist;
+mod quarter;
 pub(crate) use list_bar::ListBarState;
 mod title;
 use crate::{Frame, Player, engine::Picture, menu::Panel, player::clock};
@@ -324,6 +325,11 @@ impl Canvas {
             }
             self.paint(&bg, w, h, w, h)?;
             self.cr.restore()?;
+        }
+        if self.cr.matrix() == cairo::Matrix::identity()
+            && let Some(small) = quarter::for_target(pic, w, h, tw, th)
+        {
+            return self.paint(&small, w, h, tw, th);
         }
         self.paint(pic, w, h, tw, th)
     }
