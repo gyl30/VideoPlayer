@@ -147,7 +147,13 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
         if name != "cpp":
             row["decoder"] = detect(folder, name)
         row["stage"] = "drag"
-        row.update(measure_drag(win, position, cpu))
+        matched = row.get("matched_drag", False)
+        row.update(measure_drag(win, position, cpu, matched=matched))
+        if matched:
+            sleep(.1)
+            check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "拖动后未保持暂停")
+            check(frame_id(win) == row["drag_frame"] and abs(position() - row["drag_target_us"]) < 1_000,
+                  "拖动后画面或位置未稳定在目标帧")
         row["stage"] = "idle"
         player.Stop()
         state("Stopped")
@@ -173,7 +179,7 @@ def run(args):
     configure_desktop(root, nvidia=args.nvidia)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     clip = root / "frames.mkv"
-    fixture(clip, 60, args.height, h264=True)
+    fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1)
     bus, screen = dbus.SessionBus(), display.Display()
     order = random.Random(487)
     failed = False
@@ -184,7 +190,8 @@ def run(args):
                 folder = root / f"{i}-{name}"
                 folder.mkdir(mode=0o700)
                 exe = args.cpp if name == "cpp" else args.bin_dir / f"player-{name}"
-                row = dict(name=name, height=args.height, hardware=args.hardware, trial=i)
+                row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
+                           matched_drag=args.matched_drag)
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia)
                 except Exception as error:
@@ -200,6 +207,7 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", type=Path, default=Path("target/release"))
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
+    parser.add_argument("--matched-drag", action="store_true", help="用两秒关键帧间隔，严格核对拖动到第五秒的第 300 帧")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")

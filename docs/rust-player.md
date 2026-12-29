@@ -274,6 +274,16 @@ done
 - `cpu_pct` 和 `rss_mib` 包括播放器的子进程。RSS 求和可能重复计算共享页。单核满载按 100% 计，`paused_pct` 和 `idle_pct` 分别在暂停跳转和停止播放 300 毫秒后测一秒。桌面合成器不计入。
 - `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
 
+### 对照拖动到同一帧
+
+`--matched-drag` 把样片的关键帧间隔改为两秒，将进度条从第七秒拖到第五秒。第五秒恰好位于进度条正中，两个播放器都能选中。脚本要求 MPRIS 位置误差小于 1 毫秒，画面必须是从零起算的第 300 帧。第七秒和第五秒距各自上一个关键帧都是 60 帧。
+
+```sh
+python3 scripts/benchmark-frontends.py --players cpp slint --height 2160 --matched-drag
+```
+
+原测试仍拖到第三秒。在 904 像素宽的进度条上，Slint 实际选中 2.997787 秒，C++ 选中 3 秒，两者落在关键帧的两侧。比较前端拖动延迟时请使用同一模式，检查 `drag_position_us` 和 `drag_frame`。
+
 ### NVIDIA 图形渲染
 
 加 `--nvidia` 可在隔离的 Cage 和 Xwayland 会话中使用显卡。另需 Cage、Xwayland、xauth、mcookie、glxinfo 和 nvidia-smi。脚本先检查 GLX 的渲染设备，再检查播放器进程是否持有 NVIDIA 图形上下文。仅有视频解码上下文时，脚本会在 `graphics` 阶段报告失败。使用 tiny-skia 的 iced 仍可用默认脚本测试。

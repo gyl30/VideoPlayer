@@ -7,7 +7,7 @@ from Xlib.ext import xtest
 from benchmark_video import WINDOW, frame_id
 
 
-def measure_drag(window, position, cpu):
+def measure_drag(window, position, cpu, *, matched=False):
     box = window.get_geometry()
     origin = box.root.translate_coords(window, 0, 0)
     before = position()
@@ -20,7 +20,12 @@ def measure_drag(window, position, cpu):
         xtest.fake_input(window, X.MotionNotify, x=origin.x + x, y=origin.y + box.height - from_bottom)
         window.display.flush()
 
-    moves, target = 60, 3_000_000
+    moves = 60
+    seconds = 5 if matched else 3
+    target = seconds * 1_000_000
+    target_frame = seconds * 60
+    frame_tolerance = 0 if matched else 1
+    position_tolerance = 1_000 if matched else 100_000
     move(.7)
     sleep(.05)
     initial_cpu = cpu()
@@ -30,7 +35,7 @@ def measure_drag(window, position, cpu):
     try:
         for i in range(1, moves + 1):
             sleep(max(0, started + i / moves - monotonic()))
-            move(.7 - .4 * i / moves)
+            move((7 + (seconds - 7) * i / moves) / 10)
         sleep(.05)
         during = position()
     finally:
@@ -43,11 +48,11 @@ def measure_drag(window, position, cpu):
     while response is None or visible is None:
         if response is None:
             after = position()
-            if abs(after - target) < 100_000:
+            if abs(after - target) < position_tolerance:
                 response = monotonic() - released
         if visible is None:
             frame = frame_id(window)
-            if frame is not None and abs(frame - 3 * 60) <= 1:
+            if frame is not None and abs(frame - target_frame) <= frame_tolerance:
                 visible = monotonic() - released
         if monotonic() - released > 3:
             raise RuntimeError(f"拖动后跳转超时，实际 {after} µs，帧号 {frame}")
