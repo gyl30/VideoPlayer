@@ -8,6 +8,7 @@ import random
 import runpy
 import subprocess as sp
 import sys
+import xml.etree.ElementTree as ET
 from time import monotonic, sleep
 
 import dbus
@@ -17,7 +18,7 @@ from Xlib.error import BadDrawable
 
 from benchmark_decoder import detect, prepare
 from benchmark_drag import measure_drag
-from benchmark_video import (FULL, WINDOW, configure_desktop, fixture,
+from benchmark_video import (WINDOW, configure_desktop, fixture,
                              frame_id, isolated_session, sample_frames)
 
 PLAYERS = "cpp gpui gtk4 egui slint iced dioxus tauri makepad floem xilem".split()
@@ -70,10 +71,20 @@ def find_window(screen, pid, name, size):
     return wait(locate)
 
 
-def measure(row, folder, exe, clip, bus, screen):
+def graphics_memory(pid):
+    devices = ET.fromstring(sp.check_output(["nvidia-smi", "-q", "-x"], timeout=5))
+    for gpu in devices.findall("gpu"):
+        for proc in gpu.findall("processes/process_info"):
+            if proc.findtext("pid") == str(pid) and "G" in proc.findtext("type", ""):
+                return dict(model=gpu.findtext("product_name"), memory=proc.findtext("used_memory"))
+    raise RuntimeError(f"未检测到播放器进程 {pid} 的 NVIDIA 图形上下文")
+
+
+def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
     name = row["name"]
     env = prepare(folder, name, row["hardware"])
-    if name == "gpui":
+    full = (screen.screen().width_in_pixels, screen.screen().height_in_pixels)
+    if name == "gpui" and not nvidia:
         env["VK_ICD_FILENAMES"] = "/dev/null"
     service = common["SERVICE"] + ("" if name == "cpp" else "_" + name)
     check(not bus.name_has_owner(service), f"{service} 已被占用")
@@ -102,7 +113,7 @@ def measure(row, folder, exe, clip, bus, screen):
         def fullscreen(enabled):
             props.Set(ROOT, "Fullscreen", dbus.Boolean(enabled))
             wait(lambda: bool(props.Get(ROOT, "Fullscreen")) == enabled)
-            return find_window(screen, app.pid, name, FULL if enabled else WINDOW)
+            return find_window(screen, app.pid, name, full if enabled else WINDOW)
 
         row["stage"] = "window"
         state("Playing")
@@ -111,8 +122,12 @@ def measure(row, folder, exe, clip, bus, screen):
         tree = [process, *process.children(recursive=True)]
         row["processes"] = len(tree)
         row["rss_mib"] = round(sum(p.memory_info().rss for p in tree) / 2**20, 1)
+        if nvidia:
+            row["stage"] = "graphics"
+            row["nvidia"] = graphics_memory(app.pid)
+        row["full_size"] = full
         row["stage"] = "fullscreen"
-        row["full"] = playback(fullscreen(True), FULL, cpu)
+        row["full"] = playback(fullscreen(True), full, cpu)
         player.Pause()
         state("Paused")
         win = fullscreen(False)
@@ -150,14 +165,15 @@ def measure(row, folder, exe, clip, bus, screen):
 
 def run(args):
     root = args.isolated
-    configure_desktop(root)
+    configure_desktop(root, nvidia=args.nvidia)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     clip = root / "frames.mkv"
     fixture(clip, 60, args.height, h264=True)
     bus, screen = dbus.SessionBus(), display.Display()
     order = random.Random(487)
     failed = False
-    with child(root / "wm.log", "compiz", "--sm-disable", "core", "composite", "opengl", "place"):
+    plugins = [] if args.nvidia else ["composite", "opengl"]
+    with child(root / "wm.log", "compiz", "--sm-disable", "core", *plugins, "place"):
         sleep(.8)
         for i in range(0, args.rounds + 1):
             for name in order.sample(args.players, len(args.players)):
@@ -166,7 +182,7 @@ def run(args):
                 exe = args.cpp if name == "cpp" else args.bin_dir / f"player-{name}"
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i)
                 try:
-                    measure(row, folder, exe, clip, bus, screen)
+                    measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia)
                 except Exception as error:
                     row["error"] = str(error)
                     failed = True
@@ -181,6 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
     parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -189,5 +206,5 @@ if __name__ == "__main__":
     if args.rounds < 0:
         parser.error("轮数不能为负数")
     if not args.isolated:
-        sys.exit(isolated_session("vp-frontends-"))
+        sys.exit(isolated_session("vp-frontends-", nvidia=args.nvidia))
     sys.exit(run(args))

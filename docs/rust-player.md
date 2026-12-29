@@ -259,6 +259,19 @@ done
 - `cpu_pct` 和 `rss_mib` 包括播放器的子进程。RSS 求和可能重复计算共享页。单核满载按 100% 计，`paused_pct` 和 `idle_pct` 分别在暂停跳转和停止播放 300 毫秒后测一秒。桌面合成器不计入。
 - `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
 
+### NVIDIA 图形渲染
+
+加 `--nvidia` 可在隔离的 Cage 和 Xwayland 会话中使用显卡。另需 Cage、Xwayland、xauth、mcookie、glxinfo 和 nvidia-smi。脚本先检查 GLX 的渲染设备，再检查播放器进程是否持有 NVIDIA 图形上下文。仅有视频解码上下文时，脚本会在 `graphics` 阶段报告失败。使用 tiny-skia 的 iced 仍可用默认脚本测试。
+
+```sh
+python3 scripts/benchmark-frontends.py --nvidia --height 2160 --players cpp slint gtk4 egui gpui
+python3 scripts/benchmark-frontends.py --nvidia --hardware --height 2160 --players cpp slint
+```
+
+`--hardware` 单独控制解码偏好。`nvidia.memory` 是窗口阶段结束时驱动报告的进程显存，可能包含解码缓冲。`full_size` 是实际虚拟全屏尺寸。无显示器的 Cage 在本机提供 1280×720 输出，无法由此判断物理 4K 屏幕的呈现性能。
+
+两种脚本模式都报告 `p95_ms` 和 `p99_ms`，按相邻两次观测到换帧的时间差计算。采样开始和结束处不完整的间隔仅用于 `max_gap_ms`。`skipped` 统计源帧号推进时未在窗口采样中看到的中间帧，包含采样遗漏。约 1.3 秒的单轮采样通常不足 100 个间隔，P99 经常等于该轮最长的完整间隔。
+
 ## 离线解码与渲染基准
 
 下列命令生成 180 帧无音轨的 1080p VP8 测试视频。需要安装 GStreamer 工具和 VP8 编码插件。

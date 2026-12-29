@@ -13,21 +13,32 @@ WINDOW = (1080, 680)
 FULL = (1200, 800)
 
 
-def isolated_session(prefix):
+def isolated_session(prefix, *, nvidia=False):
     root = Path(tempfile.mkdtemp(prefix=prefix))
     print(f"测试记录位于 {root}", file=sys.stderr)
     config = root / "bus.conf"
     lines = Path("/usr/share/dbus-1/session.conf").read_text().splitlines()
     config.write_text("\n".join(line for line in lines if "<standard_session_servicedirs" not in line))
-    return sp.call(["xvfb-run", "-a", "-s", f"-screen 0 {FULL[0]}x{FULL[1]}x24", "dbus-run-session",
-                    f"--config-file={config}", "--", sys.executable, "-B", sys.argv[0],
-                    "--isolated", root, *sys.argv[1:]])
+    command = [sys.executable, "-B", sys.argv[0], "--isolated", root, *sys.argv[1:]]
+    bus = ["dbus-run-session", f"--config-file={config}", "--"]
+    if nvidia:
+        env = os.environ | dict(XDG_RUNTIME_DIR=str(root), XDG_CONFIG_HOME=str(root / "config"),
+                                XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"),
+                                WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="gles2")
+        for key in ("DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DISPLAY", "XAUTHORITY", "LIBGL_ALWAYS_SOFTWARE"):
+            env.pop(key, None)
+        launch = Path(__file__).with_name("benchmark-xwayland.sh")
+        code = sp.call([*bus, "cage", "-d", "--", "bash", launch, root, *command], env=env)
+        status = root / "exit-status"
+        return code or (int(status.read_text()) if status.exists() else 1)
+    return sp.call(["xvfb-run", "-a", "-s", f"-screen 0 {FULL[0]}x{FULL[1]}x24", *bus, *command])
 
 
-def configure_desktop(root):
+def configure_desktop(root, *, nvidia=False):
     os.environ.update(XDG_RUNTIME_DIR=str(root), XDG_CACHE_HOME=str(root / "cache"),
-                      XDG_DATA_HOME=str(root / "data"), GDK_BACKEND="x11", GSK_RENDERER="cairo",
-                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
+                      XDG_DATA_HOME=str(root / "data"), GDK_BACKEND="x11")
+    if not nvidia:
+        os.environ.update(GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
 
 
@@ -69,6 +80,7 @@ def sample_frames(window, size, first, seconds, fps, *, screenshot=None):
     start = previous = monotonic()
     last = first
     changes = samples = 0
+    intervals = []
     longest = 0.
     while monotonic() - start < seconds:
         value = frame_id(window, size)
@@ -80,6 +92,8 @@ def sample_frames(window, size, first, seconds, fps, *, screenshot=None):
         if value != last:
             now = monotonic()
             longest = max(longest, now - previous)
+            if changes:
+                intervals.append(now - previous)
             previous = now
             changes += 1
             last = value
@@ -88,5 +102,12 @@ def sample_frames(window, size, first, seconds, fps, *, screenshot=None):
     elapsed = end - start
     if samples <= 2 * fps * elapsed:
         raise RuntimeError(f"采样速度不足，{elapsed:.2f} 秒内仅 {samples} 次")
+    intervals.sort()
+
+    def percentile(p):
+        if intervals:
+            return round(intervals[(len(intervals) * p - 1) // 100] * 1000, 2)
+
     return dict(changes=changes, advanced=last - first, samples=samples, elapsed=elapsed,
+                skipped=last - first - changes, p95_ms=percentile(95), p99_ms=percentile(99),
                 max_gap_ms=round(1000 * max(longest, end - previous)))
