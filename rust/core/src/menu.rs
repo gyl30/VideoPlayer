@@ -721,12 +721,13 @@ impl Player {
                 self.toast("下次打开媒体时应用解码设置")
             }
             ToggleAudio => {
-                self.opts.audio_only = !self.opts.audio_only;
+                let enabled = !self.opts.audio_only;
                 if let Some(s) = &mut self.session
-                    && let Err(e) = s.set_audio_only(self.opts.audio_only, self.lib.rate())
+                    && let Err(e) = s.set_audio_only(enabled, self.lib.rate())
                 {
-                    self.toast(e.to_string());
+                    return self.toast(e.to_string());
                 }
+                self.opts.audio_only = enabled;
                 self.preview.clear()
             }
             Deinterlace => {

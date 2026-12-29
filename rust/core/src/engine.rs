@@ -233,6 +233,20 @@ fn video_caps(display: bool) -> gst::Caps {
     }
 }
 
+fn set_video_output(sink: &gst_app::AppSink, display: bool) -> Result<()> {
+    let caps = video_caps(display);
+    sink.set_caps(Some(&caps));
+    if !sink.send_event(gst::event::Reconfigure::new())
+        && display
+        && let Some(current) = sink.static_pad("sink").and_then(|pad| pad.current_caps())
+        && !current.can_intersect(&caps)
+    {
+        sink.set_caps(Some(&video_caps(false)));
+        anyhow::bail!("无法恢复视频格式，已保留仅音频模式");
+    }
+    Ok(())
+}
+
 impl Session {
     pub fn open(
         path: PathBuf,
@@ -631,15 +645,18 @@ impl Session {
     }
 
     pub fn set_audio_only(&mut self, enabled: bool, speed: f64) -> Result<()> {
-        self.audio_only = enabled;
-        self.sink.set_caps(Some(&video_caps(!enabled)));
-        self.sink.send_event(gst::event::Reconfigure::new());
+        set_video_output(&self.sink, !enabled)?;
         if enabled {
             self.picture = None;
             self.original = None;
-        } else if self.paused && self.has_video() {
-            self.seek(self.position, speed)?;
+        } else if self.paused
+            && self.has_video()
+            && let Err(error) = self.seek(self.position, speed)
+        {
+            set_video_output(&self.sink, false)?;
+            return Err(error);
         }
+        self.audio_only = enabled;
         Ok(())
     }
 
@@ -685,6 +702,25 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_video_format_keeps_the_audio_stream_usable() {
+        gst::init().unwrap();
+        let sink = gst_app::AppSink::builder().caps(&video_caps(false)).build();
+        let pad = sink.static_pad("sink").unwrap();
+        pad.set_active(true).unwrap();
+        for (format, supported) in [("NV12", false), ("BGRA", true)] {
+            let caps = gst::Caps::builder("video/x-raw")
+                .field("format", format)
+                .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+                .build();
+            pad.store_sticky_event(&gst::event::Caps::new(&caps))
+                .unwrap();
+            assert_eq!(set_video_output(&sink, true).is_ok(), supported);
+            assert!(sink.caps().unwrap().can_intersect(&caps));
+        }
+        pad.set_active(false).unwrap();
+    }
 
     #[test]
     fn hdr_to_sdr_matches_reference_levels() {
