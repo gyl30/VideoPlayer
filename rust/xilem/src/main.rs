@@ -9,7 +9,7 @@ use player_core::{Control, Frame, Player, ui};
 use window::WindowInput;
 use xilem::{
     Blob, Color, ImageFormat, WidgetView, WindowOptions, Xilem,
-    core::fork,
+    core::{MessageResult, fork, map_message},
     dpi::LogicalSize,
     masonry::{
         peniko::{ImageAlphaType, ImageBrush, ImageData, ImageQuality},
@@ -36,6 +36,9 @@ struct App {
     seek: ImageData,
     track: track::SeekTrack,
     input: Rc<RefCell<WindowInput>>,
+    rendered: ui::State,
+    geometry: (f64, f64, f64),
+    tooltip: &'static str,
 }
 
 fn pixels(frame: Frame) -> ImageData {
@@ -49,7 +52,7 @@ fn pixels(frame: Frame) -> ImageData {
 }
 
 impl App {
-    fn update(&mut self) {
+    fn update(&mut self) -> bool {
         let mut input = self.input.borrow_mut();
         input.dispatch(&mut self.player);
         let visual = input.events.chrome.visual;
@@ -75,7 +78,9 @@ impl App {
         if input.wayland && self.player.state().on_top {
             self.player.on_top_failed();
         }
+        let mut changed = false;
         if let Some(frame) = self.player.frame() {
+            changed = true;
             self.frame = pixels(frame);
         }
         let state = self.player.state();
@@ -93,6 +98,7 @@ impl App {
                     .update(state, input.viewport.width as u32, visual.window)
         {
             self.caption = pixels(frame);
+            changed = true;
         }
         let width =
             (input.viewport.inner_width() as u32).saturating_sub(2 * ui::layout::TIME_GUTTER);
@@ -100,7 +106,12 @@ impl App {
             && let Some(frame) = self.track.update(width, state)
         {
             self.seek = pixels(frame);
+            changed = true;
         }
+        changed
+            || state != &self.rendered
+            || self.geometry != (view.width, view.height, input.scale)
+            || self.tooltip != visual.tooltip()
     }
 }
 
@@ -306,6 +317,7 @@ fn caption(app: &App) -> impl WidgetView<App> + use<> {
 }
 
 fn view(app: &mut App) -> impl WidgetView<App> + use<> {
+    app.rendered.clone_from(app.player.state());
     let state = app.player.state();
     let bottom = if state.controls && !state.fullscreen {
         ui::layout::BAR_HEIGHT as f64
@@ -313,6 +325,7 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
         0.
     };
     let input = app.input.borrow();
+    app.geometry = (input.viewport.width, input.viewport.height, input.scale);
     let mut brush = ImageBrush::new(app.frame.clone());
     if input.scale == 1.
         && input.viewport.inner_width() == f64::from(app.frame.width)
@@ -326,6 +339,7 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
     let panel = state.controls.then(|| controls(app));
     let video = zstack((picture, panel)).alignment(UnitPoint::BOTTOM);
     let tip = input.events.chrome.visual.tooltip();
+    app.tooltip = tip;
     let hint = (!state.fullscreen && !tip.is_empty()).then(|| {
         sized_box(
             label(tip)
@@ -352,24 +366,29 @@ fn view(app: &mut App) -> impl WidgetView<App> + use<> {
         })
         .prop(Background::Color(rgb(frame.color)));
     let bar = (!state.fullscreen).then(|| caption(app));
+    let tick = task(
+        |proxy| async move {
+            loop {
+                let (reply, interval) = xilem::tokio::sync::oneshot::channel();
+                if proxy.message(reply).is_err() {
+                    break;
+                }
+                let Ok(delay) = interval.await else { break };
+                xilem::tokio::time::sleep(delay).await;
+            }
+        },
+        |app: &mut App, reply: xilem::tokio::sync::oneshot::Sender<Duration>| {
+            let changed = app.update();
+            let _ = reply.send(app.player.refresh_interval());
+            changed
+        },
+    );
     fork(
         flex_col((bar, video.flex(1.))).gap(0.px()),
-        task(
-            |proxy| async move {
-                loop {
-                    let (reply, interval) = xilem::tokio::sync::oneshot::channel();
-                    if proxy.message(reply).is_err() {
-                        break;
-                    }
-                    let Ok(delay) = interval.await else { break };
-                    xilem::tokio::time::sleep(delay).await;
-                }
-            },
-            |app: &mut App, reply: xilem::tokio::sync::oneshot::Sender<Duration>| {
-                app.update();
-                let _ = reply.send(app.player.refresh_interval());
-            },
-        ),
+        map_message(tick, |_, result| match result {
+            MessageResult::Action(false) => MessageResult::Nop,
+            other => other.map(|_| ()),
+        }),
     )
 }
 
@@ -389,6 +408,9 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         seek: blank,
         track: Default::default(),
         input: input.clone(),
+        rendered: Default::default(),
+        geometry: Default::default(),
+        tooltip: "",
     };
     let options = WindowOptions::new(app.player.state().window_title())
         .with_decorations(false)
