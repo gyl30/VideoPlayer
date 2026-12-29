@@ -13,6 +13,7 @@ from time import monotonic, sleep
 import dbus
 import psutil
 from Xlib import display
+from Xlib.error import BadDrawable
 
 from benchmark_decoder import detect, prepare
 from benchmark_drag import measure_drag
@@ -58,7 +59,11 @@ def find_window(screen, pid, name, size):
         ids = sp.run(["xdotool", "search", "--onlyvisible", *match], capture_output=True).stdout
         for xid in ids.split():
             window = screen.create_resource_object("window", int(xid))
-            box = window.get_geometry()
+            try:
+                box = window.get_geometry()
+            except BadDrawable:
+                # Floem 退出全屏时，单独的全屏窗口可能刚好在查找后销毁。
+                continue
             if (box.width, box.height) == size:
                 return window
 
