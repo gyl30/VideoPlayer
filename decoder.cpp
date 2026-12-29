@@ -141,12 +141,6 @@ bool decoder::open_codec_context(bool try_hardware)
             hw_pix_fmt_ = config->pix_fmt;
             hw_device_type_ = config->device_type;
             context->pkt_timebase = time_base_;
-            const bool direct = config->pix_fmt == AV_PIX_FMT_CUDA && cuda_output_.load();
-            if (direct)
-            {
-                // 排队、同步和显示中的画面都要占用 NVDEC 表面，直到最后一个引用释放。
-                context->extra_hw_frames = k_cuda_queue_size;
-            }
             context->opaque = this;
             context->get_format = get_hw_format;
             context->hw_device_ctx = av_buffer_ref(device_ctx);
