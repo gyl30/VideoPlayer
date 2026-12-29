@@ -135,10 +135,6 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
     decoder->thread_count = k_decoder_threads;
     decoder->max_pixels = 4096 * 2304;
     decoder->err_recognition = AV_EF_EXPLODE;
-    if (avcodec_open2(decoder, codec_->codec, nullptr) < 0)
-    {
-        return {};
-    }
 
     media_packet input;
     media_frame frame;
@@ -169,10 +165,14 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
                     return {};
                 }
             }
+            if (video_packets == 1 && avcodec_open2(decoder, codec_->codec, nullptr) < 0)
+            {
+                return {};
+            }
             drain = packet->pts == target_pts;
             decoder->skip_frame = drain || packet->pts == AV_NOPTS_VALUE ? AVDISCARD_DEFAULT : AVDISCARD_NONREF;
         }
-        else if (result != AVERROR_EOF)
+        else if (result != AVERROR_EOF || video_packets == 0)
         {
             return {};
         }
