@@ -268,7 +268,7 @@ struct Canvas {
     layout: pango::Layout,
 }
 impl Canvas {
-    fn new(canvas: &ImageSurface) -> Result<Self> {
+    fn new(canvas: &impl AsRef<cairo::Surface>) -> Result<Self> {
         let cr = Context::new(canvas)?;
         let layout = create_layout(&cr);
         layout.set_ellipsize(pango::EllipsizeMode::End);
@@ -460,7 +460,6 @@ fn media_layer(p: &mut Player) -> Result<(ImageSurface, Canvas)> {
 
 pub fn draw(p: &mut Player) -> Result<Frame> {
     let (width, height) = p.size;
-    let w = width as f64;
     if matches!(p.fit, 0 | 4 | 5)
         && let Some(pic) = p.plain_video()
     {
@@ -473,7 +472,6 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
         }
     }
     let (mut canvas, c) = media_layer(p)?;
-    let h = overlay_bottom(p);
     if p.menu.panel != Panel::Closed
         && (p.menu.panel != Panel::List || p.state.controls || p.interaction.over_drawer)
     {
@@ -484,6 +482,17 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     } else if let Some(menu) = &p.interaction.closing {
         c.menu(p, menu)?;
     }
+    draw_hints(&c, p)?;
+    if let Some(browser) = &p.browser {
+        c.browser(browser, &p.state.theme, p.size)?;
+    }
+    drop(c);
+    Ok(frame(width, height, &canvas.data()?))
+}
+
+fn draw_hints(c: &Canvas, p: &Player) -> Result<()> {
+    let w = f64::from(p.size.0);
+    let h = overlay_bottom(p);
     if let Some(fraction) = p.preview.fraction {
         c.preview(p, w, h, fraction)?;
     }
@@ -516,11 +525,55 @@ pub fn draw(p: &mut Player) -> Result<Frame> {
     if p.interaction.volume_hint.is_some() {
         c.volume_hint(p, w)?;
     }
-    if let Some(browser) = &p.browser {
-        c.browser(browser, &p.state.theme, p.size)?;
+    Ok(())
+}
+
+pub(crate) fn overlay(p: &Player) -> Result<Option<crate::Overlay>> {
+    let (w, h) = (f64::from(p.size.0), f64::from(p.size.1));
+    let recording = cairo::RecordingSurface::create(
+        cairo::Content::ColorAlpha,
+        Some(cairo::Rectangle::new(0., 0., w, h)),
+    )?;
+    let c = Canvas::new(&recording)?;
+    if p.info
+        && let Some(s) = &p.session
+    {
+        c.info(p, s, w, h)?;
     }
+    draw_hints(&c, p)?;
     drop(c);
-    Ok(frame(width, height, &canvas.data()?))
+
+    let (x, y, width, height) = recording.ink_extents();
+    let left = x.floor().max(0.);
+    let top = y.floor().max(0.);
+    let width = ((x + width).ceil().min(w) - left) as u32;
+    let height = ((y + height).ceil().min(h) - top) as u32;
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let mut image = ImageSurface::create(Format::ARgb32, width as i32, height as i32)?;
+    let cr = Context::new(&image)?;
+    cr.set_source_surface(&recording, -left, -top)?;
+    cr.paint()?;
+    drop(cr);
+    let premultiplied_rgba = image
+        .data()?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&pixel| {
+            let [a, r, g, b] = u32::from_ne_bytes(pixel).to_be_bytes();
+            [r, g, b, a]
+        })
+        .collect::<Vec<_>>()
+        .into_flattened();
+    Ok(Some(crate::Overlay {
+        origin: [left as u32, top as u32],
+        viewport: p.size.into(),
+        width,
+        height,
+        premultiplied_rgba,
+    }))
 }
 
 fn half_frame(pic: &Picture) -> Frame {

@@ -21,6 +21,9 @@ slint::slint! {
         in property <color> selected;
         in property <color> row;
     }
+    export struct VideoOverlay {
+        source: image, left: float, top: float, width: float, height: float,
+    }
     export struct ButtonData {
         label: string, icon: image, text: string, height: int, active: bool,
         focused: bool, selected: bool, left: int, size: int, icon-size: int,
@@ -171,6 +174,7 @@ slint::slint! {
         in property <color> frame-color;
         background: root.frame-color;
         in property <image> picture;
+        in property <VideoOverlay> overlay;
         in property <string> elapsed;
         in property <string> duration;
         in property <[ButtonData]> buttons;
@@ -203,6 +207,14 @@ slint::slint! {
             image-fit: fill;
             accessible-role: image;
             accessible-label: root.description;
+        }
+        if root.overlay.width > 0: Image {
+            x: screen.x + root.overlay.left * screen.width;
+            y: screen.y + root.overlay.top * screen.height;
+            width: root.overlay.width * screen.width;
+            height: root.overlay.height * screen.height;
+            source: root.overlay.source;
+            image-fit: fill;
         }
         if !root.full && root.title-tip != "": Rectangle {
             x: root.title-left ? 8px : parent.width - self.width - 8px;

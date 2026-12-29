@@ -20,6 +20,11 @@ bench = runpy.run_path(str(Path(__file__).with_name("benchmark-frontends.py")))
 child, wait, check, PLAYER = (bench[k] for k in ("child", "wait", "check", "PLAYER"))
 SERVICE = bench["common"]["SERVICE"] + "_slint"
 RESIZED = (1091, 635)
+OVERLAYS = {
+    "info": (12, 56, 440, 215),
+    "volume": (16, 16, 175, 54),
+    "preview": (435, 430, 645, 548),
+}
 BARS = (
     ("e02020", "e0e020", "20e020", "eeeeee", "111111", "20e0e0", "e020e0", "2020e0"),
     ("78a4b8", "a19987", "d49a68", "8299a5", "dbc3ce", "a68cae", "88af91", "dfc5a3"),
@@ -81,10 +86,24 @@ def capture(args, bus, screen, backend, exe):
             return difference(image, images["paused"], (20, 60, 420, 260))
 
         xdo("key", "ctrl+i")
-        overlay = wait(lambda: shot(win), lambda image: changed(image) > 10)
-        check(difference(overlay, images["paused"], (550, 60, 1020, 580)) <= 5, "浮层外画面异常")
+        images["info"] = wait(lambda: shot(win), lambda image: changed(image) > 10)
+        check(difference(images["info"], images["paused"], (550, 60, 1020, 580)) <= 5, "浮层外画面异常")
         xdo("key", "ctrl+i")
         images["restored"] = wait(lambda: shot(win), lambda image: changed(image) < 1)
+
+        def capture_hint(name, background):
+            rect = OVERLAYS[name]
+
+            def delta(image):
+                return difference(image, background, rect)
+
+            images[name] = wait(lambda: shot(win, background.size), lambda image: delta(image) > 15)
+            xdo("mousemove", 1150, 40)
+            wait(lambda: shot(win, background.size), lambda image: delta(image) < 1)
+
+        decoder = detect(folder, "slint")
+        xdo("mousemove", "--window", win.id, 540, 598)
+        capture_hint("preview", images["paused"])
         xdo("windowsize", win.id, *RESIZED)
         for name, size in [("resized", RESIZED), ("fullscreen", full), ("windowed", RESIZED)]:
             if name != "resized":
@@ -92,11 +111,13 @@ def capture(args, bus, screen, backend, exe):
             win = bench["find_window"](screen, app.pid, "slint", size)
             sleep(.3)
             images[name] = shot(win, size)
+            if name == "fullscreen":
+                xdo("key", "Down")
+                capture_hint("volume", images[name])
         dbus.Interface(obj, bench["ROOT"]).Quit()
         check(app.wait(timeout=5) == 0, f"{backend} 退出失败")
     for name, image in images.items():
         image.save(folder / f"{name}.png")
-    decoder = detect(folder, "slint")
     print(backend, decoder)
     if args.hardware:
         check(decoder == "nvh264dec", "未使用 NVDEC")
@@ -119,6 +140,11 @@ def run(args):
         before = capture(args, bus, screen, "software", args.reference or args.exe)
         after = capture(args, bus, screen, "femtovg", args.exe)
     for name, image in after.items():
+        if name in OVERLAYS:
+            delta = difference(image, before[name], OVERLAYS[name])
+            print(f"{name} 浮层通道平均误差最大值 {delta:.2f}")
+            check(delta <= 5, f"{name} 浮层不符")
+            continue
         fullscreen = name == "fullscreen"
         area, edge = regions(image, fullscreen)
         delta = difference(image, before[name], area)

@@ -199,7 +199,9 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 GStreamer 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。默认构建的硬解帧仍需经过系统内存。
 
-需要 HDR 色调映射、旋转或软件叠层时会使用共享画布。视频纹理初始化或绘制失败后，当前窗口退回软件合成。可以用以下命令查看首次使用的纹理格式和尺寸，或强制整个窗口使用软件渲染。硬件解码仍由播放器设置控制。
+媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览、HDR 色调映射和旋转仍使用共享画布。
+
+视频纹理初始化或绘制失败后，当前窗口退回软件合成。可以用以下命令查看首次使用的纹理格式和尺寸，或强制整个窗口使用软件渲染。硬件解码仍由播放器设置控制。
 
 ```sh
 cargo build --release --locked -p player-slint
@@ -207,7 +209,7 @@ VP_VIDEO_TRACE=1 target/release/player-slint /path/to/video.mp4
 SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
 ```
 
-用下列命令对照暂停、关闭媒体信息、改变尺寸和进出全屏时的实际窗口。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、GStreamer 的 x264enc 和 H.264 解码器。第二条命令还要求 nvh264dec。可加 `--reference 旧版路径` 使用单独的参照程序。
+下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、GStreamer 的 x264enc 和 H.264 解码器。第二条命令还要求 nvh264dec。可加 `--reference 旧版路径` 使用单独的参照程序。
 
 ```sh
 python3 scripts/check-slint-video.py target/release/player-slint
@@ -225,7 +227,7 @@ GST_GL_PLATFORM=glx GST_GL_WINDOW=x11 GST_GL_API=opengl3 VP_VIDEO_TRACE=1 \
 python3 scripts/check-slint-video.py --gl-memory target/release/player-slint
 ```
 
-日志中出现 `YUV texture NV12 GLMemory` 时，Slint 直接采样解码器提供的两张纹理，绘制完成后再释放输入帧。普通播放和氛围背景无需应用把整帧下载到主存再上传。软件叠层和截图仍可能读回像素。检查脚本会在下文的 NVIDIA 隔离桌面中校验硬解、图形上下文、共享纹理标记和五种窗口状态下的颜色。
+日志中出现 `YUV texture NV12 GLMemory` 时，Slint 直接采样解码器提供的两张纹理，绘制完成后再释放输入帧。普通播放和氛围背景无需应用把整帧下载到主存再上传。菜单和截图仍可能读回像素。检查脚本会在下文的 NVIDIA 隔离桌面中校验硬解、图形上下文、共享纹理标记、视频颜色和浮层外观。
 
 在测试机上，共享纹理降低了 CPU 占用，但全屏换帧间隔波动更大。省略 `GST_GL_PLATFORM=glx` 即可使用原来的上传路径。默认构建不引入 GStreamer GL 依赖。
 

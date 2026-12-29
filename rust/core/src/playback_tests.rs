@@ -1806,11 +1806,10 @@ fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
             ..Default::default()
         },
     );
-    wait_for(&mut player, |p| {
-        p.session.as_ref().unwrap().picture.is_some()
-    });
+    wait_for(&mut player, |p| p.has_video() && p.times().1 > 0.);
     player.resize(320, 240);
-    let held = player.take_yuv_frame().unwrap();
+    let (held, overlay) = player.take_yuv_frame().unwrap();
+    assert!(overlay.is_none());
     assert_eq!(held.size(), [160, 90]);
     assert_eq!(held.uv_scale(), [1., 4. / 3.]);
     assert_eq!(held.planes().len(), 3);
@@ -1819,10 +1818,46 @@ fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
     assert!(bg.as_ref()[2] > 140 && bg.as_ref()[0] < 10);
     assert!(player.frame().is_none());
     player.dispatch(Action::Info);
+    let (video, info) = player.take_yuv_frame().unwrap();
+    assert!(video.same_image(&held));
+    let info = info.unwrap();
+    assert_eq!(info.viewport, [320, 240]);
+    assert_eq!(info.origin, [10, 10]);
+    assert_eq!(info.width, 300);
+    assert!(info.height <= 220);
+    assert_eq!(&info.premultiplied_rgba[..4], &[0, 0, 0, 195]);
+    assert!(
+        info.premultiplied_rgba
+            .chunks_exact(4)
+            .any(|rgb| rgb[0] > 220)
+    );
+    assert!(player.frame().is_none());
+    player.dispatch(Action::Info);
+    assert!(player.take_yuv_frame().unwrap().1.is_none());
+    player.dispatch(Action::Scrub(0.5));
+    let preview = player.take_yuv_frame().unwrap().1.unwrap();
+    assert!(preview.origin[0] < 160 && preview.origin[0] + preview.width > 160);
+    assert!(preview.origin[1] + preview.height <= 240);
+    player.dispatch(Action::CancelSeek);
+    assert!(player.take_yuv_frame().unwrap().1.is_none());
+    player.dispatch(Action::Fullscreen);
+    player.dispatch(Action::Volume(32));
+    let volume = player.take_yuv_frame().unwrap().1.unwrap();
+    assert_eq!(volume.origin, [16, 16]);
+    assert!(
+        volume
+            .premultiplied_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|&[r, g, b, a]| a == 224 && r < g && g < b && b < 29)
+    );
+    player.dispatch(Action::ExitFullscreen);
+    assert!(player.take_yuv_frame().unwrap().1.is_none());
+    player.dispatch(Action::Menu);
     assert!(player.take_yuv_frame().is_none());
     assert!(player.frame().is_some());
-    player.dispatch(Action::Info);
-    assert!(player.take_yuv_frame().is_some());
+    player.dispatch(Action::Key("Escape".into()));
     player.pick(crate::menu::Choice::ToggleAudio);
     assert!(player.take_yuv_frame().is_none());
     player.pick(crate::menu::Choice::ToggleAudio);
@@ -1837,7 +1872,7 @@ fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
     ] {
         player.fit = fit;
         player.invalidate_frame();
-        let frame = player.take_yuv_frame().unwrap();
+        let (frame, _) = player.take_yuv_frame().unwrap();
         assert_eq!(frame.uv_scale(), scale);
         assert_eq!(frame.background().is_some(), matches!(fit, 2 | 3));
     }

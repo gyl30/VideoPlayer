@@ -1,4 +1,3 @@
-//! 前端可以直接缩放解码帧。媒体上的菜单、预览和提示仍由共享画布合成。
 use crate::{Frame, Player, ambient, engine::Picture, menu::Panel};
 use std::sync::Arc;
 
@@ -25,20 +24,36 @@ pub enum Presentation {
     Canvas(Frame),
 }
 
+/// 相对视频视口左上角定位的浮层。缩放时按 viewport 同步缩放位置和尺寸。
+pub struct Overlay {
+    pub origin: [u32; 2],
+    pub viewport: [u32; 2],
+    pub width: u32,
+    pub height: u32,
+    pub premultiplied_rgba: Vec<u8>,
+}
+
 impl Player {
-    pub(crate) fn plain_video(&self) -> Option<&Arc<Picture>> {
+    fn video_layer(&self) -> Option<&Arc<Picture>> {
         if self.opts.audio_only
             || self.interaction.closing.is_some()
             || self.browser.is_some()
-            || self.info
-            || self.interaction.volume_hint.is_some()
-            || self.hint.is_some()
-            || self.preview.fraction.is_some()
             || self.menu.panel != Panel::Closed
         {
             return None;
         }
         self.session.as_ref()?.picture.as_ref()
+    }
+
+    fn has_overlay(&self) -> bool {
+        self.info
+            || self.interaction.volume_hint.is_some()
+            || self.hint.is_some()
+            || self.preview.fraction.is_some()
+    }
+
+    pub(crate) fn plain_video(&self) -> Option<&Arc<Picture>> {
+        self.video_layer().filter(|_| !self.has_overlay())
     }
 
     /// 有背景时把视频等比居中显示，否则铺满视口。
@@ -71,6 +86,10 @@ pub struct YuvFrame {
 }
 
 impl YuvFrame {
+    pub fn same_image(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels) && self.uv_scale == other.uv_scale
+    }
+
     /// 纹理归此帧所有，调用方必须在释放帧前完成所有读取。
     #[cfg(feature = "gl-memory")]
     pub fn shared_nv12(&self, share: &crate::GlShare) -> Option<[std::num::NonZeroU32; 2]> {
@@ -119,13 +138,13 @@ impl Player {
         self.invalidate_frame();
     }
 
-    pub fn take_yuv_frame(&mut self) -> Option<YuvFrame> {
+    pub fn take_yuv_frame(&mut self) -> Option<(YuvFrame, Option<Overlay>)> {
         #[cfg(feature = "gl-memory")]
         self.recover_gl_mapping();
         if !self.opts.yuv || !self.dirty {
             return None;
         }
-        let pic = self.plain_video()?;
+        let pic = self.video_layer()?;
         let crate::engine::Pixels::Yuv(pixels) = &pic.bgra else {
             return None;
         };
@@ -135,7 +154,12 @@ impl Player {
             pixels: Arc::clone(pixels),
             uv_scale: [(w / tw) as f32, (h / th) as f32],
         };
+        let overlay = if self.has_overlay() {
+            crate::view::overlay(self).ok()?
+        } else {
+            None
+        };
         self.dirty = false;
-        Some(frame)
+        Some((frame, overlay))
     }
 }

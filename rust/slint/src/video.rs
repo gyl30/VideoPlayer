@@ -1,10 +1,27 @@
-use super::{Player, Viewer, video_gl::VideoGl};
-use player_core::YuvFrame;
+use super::{Player, VideoOverlay, Viewer, video_gl::VideoGl};
+use player_core::{Overlay, YuvFrame};
 use slint::{
     BorrowedOpenGLTextureBuilder, ComponentHandle, GraphicsAPI, Image, RenderingState,
     SharedPixelBuffer,
 };
 use std::{cell::Cell, rc::Rc};
+
+impl From<Overlay> for VideoOverlay {
+    fn from(layer: Overlay) -> Self {
+        let [w, h] = layer.viewport.map(|n| n as f32);
+        Self {
+            source: Image::from_rgba8_premultiplied(SharedPixelBuffer::clone_from_slice(
+                &layer.premultiplied_rgba,
+                layer.width,
+                layer.height,
+            )),
+            left: layer.origin[0] as f32 / w,
+            top: layer.origin[1] as f32 / h,
+            width: layer.width as f32 / w,
+            height: layer.height as f32 / h,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -16,7 +33,8 @@ enum Mode {
 
 pub(super) struct VideoOutput {
     mode: Cell<Mode>,
-    pending: Cell<Option<YuvFrame>>,
+    pending: Cell<Option<(YuvFrame, bool)>>,
+    paused_image: Cell<Option<(YuvFrame, [u32; 2])>>,
     #[cfg(feature = "gl-memory")]
     context: Cell<Option<player_core::GlShare>>,
 }
@@ -26,6 +44,7 @@ impl VideoOutput {
         let output = Rc::new(Self {
             mode: Cell::new(Mode::Texture),
             pending: Cell::new(None),
+            paused_image: Cell::new(None),
             #[cfg(feature = "gl-memory")]
             context: Cell::new(None),
         });
@@ -48,12 +67,22 @@ impl VideoOutput {
                     video.context.set(shared.clone());
                 }
                 RenderingState::BeforeRendering => {
-                    let (Some(frame), Some(ui)) = (video.pending.take(), weak.upgrade()) else {
+                    let (Some((frame, paused)), Some(ui)) = (video.pending.take(), weak.upgrade())
+                    else {
                         return;
                     };
                     let scale = ui.window().scale_factor();
                     let size = [ui.get_video_width(), ui.get_video_height()]
                         .map(|v| (v * scale).round().max(1.) as u32);
+                    let last = video.paused_image.take();
+                    if paused
+                        && last
+                            .as_ref()
+                            .is_some_and(|(prev, dst)| *dst == size && prev.same_image(&frame))
+                    {
+                        video.paused_image.set(last);
+                        return;
+                    }
                     #[cfg(feature = "gl-memory")]
                     let textures = shared.as_ref().and_then(|ctx| frame.shared_nv12(ctx));
                     #[cfg(not(feature = "gl-memory"))]
@@ -72,6 +101,9 @@ impl VideoOutput {
                                 eprintln!("YUV texture {format} {:?} -> {size:?}", frame.size());
                             }
                             ui.set_picture(image);
+                            if paused {
+                                video.paused_image.set(Some((frame, size)));
+                            }
                         }
                         Err(error) => {
                             eprintln!("视频纹理不可用，改用软件合成：{error}");
@@ -89,11 +121,13 @@ impl VideoOutput {
                         && let Some(ui) = weak.upgrade()
                     {
                         ui.set_picture(Image::default());
+                        ui.set_overlay(VideoOverlay::default());
                     }
                     if let Some(gl) = renderer.take() {
                         gl.destroy();
                     }
                     video.pending.take();
+                    video.paused_image.take();
                     if video.mode.get() == Mode::Texture {
                         video.mode.set(Mode::Reset);
                     }
@@ -127,18 +161,28 @@ impl VideoOutput {
             }
             _ => {}
         }
-        if self.mode.get() == Mode::Texture
-            && let Some(frame) = player.take_yuv_frame()
+        let layer = if self.mode.get() == Mode::Texture
+            && let Some((frame, layer)) = player.take_yuv_frame()
         {
-            self.pending.set(Some(frame));
+            self.pending.set(Some((frame, player.state().paused)));
             ui.window().request_redraw();
+            layer
         } else if let Some(frame) = player.frame() {
             self.pending.take();
+            self.paused_image.take();
             ui.set_picture(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
                 &frame.rgba,
                 frame.width,
                 frame.height,
             )));
+            None
+        } else {
+            return;
+        };
+        if let Some(layer) = layer {
+            ui.set_overlay(layer.into());
+        } else if ui.get_overlay().width > 0. {
+            ui.set_overlay(VideoOverlay::default());
         }
     }
 }
