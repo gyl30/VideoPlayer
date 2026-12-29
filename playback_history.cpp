@@ -84,9 +84,8 @@ void clear_playback_history()
     settings.remove("history/order");
 }
 
-void record_playback_open(const QString &playlist_id, const QString &path, int duration)
+void record_playback_open(QSettings &settings, const QString &playlist_id, const QString &path, int duration)
 {
-    QSettings settings = open_settings();
     const QString normalized_path = normalize_media_path(path);
     QStringList order = settings.value("history/order").toStringList();
     order.removeAll(normalized_path);

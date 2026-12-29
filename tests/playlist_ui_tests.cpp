@@ -56,6 +56,7 @@ class playlist_ui_tests : public QObject
     void drag_hover_does_not_scan();
     void drop_adds_directory_contents();
     void open_selected_files();
+    void open_tracks_persists_selection_and_history();
     void open_current_folder();
     void cancel_open_media();
     void fullscreen_requires_video_data();
@@ -606,6 +607,29 @@ void playlist_ui_tests::open_selected_files()
     auto *list = window_->findChild<QTreeWidget *>()->topLevelItem(0);
     QCOMPARE(list->childCount(), 2);
     QCOMPARE(list->child(1)->text(0), QString("other.wav"));
+}
+
+void playlist_ui_tests::open_tracks_persists_selection_and_history()
+{
+    const QString id = set_playlist({long_path_});
+    open_window();
+    window_->open_media({QUrl::fromLocalFile(long_path_)});
+    QVERIFY(is_playing(long_path_));
+    const QString bad = broken_file(0);
+    window_->open_media({QUrl::fromLocalFile(bad), QUrl::fromLocalFile(other_path_)});
+    QTRY_COMPARE(dialog_count_, 1);
+
+    QSettings settings("gyl30", "VideoPlayer");
+    playlist_store saved;
+    saved.load(settings);
+    QCOMPARE(saved.active_playlist_id(), id);
+    QCOMPARE(saved.current_row(id), 1);
+    QCOMPARE(settings.value("history/order").toStringList(), QStringList{long_path_});
+    trigger("on_play_next");
+    QVERIFY(is_playing(other_path_));
+    saved.load(settings);
+    QCOMPARE(saved.current_row(id), 2);
+    QCOMPARE(settings.value("history/order").toStringList(), QStringList({other_path_, long_path_}));
 }
 
 void playlist_ui_tests::open_current_folder()

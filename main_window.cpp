@@ -1472,9 +1472,8 @@ void main_window::play_history_item(const playback_history_item &item)
     auto [playlist_id, row] = find_in_playlists(item.path, item.playlist_id);
     if (row < 0)
     {
-        playlist_id = active_playlist_id();
-        open_files_into_playlist(playlist_id, {item.path});
-        row = playlist_store_.index_of_path(playlist_id, item.path);
+        open_files_into_playlist(active_playlist_id(), {item.path}, true);
+        return;
     }
     play_playlist_item(playlist_id, row);
 }
@@ -2212,9 +2211,13 @@ void main_window::save_persistent_state()
     settings.setValue("audio/volume", volume_meter_->value());
 }
 
-void main_window::save_playlist_state()
+void main_window::save_playlist_state(bool record_open)
 {
     QSettings settings = open_settings();
+    if (record_open)
+    {
+        record_playback_open(settings, current_playback_playlist_id_, current_media_path_, static_cast<int>(duration_));
+    }
     playlist_store_.save(settings);
 
     settings.beginGroup("playback/by_playlist");
@@ -2333,18 +2336,14 @@ void main_window::on_open_media()
         return;
     }
 
-    open_files_into_playlist(playlist_id, selection.files);
-    if (!selection.from_folder)
-    {
-        play_playlist_item(playlist_id, playlist_store_.index_of_path(playlist_id, selection.files.first()));
-    }
-    else if (!is_playlist_open())
+    open_files_into_playlist(playlist_id, selection.files, !selection.from_folder);
+    if (selection.from_folder && !is_playlist_open())
     {
         on_toggle_playlist();
     }
 }
 
-void main_window::open_files_into_playlist(const QString &playlist_id, const QStringList &filenames)
+void main_window::open_files_into_playlist(const QString &playlist_id, const QStringList &filenames, bool play_first)
 {
     if (filenames.isEmpty())
     {
@@ -2354,6 +2353,11 @@ void main_window::open_files_into_playlist(const QString &playlist_id, const QSt
     QStringList paths;
     std::transform(filenames.cbegin(), filenames.cend(), std::back_inserter(paths), normalize_media_path);
     playlist_store_.add_paths(playlist_id, paths);
+    if (play_first)
+    {
+        play_playlist_item(playlist_id, playlist_store_.index_of_path(playlist_id, paths.first()));
+        return;
+    }
 
     refresh_playlist_view();
     update_playlist_buttons();
@@ -2392,9 +2396,7 @@ void main_window::play_opened_media(const QList<QUrl> &urls)
         return;
     }
 
-    const QString playlist_id = active_playlist_id();
-    open_files_into_playlist(playlist_id, files);
-    play_playlist_item(playlist_id, playlist_store_.index_of_path(playlist_id, files.first()));
+    open_files_into_playlist(active_playlist_id(), files, true);
 }
 
 void main_window::on_create_playlist()
@@ -2889,7 +2891,7 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, bool 
 {
     const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
 
-    stop_play();
+    close_session();
     // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
     playlist_store_.set_active_playlist(playlist_id);
     playlist_store_.set_current_row(playlist_id, row);
@@ -2899,14 +2901,13 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, bool 
         current_media_path_ = path;
         current_playback_playlist_id_ = playlist_id;
         current_playback_row_ = row;
-        record_playback_open(playlist_id, path, static_cast<int>(duration_));
         set_media_title(QFileInfo(path).fileName());
         update_media_info_overlay();
     }
     refresh_playlist_view();
     reveal_playlist_row(playlist_id, row);
     update_playlist_buttons();
-    save_playlist_state();
+    save_playlist_state(started);
     if (started)
     {
         restore_playback_progress(allow_resume);
@@ -2999,9 +3000,18 @@ void main_window::finish_playback()
 
 void main_window::stop_play()
 {
+    if (close_session())
+    {
+        refresh_playlist_view();
+        update_playlist_buttons();
+    }
+}
+
+bool main_window::close_session()
+{
     if (session_ == nullptr)
     {
-        return;
+        return false;
     }
 
     save_current_playback_progress(true);
@@ -3030,10 +3040,9 @@ void main_window::stop_play()
     set_media_title(QString());
     update_play_button();
     update_placeholders();
-    refresh_playlist_view();
-    update_playlist_buttons();
     update_fullscreen_action();
     update_media_info_overlay();
+    return true;
 }
 
 bool main_window::start_play(const QString &path)

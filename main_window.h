@@ -168,7 +168,7 @@ class main_window : public QMainWindow
     QString active_playlist_id() const;
     QString selected_media_target_playlist_id() const;
     std::pair<QString, int> find_in_playlists(const QString &path, const QString &preferred_playlist_id) const;
-    void open_files_into_playlist(const QString &playlist_id, const QStringList &filenames);
+    void open_files_into_playlist(const QString &playlist_id, const QStringList &filenames, bool play_first = false);
     void refresh_playlist_view();
     void reveal_playlist_row(const QString &playlist_id, int row);
     void update_playlist_buttons();
@@ -179,7 +179,7 @@ class main_window : public QMainWindow
     void rename_playlist(const QString &playlist_id);
     void open_playlist_management_dialog();
     void apply_playlist_management_changes(const playlist_store &store);
-    void save_playlist_state();
+    void save_playlist_state(bool record_open = false);
     void set_playlist_scrollbar_visible(bool visible);
     void update_playlist_scrollbar(const QEvent *event);
     bool is_cursor_in_playlist_panel() const;
@@ -193,6 +193,7 @@ class main_window : public QMainWindow
     void play_playlist_item(const QString &playlist_id, int row, bool allow_resume = true);
     bool start_playlist_item(const QString &playlist_id, int row, bool allow_resume);
     bool start_play(const QString &path);
+    bool close_session();
     void stop_play();
     void finish_playback();
     // 按播放顺序接着播放，没有后续文件时返回 false。
