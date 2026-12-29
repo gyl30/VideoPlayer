@@ -7,6 +7,7 @@
 
 extern "C"
 {
+#include <libavutil/cpu.h>
 #include <libavutil/imgutils.h>
 }
 
@@ -217,6 +218,11 @@ bool decoder::open_codec_context(bool try_hardware)
 
     codec_ctx_->pkt_timebase = time_base_;
     codec_ctx_->thread_count = 0;
+    if (codec->id == AV_CODEC_ID_H264 && static_cast<int64_t>(codec_ctx_->width) * codec_ctx_->height >= 3840 * 2160)
+    {
+        // 4K 帧并行解码时，每个额外的工作线程还会保留参考帧。
+        codec_ctx_->thread_count = std::min(8, av_cpu_count());
+    }
     if (avcodec_open2(codec_ctx_, codec, nullptr) < 0)
     {
         LOG_ERROR("decoder avcodec open2 failed name {}", name_);

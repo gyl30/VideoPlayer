@@ -292,6 +292,13 @@ void seek_tests::video_read_ahead()
     const size_t capacity = large.statistics().video.capacity;
     QVERIFY(capacity >= 4);
     QVERIFY(capacity * 3840 * 2160 * 3 / 2 <= 96 * 1024 * 1024);
+    const QString film = directory_.filePath("4k-film.mkv");
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "color=size=3840x2160:rate=24", "-frames:v", "2", "-c:v", "mpeg4", film});
+    playback_session slow;
+    QVERIFY(slow.open(film.toStdString(), {}));
+    QCOMPARE(slow.statistics().video.capacity, size_t{4});
+    QVERIFY(slow.statistics().video.capacity < capacity);
+    QTRY_COMPARE(slow.statistics().output_frames, 2);
     QTRY_COMPARE(large.statistics().output_frames, 2);
 }
 

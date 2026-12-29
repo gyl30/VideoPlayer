@@ -85,7 +85,15 @@ bool playback_session::open_video(bool hardware_decode)
     if (frame_bytes > 0)
     {
         constexpr int k_video_queue_bytes = 96 * 1024 * 1024;
-        video_frames_.limit_capacity(static_cast<size_t>(std::max(4, k_video_queue_bytes / frame_bytes)));
+        int capacity = k_video_queue_bytes / frame_bytes;
+        const AVRational rate = demuxer_.frame_rate(index);
+        if (capacity < 16 && rate.num > 0 && rate.den > 0)
+        {
+            // 大画面最多预读约八分之一秒，低帧率仍保留四帧。
+            const auto frames = av_rescale_rnd(rate.num, 1, 8LL * rate.den, AV_ROUND_UP);
+            capacity = std::min(capacity, static_cast<int>(frames));
+        }
+        video_frames_.limit_capacity(static_cast<size_t>(std::max(4, capacity)));
     }
     return true;
 }
