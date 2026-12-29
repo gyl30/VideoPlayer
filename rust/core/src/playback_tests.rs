@@ -210,6 +210,18 @@ fn refresh_tracks_video_rate_and_paused_scrubbing() {
     assert!(p.refresh_interval() < paused);
     p.dispatch(Action::CancelSeek);
     assert!(p.refresh_interval() > playing);
+    p.dispatch(Action::Scrub(0.5));
+    p.dispatch(Action::CommitSeek);
+    assert!(p.refresh_interval() < paused);
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| (t - 1.).abs() < 0.02)
+    });
+    assert!(p.state().paused);
+    assert!(p.refresh_interval() > playing);
 }
 
 #[test]

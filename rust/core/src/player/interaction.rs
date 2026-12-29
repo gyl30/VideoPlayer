@@ -56,6 +56,13 @@ impl Interaction {
 impl Player {
     /// 没有原生帧时钟的前端用此间隔安排下一次刷新。
     pub fn refresh_interval(&self) -> Duration {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(crate::engine::Session::awaiting_seek_frame)
+        {
+            return Duration::from_millis(6);
+        }
         let moving = self.last_motion.elapsed() < Duration::from_millis(300);
         let active = self.interaction.scrub.is_some()
             || self.interaction.slide.is_some()

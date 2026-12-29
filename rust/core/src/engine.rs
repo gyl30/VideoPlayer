@@ -14,7 +14,7 @@ use gst_video::{VideoFormat, VideoOrientationMethod as Orientation, prelude::*};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub(crate) use tracks::TrackLabel;
 
@@ -173,7 +173,7 @@ pub struct Session {
     pub shown_start: Option<f64>,
     timeline: timeline::Timeline,
     step_speed: f64,
-    seek_target: Option<f64>,
+    seek_target: Option<(f64, Instant)>,
     audio_only: bool,
     decode: Decode,
     pending_tracks: Option<Tracks>,
@@ -423,8 +423,16 @@ impl Session {
     }
     pub fn request_seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.seek(target, speed)?;
-        self.seek_target = Some(self.position);
+        self.seek_target = Some((self.position, Instant::now()));
         Ok(())
+    }
+    pub fn awaiting_seek_frame(&self) -> bool {
+        self.paused
+            && self.picture.is_some()
+            && self.shown_start.is_none()
+            && self
+                .seek_target
+                .is_some_and(|(_, sent)| sent.elapsed() < Duration::from_millis(500))
     }
     pub fn seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.timeline.cancel();
@@ -570,7 +578,7 @@ impl Session {
                     self.update_position();
                     if self
                         .seek_target
-                        .is_some_and(|t| (self.position - t).abs() <= 0.5)
+                        .is_some_and(|(t, _)| (self.position - t).abs() <= 0.5)
                     {
                         self.seek_target = None;
                         seeked = true;
