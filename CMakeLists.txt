@@ -165,6 +165,7 @@ add_executable(VideoPlayer
     main.cpp
     demuxer.cpp
     decoder.cpp
+    h264_packet.cpp
     hardware_frame.cpp
     nvdec_session.cpp
     cuda_texture.cpp

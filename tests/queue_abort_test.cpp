@@ -112,6 +112,45 @@ bool seek_replaces_pending_packets()
     return received == 4 && queue.serial() == 2 && queue.empty();
 }
 
+// 等待空位的一方须被取走、跳转和停止分别唤醒，且只有取走后才可继续写入。
+bool space_waiter_wakes()
+{
+    enum class action { pop, seek, abort };
+    for (const action each : {action::pop, action::seek, action::abort})
+    {
+        safe_queue<int> queue(1);
+        queue.push(1);
+        release_wait.store(true);
+        entering_wait.store(false);
+        gate.store(true);
+        bool available = false;
+        std::thread producer([&]() { available = queue.wait_for_space(); });
+        while (!entering_wait.load())
+        {
+            std::this_thread::yield();
+        }
+        int value = 0;
+        if (each == action::pop && !queue.pop(value))
+        {
+            return false;
+        }
+        if (each == action::seek)
+        {
+            queue.begin_seek();
+        }
+        if (each == action::abort)
+        {
+            queue.abort();
+        }
+        producer.join();
+        if (available != (each == action::pop))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool abort_during_seek_is_final()
 {
     safe_queue<int> queue(1);
@@ -151,6 +190,11 @@ int main()
     if (!seek_replaces_pending_packets() || !abort_during_seek_is_final())
     {
         std::printf("跳转未丢弃旧包或覆盖了停止状态\n");
+        return 1;
+    }
+    if (!space_waiter_wakes())
+    {
+        std::printf("等待空位的线程未被正确唤醒\n");
         return 1;
     }
     if (!discard_preserves_new_frames())

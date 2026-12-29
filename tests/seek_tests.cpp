@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include "h264_packet.h"
 #include "log.h"
 #include "media_fixture.h"
 #include "main_window.h"
@@ -39,6 +40,9 @@ class seek_tests : public QObject
     void all_frames_decoded();
     void held_cuda_frames_keep_hardware_decode_data();
     void held_cuda_frames_keep_hardware_decode();
+    void cuda_seek_matches_software_data();
+    void cuda_seek_matches_software();
+    void idr_detection_is_conservative();
     void audio_starts_at_target();
 
    private:
@@ -544,6 +548,62 @@ void seek_tests::all_frames_decoded()
     QCOMPARE(second_pass, k_frame_count);
 }
 
+// 硬解输出 NV12，软解输出 YUV420P。
+static bool same_picture(const AVFrame &nv12, const AVFrame &yuv)
+{
+    bool same = nv12.format == AV_PIX_FMT_NV12 && nv12.width == yuv.width && nv12.height == yuv.height;
+    for (int y = 0; same && y < yuv.height; ++y)
+    {
+        const uint8_t *luma = yuv.data[0] + y * yuv.linesize[0];
+        same = std::equal(luma, luma + yuv.width, nv12.data[0] + y * nv12.linesize[0]);
+        for (int x = 0; same && x < yuv.width; ++x)
+        {
+            const uint8_t *chroma = yuv.data[1 + x % 2] + y / 2 * yuv.linesize[1 + x % 2];
+            same = nv12.data[1][y / 2 * nv12.linesize[1] + x] == chroma[x / 2];
+        }
+    }
+    return same;
+}
+
+// 把 SPS 声明的重排数量由 2 改为 1，与实际画面不符。两者的编码等长。
+static bool understate_reordering(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadWrite))
+    {
+        return false;
+    }
+    QByteArray data = file.readAll();
+    for (qsizetype i = 5; i + 4 < data.size(); ++i)
+    {
+        const qsizetype size = static_cast<uint8_t>(data[i + 1]) << 8 | static_cast<uint8_t>(data[i + 2]);
+        if (static_cast<uint8_t>(data[i]) != 0xE1 || data[i - 5] != 1 || data[i + 3] != 0x67 || i + 3 + size > data.size())
+        {
+            continue;
+        }
+        qsizetype bit = (i + 3 + size) * 8 - 1;
+        const auto at = [&data](qsizetype index) { return data[index / 8] >> (7 - index % 8) & 1; };
+        while (at(bit) == 0)
+        {
+            --bit;
+        }
+        // 末尾依次为重排数量 011、缓冲数量 00101 和停止位。
+        const qsizetype start = bit - 8;
+        const int tail[] = {0, 1, 1, 0, 0, 1, 0, 1, 1};
+        for (int k = 0; k < 9; ++k)
+        {
+            if (at(start + k) != tail[k])
+            {
+                return false;
+            }
+        }
+        const qsizetype changed = start + 2;
+        data[changed / 8] = static_cast<char>(data[changed / 8] & ~(1 << (7 - changed % 8)));
+        return file.seek(0) && file.write(data) == data.size();
+    }
+    return false;
+}
+
 void seek_tests::held_cuda_frames_keep_hardware_decode_data()
 {
     QTest::addColumn<int>("b_frames");
@@ -617,21 +677,172 @@ void seek_tests::held_cuda_frames_keep_hardware_decode()
         QCOMPARE(actual[i]->timestamp(), expected[i]->timestamp());
         const auto host = downloads.download(actual[i]->raw());
         QVERIFY(host != nullptr);
-        const AVFrame *nv12 = host->raw();
-        const AVFrame *yuv = expected[i]->raw();
-        bool same = true;
-        for (int y = 0; y < yuv->height; ++y)
-        {
-            const uint8_t *luma = yuv->data[0] + y * yuv->linesize[0];
-            same = same && std::equal(luma, luma + yuv->width, nv12->data[0] + y * nv12->linesize[0]);
-            for (int x = 0; x < yuv->width; ++x)
-            {
-                const uint8_t *chroma = yuv->data[1 + x % 2] + y / 2 * yuv->linesize[1 + x % 2];
-                same = same && nv12->data[1][y / 2 * nv12->linesize[1] + x] == chroma[x / 2];
-            }
-        }
+        const bool same = same_picture(*host->raw(), *expected[i]->raw());
         QVERIFY2(same, qPrintable(QString("第 %1 帧与软解不一致").arg(i)));
     }
+}
+
+void seek_tests::cuda_seek_matches_software_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<QStringList>("options");
+    QTest::addColumn<bool>("exact");
+    QTest::addColumn<bool>("understated");
+    const auto x264 = [](const QString &params) { return QStringList{"-c:v", "libx264", "-g", "20", "-x264-params", params}; };
+    QTest::newRow("无 B 帧") << "plain.mkv" << x264("bframes=0:ref=1:scenecut=0") << true << false;
+    QTest::newRow("带 B 帧") << "bframes.mkv" << x264("bframes=3:ref=4:b-adapt=0:scenecut=0") << true << false;
+    QTest::newRow("最多参考帧") << "refs.mkv" << x264("bframes=3:ref=16:b-adapt=0:scenecut=0") << true << false;
+    QTest::newRow("多分片的 TS") << "slices.ts" << x264("bframes=3:ref=4:slices=4:scenecut=0") << true << false;
+    QTest::newRow("关键帧不是 IDR") << "open.mkv" << x264("bframes=3:ref=4:b-adapt=0:open-gop=1:scenecut=0") << true << false;
+    QTest::newRow("隔行") << "interlaced.mkv" << x264("bframes=3:ref=4:interlaced=1:scenecut=0") << true << false;
+    QTest::newRow("少报重排数量") << "understated.mkv" << x264("bframes=3:ref=4:b-adapt=0:scenecut=0") << true << true;
+    QTest::newRow("MPEG-2") << "mpeg2.mkv" << QStringList{"-c:v", "mpeg2video", "-q:v", "3", "-g", "20", "-bf", "2"} << false << false;
+}
+
+// 播放中途反复跳转，解码器里还留有旧画面，输出须与软解逐帧一致。
+void seek_tests::cuda_seek_matches_software()
+{
+    QFETCH(QString, name);
+    QFETCH(QStringList, options);
+    QFETCH(bool, exact);
+    QFETCH(bool, understated);
+    if (!media_fixture::has_encoder("libx264"))
+    {
+        QSKIP("此项需要 FFmpeg 的 libx264 编码器");
+    }
+    if (preferred_h264_device() != AV_HWDEVICE_TYPE_CUDA)
+    {
+        QSKIP("此项需要由 CUDA 解码 H.264");
+    }
+    const QString path = directory_.filePath("seek-" + name);
+    media_fixture::run_ffmpeg(QStringList{"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=20", "-frames:v", "100", "-pix_fmt", "yuv420p"} + options +
+                              QStringList{path});
+    QVERIFY(!understated || understate_reordering(path));
+
+    struct result
+    {
+        std::vector<std::shared_ptr<media_frame>> frames;
+        bool hardware = false;
+        bool finished = false;
+    };
+    const auto decode = [&path](bool hardware)
+    {
+        result output;
+        safe_queue<std::shared_ptr<media_packet>> packets;
+        safe_queue<std::shared_ptr<media_frame>> frames(3);
+        demuxer source;
+        decoder video;
+        if (!source.open(path.toStdString(), &packets, nullptr) ||
+            !video.open(source.codec_par(source.video_index()), &packets, &frames, "Test", hardware, source.time_base(source.video_index())))
+        {
+            return output;
+        }
+        video.set_cuda_output(true);
+        std::thread demux_thread([&]() { source.run(); });
+        std::thread decode_thread([&]() { video.run(); });
+        std::shared_ptr<media_frame> frame;
+        const auto collect = [&](size_t count)
+        {
+            const int serial = packets.serial();
+            for (size_t received = 0; received < count && frames.pop(frame) && frame != nullptr;)
+            {
+                if (frame->serial() != serial || frame->flush())
+                {
+                    continue;
+                }
+                if (frame->eof())
+                {
+                    output.finished = true;
+                    return;
+                }
+                output.frames.push_back(frame);
+                ++received;
+            }
+        };
+        collect(7);
+        // 依次为向后、向前、同一组内、连续跳转，最后播完再跳转一次。
+        for (const double target : {2.55, 0.35, 1.2, 1.45, 3.0})
+        {
+            source.seek(target);
+            collect(6);
+        }
+        source.seek(0.5);
+        source.seek(4.2);
+        output.finished = false;
+        collect(1000);
+        const bool drained = output.finished;
+        output.finished = false;
+        source.seek(3.95);
+        collect(1000);
+        output.finished = output.finished && drained;
+        source.stop();
+        video.stop();
+        packets.abort();
+        frames.abort();
+        demux_thread.join();
+        decode_thread.join();
+        output.hardware = video.using_hardware_decode();
+        return output;
+    };
+
+    const result expected = decode(false);
+    const result actual = decode(true);
+    QVERIFY(expected.finished);
+    QVERIFY(actual.finished);
+    QVERIFY(actual.hardware);
+    QVERIFY(expected.frames.size() > 50);
+    QCOMPARE(actual.frames.size(), expected.frames.size());
+    cuda_download_pool downloads;
+    for (size_t i = 0; i < actual.frames.size(); ++i)
+    {
+        QCOMPARE(actual.frames[i]->timestamp(), expected.frames[i]->timestamp());
+        const AVFrame *raw = actual.frames[i]->raw();
+        const auto host = raw->hw_frames_ctx != nullptr ? downloads.download(raw) : actual.frames[i];
+        QVERIFY(host != nullptr);
+        QVERIFY2(!exact || same_picture(*host->raw(), *expected.frames[i]->raw()), qPrintable(QString("第 %1 帧与软解不一致").arg(i)));
+    }
+}
+
+void seek_tests::idr_detection_is_conservative()
+{
+    const QByteArray avcc = QByteArray::fromHex("01640028ffe100");
+    const auto detect = [](QByteArray data, const QByteArray &extradata, int flags = 0, bool new_extradata = false)
+    {
+        AVPacket *packet = av_packet_alloc();
+        const bool ready = av_new_packet(packet, static_cast<int>(data.size())) >= 0 &&
+                           (!new_extradata || av_packet_new_side_data(packet, AV_PKT_DATA_NEW_EXTRADATA, 8) != nullptr);
+        bool found = false;
+        if (ready)
+        {
+            std::copy(data.cbegin(), data.cend(), packet->data);
+            packet->flags |= flags;
+            found = starts_with_idr(*packet, reinterpret_cast<const uint8_t *>(extradata.constData()), static_cast<int>(extradata.size()));
+        }
+        av_packet_free(&packet);
+        return found;
+    };
+    const auto hex = [](const char *text) { return QByteArray::fromHex(text); };
+    // SEI 之后是两个 IDR 分片。
+    const QByteArray idr = hex("0000000206050000000265880000000265b8");
+    QVERIFY(detect(idr, avcc));
+    QVERIFY(!detect(idr, avcc, AV_PKT_FLAG_CORRUPT));
+    QVERIFY(!detect(idr, avcc, 0, true));
+    QVERIFY(!detect(idr.chopped(1), avcc));
+    QVERIFY(!detect(idr + hex("00"), avcc));
+    QVERIFY(!detect(idr + hex("00000000"), avcc));
+    QVERIFY(!detect(idr + hex("ffffffff65"), avcc));
+    QVERIFY(!detect(idr + hex("000000024188"), avcc));
+    QVERIFY(!detect(hex("000000024188"), avcc));
+    QVERIFY(!detect(hex("000000020605"), avcc));
+    QVERIFY(!detect(hex(""), avcc));
+
+    QVERIFY(detect(hex("00000001091000000001674d000001658880"), {}));
+    QVERIFY(!detect(hex("0000000109100000014188800000016588"), {}));
+    QVERIFY(!detect(hex("0000010605"), {}));
+    QVERIFY(!detect(hex("000001"), {}));
+    AVPacket *empty = av_packet_alloc();
+    QVERIFY(!starts_with_idr(*empty, nullptr, 0));
+    av_packet_free(&empty);
 }
 
 void seek_tests::audio_starts_at_target()

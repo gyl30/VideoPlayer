@@ -35,6 +35,14 @@ class safe_queue
         return true;
     }
 
+    // 供唯一的写入者在准备数据前等待空位，避免数据做好后闲置。跳转或停止时返回 false。
+    [[nodiscard]] bool wait_for_space()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cond_not_full_.wait(lock, [this] { return !full_locked() || state_ != state::running; });
+        return state_ == state::running;
+    }
+
     [[nodiscard]] bool pop(T &out_value)
     {
         std::unique_lock<std::mutex> lock(mutex_);

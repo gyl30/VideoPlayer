@@ -37,6 +37,11 @@ class decoder
     static AVPixelFormat get_hw_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts);
     bool open_codec_context(bool try_hardware);
     bool reopen_software_decoder();
+    void flush_codec();
+    void begin_flush();
+    void finish_flush(const AVPacket *packet);
+    void mark_packet(AVPacket *packet, int serial);
+    [[nodiscard]] bool is_stale(const AVFrame *frame, int serial) const;
     void switch_stream(const media_packet &packet);
     void close_codec_context();
     [[nodiscard]] int64_t discard_target(std::optional<double> seconds) const;
@@ -55,6 +60,12 @@ class decoder
     cuda_frame_pool cuda_frames_;
     nvdec_session session_;
     std::atomic<bool> cuda_output_{false};
+    // 仅由 CUDA 解码的 H.264 随画面传递序号，跳转时才可沿用解码器。
+    bool tracks_serial_ = false;
+    // 跳转后等第一个包，确认能否沿用现有解码器。
+    bool flush_pending_ = false;
+    // 送过空包后必须清空才能继续解码。
+    bool drained_ = false;
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
     AVHWDeviceType hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
     AVRational time_base_{0, 1};

@@ -1,4 +1,5 @@
 #include "decoder.h"
+#include "h264_packet.h"
 #include "log.h"
 #include <algorithm>
 #include <thread>
@@ -79,6 +80,10 @@ AVPixelFormat decoder::get_hw_format(AVCodecContext *ctx, const AVPixelFormat *p
     {
         if (*fmt == self->hw_pix_fmt_)
         {
+            if (*fmt == AV_PIX_FMT_CUDA && ctx->codec_id == AV_CODEC_ID_H264)
+            {
+                limit_nvdec_surfaces(ctx);
+            }
             return *fmt;
         }
     }
@@ -102,6 +107,7 @@ void decoder::close_codec_context()
     hw_device_type_ = AV_HWDEVICE_TYPE_NONE;
     hw_rejected_ = false;
     using_hw_decode_ = false;
+    tracks_serial_ = flush_pending_ = drained_ = false;
 }
 
 bool decoder::open_codec_context(bool try_hardware)
@@ -168,10 +174,19 @@ bool decoder::open_codec_context(bool try_hardware)
                 continue;
             }
 
+            const bool tracks_serial = config->device_type == AV_HWDEVICE_TYPE_CUDA && codec->id == AV_CODEC_ID_H264;
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+            if (tracks_serial)
+            {
+                context->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
+            }
+#endif
+
             if (avcodec_open2(context, codec, nullptr) >= 0)
             {
                 codec_ctx_ = context;
                 using_hw_decode_ = true;
+                tracks_serial_ = tracks_serial;
                 LOG_INFO("decoder hardware decode enabled name {} device {}", name_, av_hwdevice_get_type_name(config->device_type));
                 av_buffer_unref(&device_ctx);
                 return true;
@@ -358,6 +373,72 @@ std::shared_ptr<media_frame> decoder::output_frame(const std::shared_ptr<media_f
     return downloads_.download(src);
 }
 
+void decoder::flush_codec()
+{
+    if (codec_ctx_->codec_id == AV_CODEC_ID_H264 && cuda_frames_.in_use())
+    {
+        session_.open(codec_ctx_->hw_device_ctx);
+    }
+    avcodec_flush_buffers(codec_ctx_);
+    flush_pending_ = drained_ = false;
+}
+
+// 清空 H.264 会重建 NVDEC 解码器，4K 约需 40 至 50 毫秒。
+void decoder::begin_flush()
+{
+    if (!tracks_serial_ || drained_)
+    {
+        flush_codec();
+        return;
+    }
+    // 取完已解码的旧画面，否则下一个包可能送不进去。
+    media_frame stale;
+    int ret = 0;
+    while (ret >= 0)
+    {
+        ret = avcodec_receive_frame(codec_ctx_, stale.raw());
+    }
+    if (ret != AVERROR(EAGAIN))
+    {
+        flush_codec();
+        return;
+    }
+    flush_pending_ = true;
+}
+
+// IDR 不引用旧画面，可以直接接着解码，仍在排序的旧画面随后按序号丢弃。
+void decoder::finish_flush(const AVPacket *packet)
+{
+    if (flush_pending_ && (packet == nullptr || !starts_with_idr(*packet, codec_ctx_->extradata, codec_ctx_->extradata_size)))
+    {
+        flush_codec();
+    }
+    flush_pending_ = false;
+}
+
+void decoder::mark_packet(AVPacket *packet, int serial)
+{
+    if (!tracks_serial_)
+    {
+        return;
+    }
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+    packet->opaque = reinterpret_cast<void *>(static_cast<intptr_t>(serial));
+#else
+    (void)packet;
+    codec_ctx_->reordered_opaque = serial;
+#endif
+}
+
+bool decoder::is_stale(const AVFrame *frame, int serial) const
+{
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+    return tracks_serial_ && reinterpret_cast<intptr_t>(frame->opaque) != serial;
+#else
+    return tracks_serial_ && frame->reordered_opaque != serial;
+#endif
+}
+
 void decoder::wait_for_video(int serial) const
 {
     if (video_ == nullptr)
@@ -432,19 +513,15 @@ void decoder::run()
         if (pkt != nullptr && pkt->flush())
         {
             LOG_INFO("decoder received flush packet flushing buffers name {}", name_);
+            held_frame.reset();
             if (pkt->codec_par() != nullptr && pkt->raw()->stream_index != stream_index_)
             {
                 switch_stream(*pkt);
             }
             else if (codec_ctx_ != nullptr)
             {
-                if (codec_ctx_->codec_id == AV_CODEC_ID_H264 && cuda_frames_.in_use())
-                {
-                    session_.open(codec_ctx_->hw_device_ctx);
-                }
-                avcodec_flush_buffers(codec_ctx_);
+                begin_flush();
             }
-            held_frame.reset();
             discard_until = discard_target(pkt->seek_target());
             latest_preroll_pts = AV_NOPTS_VALUE;
             audio_shift_ = discard_until != AV_NOPTS_VALUE ? static_cast<int64_t>(pkt->audio_shift() / av_q2d(time_base_)) : 0;
@@ -471,6 +548,15 @@ void decoder::run()
         {
             // 换到的流无法解码，按无声继续播放。
             continue;
+        }
+        if (codec_ctx_ != nullptr)
+        {
+            finish_flush(raw_pkt);
+            drained_ = raw_pkt == nullptr;
+            if (raw_pkt != nullptr)
+            {
+                mark_packet(raw_pkt, current_serial);
+            }
         }
         const bool preroll = discard_until != AV_NOPTS_VALUE && raw_pkt && raw_pkt->pts != AV_NOPTS_VALUE &&
                              raw_pkt->pts <= discard_until && codec_ctx_->codec_id == AV_CODEC_ID_H264;
@@ -539,6 +625,11 @@ void decoder::run()
                 break;
             }
 
+            if (is_stale(frame->raw(), current_serial))
+            {
+                continue;
+            }
+
             if (discard_until != AV_NOPTS_VALUE && precedes_target(*frame, discard_until))
             {
                 frame_emitted_for_packet = true;
@@ -549,8 +640,24 @@ void decoder::run()
                 continue;
             }
 
+            if (discard_until != AV_NOPTS_VALUE)
+            {
+                reached_serial_.store(current_serial);
+                wait_for_video(current_serial);
+                if (frame->timestamp() == discard_until)
+                {
+                    held_frame.reset();
+                }
+                push_held_frame();
+                discard_until = AV_NOPTS_VALUE;
+            }
+
             if (using_hw_decode_ && frame->raw()->format == hw_pix_fmt_)
             {
+                if (frame_queue_ != nullptr && !frame_queue_->wait_for_space())
+                {
+                    break;
+                }
                 auto output = output_frame(frame);
                 if (output == nullptr)
                 {
@@ -574,18 +681,6 @@ void decoder::run()
                 }
 
                 frame = output;
-            }
-
-            if (discard_until != AV_NOPTS_VALUE)
-            {
-                reached_serial_.store(current_serial);
-                wait_for_video(current_serial);
-                if (frame->timestamp() == discard_until)
-                {
-                    held_frame.reset();
-                }
-                push_held_frame();
-                discard_until = AV_NOPTS_VALUE;
             }
 
             frame_emitted_for_packet = true;
