@@ -42,9 +42,9 @@ def configure_desktop(root, *, nvidia=False):
     os.environ.pop("WAYLAND_DISPLAY", None)
 
 
-def fixture(path, fps, height, *, h264=False, key_seconds=1):
+def fixture(path, fps, height, *, h264=False, key_seconds=1, duration=10):
     frames = bytearray()
-    for i in range(10 * fps):
+    for i in range(duration * fps):
         row = [16] + [235 if i & (1 << bit) else 16 for bit in range(FRAME_BITS)] + [235]
         marker = b"".join(bytes([v]) * (160 // BANDS) for v in row)
         if h264:
@@ -61,7 +61,7 @@ def fixture(path, fps, height, *, h264=False, key_seconds=1):
             "width=160", "height=90", f"framerate={fps}/1", "!", "videoscale", "method=0",
             "!", f"video/x-raw,width={height * 16 // 9},height={height}", "!", *encoder,
             "!", "filesink",
-            f"location={path}"], input=frames, check=True, timeout=90)
+            f"location={path}"], input=frames, check=True, timeout=max(90, 4 * duration))
 
 
 def frame_id(window, size=WINDOW):
@@ -76,7 +76,7 @@ def frame_id(window, size=WINDOW):
     return sum((value > 128) << bit for bit, value in enumerate(row[1:-1]))
 
 
-def sample_frames(window, size, first, seconds, fps, *, screenshot=None):
+def sample_frames(window, size, first, seconds, fps, *, screenshot=None, duration=10):
     start = previous = monotonic()
     last = first
     changes = samples = 0
@@ -84,7 +84,7 @@ def sample_frames(window, size, first, seconds, fps, *, screenshot=None):
     longest = 0.
     while monotonic() - start < seconds:
         value = frame_id(window, size)
-        if value is None or not last <= value < 10 * fps:
+        if value is None or not last <= value < duration * fps:
             if screenshot:
                 sp.run(["import", "-window", str(window.id), str(screenshot)])
             raise RuntimeError(f"帧号标记异常 {last} → {value}")
@@ -106,8 +106,10 @@ def sample_frames(window, size, first, seconds, fps, *, screenshot=None):
 
     def percentile(p):
         if intervals:
-            return round(intervals[(len(intervals) * p - 1) // 100] * 1000, 2)
+            return round(intervals[(len(intervals) * p - 1) // 1000] * 1000, 2)
 
     return dict(changes=changes, advanced=last - first, samples=samples, elapsed=elapsed,
-                skipped=last - first - changes, p95_ms=percentile(95), p99_ms=percentile(99),
+                skipped=last - first - changes, p95_ms=percentile(950), p99_ms=percentile(990),
+                p999_ms=percentile(999) if len(intervals) >= 1000 else None,
+                gaps_over_2_frames=sum(gap > 2 / fps for gap in intervals),
                 max_gap_ms=round(1000 * max(longest, end - previous)))

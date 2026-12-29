@@ -42,11 +42,11 @@ def stationary(cpu):
     return round(100 * (cpu() - initial) / (monotonic() - start), 1)
 
 
-def playback(window, size, cpu):
+def playback(window, size, cpu, seconds=1.3, duration=10):
     sleep(.3)
     last = wait(lambda: frame_id(window, size), lambda n: n is not None)
     initial = cpu()
-    data = sample_frames(window, size, last, 1.3, 60)
+    data = sample_frames(window, size, last, seconds, 60, duration=duration)
     used = cpu() - initial
     elapsed = data.pop("elapsed")
     return dict(**data, fps=round(data["changes"] / elapsed, 2),
@@ -87,7 +87,7 @@ def graphics_memory(pid):
     raise RuntimeError(f"未检测到播放器进程 {pid} 的 NVIDIA 图形上下文")
 
 
-def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
+def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow_up=False):
     name = row["name"]
     env = prepare(folder, name, row["hardware"])
     full = (screen.screen().width_in_pixels, screen.screen().height_in_pixels)
@@ -142,7 +142,7 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
         row["full_size"] = full
         row["stage"] = "fullscreen"
         full_win = fullscreen(True)
-        row["full"] = playback(full_win, full, cpu)
+        row["full"] = playback(full_win, full, cpu, soak or 1.3, soak + 10)
         if row.get("media_info"):
             check(info_visible(full_win), "全屏播放期间媒体信息消失")
         player.Pause()
@@ -153,29 +153,10 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
             wait(lambda: info_visible(win))
             sp.run(["xdotool", "key", "ctrl+i"], check=True, timeout=3)
             wait(lambda: not info_visible(win))
-        row["stage"] = "seek"
-        sleep(.2)
-        track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
-        start = monotonic()
-        player.SetPosition(track, 7_000_000)
-        target = 7 * 60
-        while frame_id(win) != target:
-            if monotonic() - start > 3:
-                raise RuntimeError(f"未显示目标帧 {target}，实际 {frame_id(win)}")
-            sleep(.003)
-        row["seek_ms"] = round((monotonic() - start) * 1000)
-        row["paused_pct"] = stationary(cpu)
-        check(frame_id(win) == target and abs(position() - 7_000_000) < 100_000, "暂停位置不符")
         if name != "cpp":
             row["decoder"] = detect(folder, name)
-        row["stage"] = "drag"
-        matched = row.get("matched_drag", False)
-        row.update(measure_drag(win, position, cpu, matched=matched))
-        if matched:
-            sleep(.1)
-            check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "拖动后未保持暂停")
-            check(frame_id(win) == row["drag_frame"] and abs(position() - row["drag_target_us"]) < 1_000,
-                  "拖动后画面或位置未稳定在目标帧")
+        if not soak:
+            measure_seek(row, player, props, position, win, cpu, follow_up)
         row["stage"] = "idle"
         player.Stop()
         state("Stopped")
@@ -188,7 +169,54 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False):
     for stage in ("window", "full"):
         row["stage"] = stage
         check(row[stage]["advanced"] > 0, f"{stage} 帧号未推进")
+    if soak:
+        check(abs(row["full"]["advanced"] - soak * 60) < 60, "长时间全屏播放进度异常")
     del row["stage"]
+
+
+def measure_seek(row, player, props, position, win, cpu, follow_up):
+    row["stage"] = "seek"
+    sleep(.2)
+    track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
+    start = monotonic()
+    player.SetPosition(track, 7_000_000)
+    wait_frame(win, 420, start)
+    row["seek_ms"] = round((monotonic() - start) * 1000)
+    row["paused_pct"] = stationary(cpu)
+    check(frame_id(win) == 420 and abs(position() - 7_000_000) < 100_000, "暂停位置不符")
+    row["stage"] = "drag"
+    matched = row.get("matched_drag", False)
+    row.update(measure_drag(win, position, cpu, matched=matched))
+    if follow_up:
+        check(abs(position() - row["drag_target_us"]) < 1_000, "拖动后位置不符")
+        row["stage"] = "step"
+        start = monotonic()
+        before = cpu()
+        sp.run(["xdotool", "key", "period"], check=True, timeout=3)
+        wait_frame(win, row["drag_frame"] + 1, start)
+        row["step_ms"] = round((monotonic() - start) * 1000, 2)
+        row["step_cpu_ms"] = round((cpu() - before) * 1000)
+        check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "逐帧后未保持暂停")
+        row["stage"] = "resume"
+        start = monotonic()
+        player.Play()
+        while (frame_id(win) or 0) <= row["drag_frame"] + 1:
+            check(monotonic() - start < 3, "恢复播放后画面未推进")
+            sleep(.003)
+        row["resume_ms"] = round((monotonic() - start) * 1000, 2)
+        check(props.Get(PLAYER, "PlaybackStatus") == "Playing", "恢复播放后状态不符")
+    elif matched:
+        sleep(.1)
+        check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "拖动后未保持暂停")
+        check(frame_id(win) == row["drag_frame"] and abs(position() - row["drag_target_us"]) < 1_000,
+              "拖动后画面或位置未稳定在目标帧")
+
+
+def wait_frame(win, target, start):
+    while frame_id(win) != target:
+        if monotonic() - start > 3:
+            raise RuntimeError(f"未显示目标帧 {target}，实际 {frame_id(win)}")
+        sleep(.003)
 
 
 def window_manager(root, *, nvidia):
@@ -201,21 +229,29 @@ def run(args):
     configure_desktop(root, nvidia=args.nvidia)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     clip = root / "frames.mkv"
-    fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1)
+    fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1, duration=args.soak + 10)
     bus, screen = dbus.SessionBus(), display.Display()
     order = random.Random(487)
     failed = False
     with window_manager(root, nvidia=args.nvidia):
         sleep(.8)
         for i in range(0, args.rounds + 1):
-            for name in order.sample(args.players, len(args.players)):
-                folder = root / f"{i}-{name}"
+            runs = [(name, args.cpp if name == "cpp" else args.bin_dir / f"player-{name}")
+                    for name in order.sample(args.players, len(args.players))]
+            if args.cpp_baseline:
+                runs.insert(0, ("cpp", args.cpp_baseline))
+            for j, (name, exe) in enumerate(runs):
+                folder = root / (f"{i}-{name}-baseline" if args.cpp_baseline and j == 0 else f"{i}-{name}")
                 folder.mkdir(mode=0o700)
-                exe = args.cpp if name == "cpp" else args.bin_dir / f"player-{name}"
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
                            matched_drag=args.matched_drag, media_info=args.media_info)
+                if args.cpp_baseline:
+                    row["variant"] = "baseline" if j == 0 else "candidate"
+                if args.soak:
+                    row["soak_seconds"] = args.soak
                 try:
-                    measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia)
+                    measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia,
+                            soak=args.soak, follow_up=args.follow_up)
                 except Exception as error:
                     row["error"] = str(error)
                     failed = True
@@ -228,6 +264,9 @@ if __name__ == "__main__":
     parser.add_argument("--players", choices=PLAYERS, nargs="+", default=PLAYERS)
     parser.add_argument("--bin-dir", type=Path, default=Path("target/release"))
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
+    parser.add_argument("--cpp-baseline", type=Path, help="每轮先运行此 C++ 基线，再运行 --cpp")
+    parser.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
+    parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
     parser.add_argument("--matched-drag", action="store_true", help="用两秒关键帧间隔，严格核对拖动到第五秒的第 300 帧")
     parser.add_argument("--media-info", action="store_true", help="在窗口和全屏播放时显示媒体信息，跳转前关闭")
@@ -236,6 +275,12 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if (args.cpp_baseline or args.follow_up) and args.players != ["cpp"]:
+        parser.error("版本对照和逐帧测试要求 --players cpp")
+    if args.follow_up and (not args.matched_drag or args.soak):
+        parser.error("逐帧测试需要 --matched-drag，不能与 --soak 同用")
+    if not 0 <= args.soak <= 240:
+        parser.error("全屏采样时长应在 0 到 240 秒内")
     if len(set(args.players)) != len(args.players):
         parser.error("前端名称不能重复")
     if args.rounds < 0:
