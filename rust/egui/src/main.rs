@@ -53,7 +53,11 @@ fn pixels(texture: Texture) -> egui::ColorImage {
 
 fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, pixels: egui::ColorImage) {
     if let Some(handle) = slot {
-        handle.set(pixels, TextureOptions::LINEAR);
+        if handle.size() == pixels.size {
+            handle.set_partial([0, 0], pixels, TextureOptions::LINEAR);
+        } else {
+            handle.set(pixels, TextureOptions::LINEAR);
+        }
     } else {
         *slot = Some(ctx.load_texture("video", pixels, TextureOptions::LINEAR));
     }
