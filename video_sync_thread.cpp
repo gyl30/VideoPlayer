@@ -39,7 +39,27 @@ void video_sync_thread::paused(bool p)
 
 std::optional<double> video_sync_thread::shown_frame_start() const
 {
-    return shown_serial_.load() == packet_queue_->serial() ? std::optional<double>(shown_start_.load()) : std::nullopt;
+    return shown_serial_.load() == packet_queue_->serial() && pending_seek_pts_.load() == AV_NOPTS_VALUE
+               ? std::optional<double>(shown_start_.load())
+               : std::nullopt;
+}
+
+bool video_sync_thread::try_seek_buffered(double target)
+{
+    if (!paused_.load() || pending_steps_.load() != 0 || !shown_frame_start().has_value() || target <= clock_->get())
+    {
+        return false;
+    }
+    const int serial = packet_queue_->serial();
+    const int64_t pts = av_rescale_q(static_cast<int64_t>(target * AV_TIME_BASE), AV_TIME_BASE_Q, time_base_);
+    if (!frame_queue_->any_of([serial, pts](const auto &frame)
+                              { return frame != nullptr && frame->serial() == serial && frame->timestamp() == pts; }))
+    {
+        return false;
+    }
+    clock_->set(target, serial);
+    pending_seek_pts_.store(pts);
+    return true;
 }
 
 bool video_sync_thread::finished() const
@@ -81,7 +101,7 @@ void video_sync_thread::run()
 
     while (!isInterruptionRequested())
     {
-        if (paused_.load() && pending_steps_.load() == 0 && shown_serial_.load() == packet_queue_->serial())
+        if (paused_.load() && pending_steps_.load() == 0 && shown_frame_start().has_value())
         {
             msleep(10);
             continue;
@@ -108,6 +128,7 @@ void video_sync_thread::run()
             LOG_INFO("video sync thread received flush");
             finished_serial_.store(-1);
             pending_steps_.store(0);
+            pending_seek_pts_.store(AV_NOPTS_VALUE);
             timeline_valid_ = false;
             continue;
         }
@@ -124,12 +145,21 @@ void video_sync_thread::run()
         const double pts = frame_position(*frame);
         bool discard_frame = false;
         bool preview_frame = false;
+        bool buffered_seek = false;
 
         while (!isInterruptionRequested())
         {
             if (frame->serial() != packet_queue_->serial())
             {
                 discard_frame = true;
+                break;
+            }
+
+            if (const int64_t target = pending_seek_pts_.load(); target != AV_NOPTS_VALUE)
+            {
+                discard_frame = frame->timestamp() != target;
+                buffered_seek = true;
+                preview_frame = true;
                 break;
             }
 
@@ -200,6 +230,10 @@ void video_sync_thread::run()
 
         shown_start_.store(pts - (static_cast<double>(frame->start_offset()) * av_q2d(time_base_)));
         shown_serial_.store(frame->serial());
+        if (buffered_seek)
+        {
+            pending_seek_pts_.store(AV_NOPTS_VALUE);
+        }
 
         auto display_frame = scaler_.to_display_frame(decoded_frame);
         if (display_frame == nullptr)

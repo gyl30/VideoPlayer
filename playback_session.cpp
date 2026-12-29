@@ -342,6 +342,11 @@ std::optional<double> playback_session::previous_frame_position() const
 
 void playback_session::seek(double target)
 {
+    if (audio_backend_ == nullptr && sync_thread_ != nullptr && sync_thread_->try_seek_buffered(target))
+    {
+        emit seek_finished(true, target);
+        return;
+    }
     if (audio_backend_ != nullptr)
     {
         audio_backend_->flush();

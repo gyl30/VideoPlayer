@@ -28,6 +28,8 @@ class video_sync_thread : public QThread
     void set_deinterlace(bool enabled) { deinterlace_.store(enabled); }
     // 暂停时再显示一帧。
     void step() { ++pending_steps_; }
+    // 仅在暂停且目标时间戳已预读时复用画面，不移动解复用器。
+    [[nodiscard]] bool try_seek_buffered(double target);
     // 当前画面的开始时间，跳转后的画面尚未显示时为空。
     [[nodiscard]] std::optional<double> shown_frame_start() const;
     [[nodiscard]] bool finished() const;
@@ -53,6 +55,7 @@ class video_sync_thread : public QThread
     std::atomic<int> shown_serial_{-1};
     std::atomic<double> shown_start_{0.0};
     std::atomic<int> pending_steps_{0};
+    std::atomic<int64_t> pending_seek_pts_{AV_NOPTS_VALUE};
     video_scaler scaler_;
     deinterlacer deinterlacer_;
     std::atomic<bool> deinterlace_{true};

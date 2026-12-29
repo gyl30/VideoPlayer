@@ -425,6 +425,10 @@ void decoder::run()
         {
             current_serial = pkt->serial();
         }
+        if (current_serial != packet_queue_->serial())
+        {
+            continue;
+        }
 
         if (pkt != nullptr && pkt->flush())
         {
@@ -482,6 +486,10 @@ void decoder::run()
         {
             auto frame = std::make_shared<media_frame>();
             ret = avcodec_receive_frame(codec_ctx_, frame->raw());
+            if (aborted_.load() || current_serial != packet_queue_->serial())
+            {
+                break;
+            }
 
             const bool rejected = hw_rejected_ && raw_pkt != nullptr && !frame_emitted_for_packet;
             if (!rejected && (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF))
@@ -576,7 +584,7 @@ void decoder::run()
             }
         }
 
-        if (raw_pkt == nullptr)
+        if (raw_pkt == nullptr && !aborted_.load() && current_serial == packet_queue_->serial())
         {
             LOG_INFO("decoder finished draining, waiting for next command name {}", name_);
             if (discard_until != AV_NOPTS_VALUE)

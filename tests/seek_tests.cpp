@@ -31,6 +31,7 @@ class seek_tests : public QObject
     void low_frame_rate_keeps_up();
     void video_read_ahead();
     void paused_seek_read_ahead();
+    void paused_seek_reuses_exact_frame();
     void resume_after_blocked_ui_data();
     void resume_after_blocked_ui();
     void all_frames_decoded();
@@ -317,6 +318,50 @@ void seek_tests::paused_seek_read_ahead()
     session.set_paused(false);
     QTRY_COMPARE(session.statistics().video.count, capacity);
     QTRY_VERIFY(shown > 3.0 + k_frame_seconds);
+}
+
+void seek_tests::paused_seek_reuses_exact_frame()
+{
+    playback_session session;
+    QVERIFY(session.open(video_only_path_.toStdString(), {}));
+    session.set_paused(true);
+    const double tick = av_q2d(session.media().time_base(session.media().video_index()));
+    QList<double> shown;
+    int serial = -1;
+    connect(&session,
+            &playback_session::frame_ready,
+            this,
+            [&](const std::shared_ptr<media_frame> &frame)
+            {
+                shown.append(frame->timestamp() * tick);
+                serial = frame->serial();
+            });
+
+    session.seek(3.0);
+    QTRY_VERIFY(!shown.empty());
+    QCOMPARE(shown.last(), 3.0);
+    QTRY_COMPARE(session.statistics().video.count, size_t{1});
+    const int original_serial = serial;
+    session.seek(3.1);
+    QTRY_COMPARE(shown.last(), 3.1);
+    QCOMPARE(serial, original_serial);
+    QCOMPARE(session.position(), 3.1);
+
+    session.seek(3.15);
+    QTRY_COMPARE(shown.last(), 3.15);
+    QVERIFY(serial != original_serial);
+    session.step_forward();
+    QTRY_COMPARE(shown.last(), 3.2);
+    QTRY_COMPARE(session.statistics().video.count, size_t{1});
+
+    shown.clear();
+    session.seek(3.3);
+    session.seek(5.0);
+    QTRY_VERIFY(!shown.empty());
+    QCOMPARE(shown.size(), 1);
+    QCOMPARE(shown.first(), 5.0);
+    session.set_paused(false);
+    QTRY_VERIFY(shown.last() > 5.0);
 }
 
 void seek_tests::resume_after_blocked_ui_data()

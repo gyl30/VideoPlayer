@@ -2,7 +2,7 @@
 #define SAFE_QUEUE_H
 
 #include <algorithm>
-#include <queue>
+#include <deque>
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
@@ -30,7 +30,7 @@ class safe_queue
             return false;
         }
 
-        queue_.push(std::move(value));
+        queue_.push_back(std::move(value));
         cond_not_empty_.notify_one();
         return true;
     }
@@ -47,7 +47,7 @@ class safe_queue
         }
 
         out_value = std::move(queue_.front());
-        queue_.pop();
+        queue_.pop_front();
         cond_not_full_.notify_one();
 
         return true;
@@ -56,9 +56,16 @@ class safe_queue
     void clear()
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        std::queue<T> empty;
+        std::deque<T> empty;
         std::swap(queue_, empty);
         cond_not_full_.notify_all();
+    }
+
+    template <typename Predicate>
+    [[nodiscard]] bool any_of(Predicate matches) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::any_of(queue_.begin(), queue_.end(), matches);
     }
 
     template <typename Predicate>
@@ -67,7 +74,7 @@ class safe_queue
         std::lock_guard<std::mutex> lock(mutex_);
         while (!queue_.empty() && discard(queue_.front()))
         {
-            queue_.pop();
+            queue_.pop_front();
         }
         cond_not_full_.notify_all();
     }
@@ -94,8 +101,8 @@ class safe_queue
 
     void finish_seek(T first)
     {
-        std::queue<T> fresh;
-        fresh.push(std::move(first));
+        std::deque<T> fresh;
+        fresh.push_back(std::move(first));
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_ == state::seeking)
         {
@@ -150,7 +157,7 @@ class safe_queue
    private:
     [[nodiscard]] bool full_locked() const { return queue_.size() >= max_size_ || (!prefetch_ && !queue_.empty()); }
 
-    std::queue<T> queue_;
+    std::deque<T> queue_;
     mutable std::mutex mutex_;
     size_t max_size_{0};
     bool prefetch_{true};
