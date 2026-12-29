@@ -28,6 +28,7 @@ class seek_tests : public QObject
     void paused_seek_updates_picture_data();
     void paused_seek_updates_picture();
     void low_frame_rate_keeps_up();
+    void video_read_ahead();
     void all_frames_decoded();
     void audio_starts_at_target();
 
@@ -271,6 +272,22 @@ void seek_tests::low_frame_rate_keeps_up()
     seek(window, 15);
     QTest::qWait(1500);
     QVERIFY2(std::abs(picture_second() - 16) <= 1, qPrintable(QString("跳转到 15 秒后 1.5 秒显示第 %1 帧").arg(picture_second())));
+}
+
+void seek_tests::video_read_ahead()
+{
+    const QString path = directory_.filePath("4k.mkv");
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "color=size=3840x2160:rate=60", "-frames:v", "2", "-c:v", "mpeg4", path});
+    playback_session small;
+    QVERIFY(small.open(video_only_path_.toStdString(), {}));
+    QCOMPARE(small.statistics().video.capacity, size_t{16});
+
+    playback_session large;
+    QVERIFY(large.open(path.toStdString(), {}));
+    const size_t capacity = large.statistics().video.capacity;
+    QVERIFY(capacity >= 4);
+    QVERIFY(capacity * 3840 * 2160 * 3 / 2 <= 96 * 1024 * 1024);
+    QTRY_COMPARE(large.statistics().output_frames, 2);
 }
 
 void seek_tests::all_frames_decoded()

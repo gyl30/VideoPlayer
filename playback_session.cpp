@@ -4,6 +4,11 @@
 #include "media_files.h"
 #include "playback_session.h"
 
+extern "C"
+{
+#include <libavutil/imgutils.h>
+}
+
 playback_session::~playback_session()
 {
     LOG_INFO("playback session stopping");
@@ -70,10 +75,17 @@ bool playback_session::open(const std::string &path, const playback_options &opt
 bool playback_session::open_video(bool hardware_decode)
 {
     const int index = demuxer_.video_index();
-    if (!video_decoder_.open(demuxer_.codec_par(index), &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index)))
+    const auto *parameters = demuxer_.codec_par(index);
+    if (!video_decoder_.open(parameters, &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index)))
     {
         LOG_ERROR("failed to open video decoder");
         return false;
+    }
+    const int frame_bytes = av_image_get_buffer_size(static_cast<AVPixelFormat>(parameters->format), parameters->width, parameters->height, 32);
+    if (frame_bytes > 0)
+    {
+        constexpr int k_video_queue_bytes = 96 * 1024 * 1024;
+        video_frames_.limit_capacity(static_cast<size_t>(std::max(4, k_video_queue_bytes / frame_bytes)));
     }
     return true;
 }

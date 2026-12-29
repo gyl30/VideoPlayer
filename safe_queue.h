@@ -1,6 +1,7 @@
 #ifndef SAFE_QUEUE_H
 #define SAFE_QUEUE_H
 
+#include <algorithm>
 #include <queue>
 #include <mutex>
 #include <atomic>
@@ -70,7 +71,17 @@ class safe_queue
 
     void reset() { abort_flag_.store(false); }
 
-    [[nodiscard]] size_t capacity() const { return max_size_; }
+    void limit_capacity(size_t limit)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        max_size_ = std::min(max_size_, std::max(size_t{1}, limit));
+    }
+
+    [[nodiscard]] size_t capacity() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return max_size_;
+    }
 
     [[nodiscard]] size_t size() const
     {
