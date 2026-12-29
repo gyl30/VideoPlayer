@@ -69,9 +69,10 @@ impl Picture {
         };
         if matches!(info.format(), VideoFormat::I420 | VideoFormat::Nv12)
             && hdr.is_none()
+            && yuv::Yuv::uploadable(&frame)
             && let Some(matrix) = yuv::matrix(color)
         {
-            let yuv = yuv::Yuv::new(frame, matrix)?;
+            let yuv = yuv::Yuv::new(frame, matrix);
             return Some(picture(Pixels::Yuv(Arc::new(yuv))));
         }
         let frame = match info.format() {

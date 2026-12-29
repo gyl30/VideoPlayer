@@ -1,7 +1,7 @@
 use super::{Picture, Pixels};
 use gst_video::{
-    VideoColorRange, VideoColorimetry, VideoConverter, VideoFormat, VideoFrame, VideoInfo,
-    prelude::*, video_frame::Readable,
+    VideoChromaSite, VideoColorRange, VideoColorimetry, VideoConverter, VideoFormat, VideoFrame,
+    VideoInfo, prelude::*, video_frame::Readable,
 };
 use std::sync::OnceLock;
 
@@ -47,22 +47,48 @@ pub struct YuvPlane<'a> {
 }
 
 impl Yuv {
-    pub(super) fn new(frame: Mapped, matrix: [[f32; 4]; 3]) -> Option<Self> {
-        for plane in 0..frame.n_planes() {
-            let stride = usize::try_from(frame.plane_stride()[plane as usize]).ok()?;
-            let width = frame.comp_width(plane) as usize * frame.comp_pstride(plane) as usize;
-            if stride < width
-                || frame.plane_data(plane).ok()?.len()
-                    < stride.checked_mul(frame.comp_height(plane) as usize)?
-            {
-                return None;
-            }
+    pub(super) fn uploadable(frame: &Mapped) -> bool {
+        if frame
+            .info()
+            .chroma_site()
+            .contains(VideoChromaSite::ALT_LINE)
+        {
+            return false;
         }
-        Some(Self {
+        (0..frame.n_planes()).all(|plane| {
+            let Ok(stride) = usize::try_from(frame.plane_stride()[plane as usize]) else {
+                return false;
+            };
+            let step = frame.comp_pstride(plane) as usize;
+            stride >= frame.comp_width(plane) as usize * step
+                && stride.is_multiple_of(step)
+                && frame
+                    .plane_data(plane)
+                    .is_ok_and(|data| data.len() / stride >= frame.comp_height(plane) as usize)
+        })
+    }
+
+    pub(super) fn new(frame: Mapped, matrix: [[f32; 4]; 3]) -> Self {
+        Self {
             frame,
             matrix,
             rgb: OnceLock::new(),
-        })
+        }
+    }
+
+    pub fn chroma_transform(&self) -> [f32; 4] {
+        let site = self.frame.info().chroma_site();
+        let [w, h] = self.size();
+        let axis = |n: usize, flag| {
+            let span = (2 * n.div_ceil(2)) as f32;
+            (
+                n as f32 / span,
+                if site.contains(flag) { 0.5 / span } else { 0. },
+            )
+        };
+        let (sx, dx) = axis(w, VideoChromaSite::H_COSITED);
+        let (sy, dy) = axis(h, VideoChromaSite::V_COSITED);
+        [sx, sy, dx, dy]
     }
 
     pub fn size(&self) -> [usize; 2] {
@@ -126,6 +152,47 @@ impl Yuv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bottom_up_nv12_uses_the_converter_without_losing_the_top_row() {
+        gst::init().unwrap();
+        let format = VideoFormat::Nv12;
+        let info = VideoInfo::builder(format, 4, 2).build().unwrap();
+        let caps = info.to_caps().unwrap();
+        let mut buffer = gst::Buffer::from_mut_slice(vec![
+            16, 16, 16, 16, 235, 235, 235, 235, 128, 128, 128, 128,
+        ]);
+        gst_video::VideoMeta::add_full(
+            buffer.get_mut().unwrap(),
+            gst_video::VideoFrameFlags::empty(),
+            format,
+            4,
+            2,
+            &[4, 8],
+            &[-4, 4],
+        )
+        .unwrap();
+        let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+        let (pic, ..) = Picture::from_sample(&sample).unwrap();
+        assert!(!matches!(pic.bgra, Pixels::Yuv(_)));
+        assert!(pic.bgra[0] > 245 && pic.bgra[16] < 10);
+    }
+
+    #[test]
+    fn odd_chroma_planes_align_to_the_declared_sample_centres() {
+        gst::init().unwrap();
+        for (site, centre) in [(VideoChromaSite::JPEG, 3.), (VideoChromaSite::MPEG2, 2.5)] {
+            let info = VideoInfo::builder(VideoFormat::I420, 7, 3)
+                .chroma_site(site)
+                .build()
+                .unwrap();
+            let buf = gst::Buffer::with_size(info.size()).unwrap();
+            let frame = VideoFrame::from_buffer_readable(buf, &info).unwrap();
+            let [sx, sy, dx, dy] = Yuv::new(frame, [[0.; 4]; 3]).chroma_transform();
+            assert_eq!(centre / 7. * sx + dx, 1.5 / 4.);
+            assert_eq!(1. / 3. * sy + dy, 0.5 / 2.);
+        }
+    }
 
     #[test]
     fn hdr_i420_retains_luma_until_tone_mapping() {

@@ -84,6 +84,11 @@ impl YuvFrame {
         self.pixels.matrix
     }
 
+    /// 归一化色度坐标等于亮度坐标乘前两项，再加后两项。
+    pub fn chroma_transform(&self) -> [f32; 4] {
+        self.pixels.chroma_transform()
+    }
+
     /// 以画面中心为原点，视口坐标乘此比例得到纹理坐标。
     pub fn uv_scale(&self) -> [f32; 2] {
         self.uv_scale
