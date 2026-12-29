@@ -221,6 +221,18 @@ fn set_flag(pipeline: &gst::Element, name: &str, on: bool) {
         pipeline.set_property_from_value("flags", &v)
     }
 }
+
+fn video_caps(display: bool) -> gst::Caps {
+    let caps = gst::Caps::builder("video/x-raw");
+    if display {
+        caps.field("format", gst::List::new(["BGRA", "RGBA64_LE"]))
+            .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+            .build()
+    } else {
+        caps.build()
+    }
+}
+
 impl Session {
     pub fn open(
         path: PathBuf,
@@ -248,16 +260,13 @@ impl Session {
         paused: bool,
         decode: Decode,
     ) -> Result<Self> {
-        let preview = decode == Decode::Preview;
+        let reader = decode.is_reader();
         gst::init()?;
         let pipeline = gst::ElementFactory::make("playbin")
             .property("uri", uri(&path)?)
             .build()
             .context("缺少 GStreamer playback 插件")?;
-        let caps = gst::Caps::builder("video/x-raw")
-            .field("format", gst::List::new(["BGRA", "RGBA64_LE"]))
-            .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
-            .build();
+        let caps = video_caps(!opts.audio_only && decode != Decode::Timeline);
         let sink = gst_app::AppSink::builder()
             .caps(&caps)
             .max_buffers(1)
@@ -267,18 +276,18 @@ impl Session {
             .build();
         pipeline.set_property("video-sink", &sink);
         set_flag(&pipeline, "video", true);
-        set_flag(&pipeline, "audio", !preview);
+        set_flag(&pipeline, "audio", !reader);
         set_flag(&pipeline, "deinterlace", lib.deinterlace);
         decoder::configure(&pipeline, decode);
         let placement = Arc::new(overlay::Placement::default());
-        if !preview {
+        if !reader {
             capture::preserve_originals(&pipeline);
             placement.attach(&pipeline);
         }
         if let Some(s) = &sub {
             pipeline.set_property("suburi", uri(s.path())?)
         }
-        let gain = if preview {
+        let gain = if reader {
             None
         } else {
             audio::Gain::attach(&pipeline)
@@ -362,7 +371,7 @@ impl Session {
     pub fn apply(&self, lib: &Library, opts: &Options) {
         if let Some(gain) = &self.gain {
             gain.set(lib.volume);
-        } else if self.decode != Decode::Preview {
+        } else if !self.decode.is_reader() {
             self.pipeline
                 .set_property("volume", f64::from(audio::gain(lib.volume)));
         }
@@ -375,7 +384,7 @@ impl Session {
         set_flag(
             &self.pipeline,
             "text",
-            self.decode != Decode::Preview && !lib.hide_subs,
+            !self.decode.is_reader() && !lib.hide_subs,
         );
         set_flag(&self.pipeline, "deinterlace", lib.deinterlace);
     }
@@ -607,7 +616,7 @@ impl Session {
                 index += 1;
             }
         }
-        if self.decode != Decode::Preview {
+        if !self.decode.is_reader() {
             self.details.sideways = matches!(
                 orientation,
                 Some(Orientation::_90r | Orientation::_90l | Orientation::UlLr | Orientation::UrLl)
@@ -623,6 +632,8 @@ impl Session {
 
     pub fn set_audio_only(&mut self, enabled: bool, speed: f64) -> Result<()> {
         self.audio_only = enabled;
+        self.sink.set_caps(Some(&video_caps(!enabled)));
+        self.sink.send_event(gst::event::Reconfigure::new());
         if enabled {
             self.picture = None;
             self.original = None;

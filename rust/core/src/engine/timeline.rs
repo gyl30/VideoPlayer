@@ -1,6 +1,6 @@
 //! 向后逐帧需要知道当前帧和上一帧的真实起点。精确 seek 可能裁掉
 //! 目标时间之前的 PTS，因此在独立管道中从关键帧开始收集一小段时间轴。
-use super::{Library, Options, Session};
+use super::{Decode, Library, Options, Session};
 use gst::{ClockTime, prelude::*};
 use std::{
     path::Path,
@@ -70,13 +70,13 @@ impl Timeline {
 }
 
 fn read(path: &Path, cursor: f64) -> anyhow::Result<Vec<f64>> {
-    let mut reader = Session::open(
+    let mut reader = Session::start(
         path.to_owned(),
         None,
         &Library::default(),
         &Options::default(),
         true,
-        true,
+        Decode::Timeline,
     )?;
     reader.sink.set_sync(false);
     reader.sink.set_drop(false);

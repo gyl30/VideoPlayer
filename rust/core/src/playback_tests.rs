@@ -1618,6 +1618,29 @@ fn manual_open_reports_a_bad_track_but_automatic_playback_skips_it() {
 }
 
 #[test]
+fn audio_only_keeps_playing_and_restores_video_and_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("movie.webm");
+    fixture(&video, RED);
+    let mut p = Player::create("video_toggle", tmp.path().into(), vec![video]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 >= 7.9);
+    for _ in 0..2 {
+        let start = p.times().0;
+        p.pick(crate::menu::Choice::ToggleAudio);
+        wait_for(&mut p, |p| p.times().0 > start + 0.2);
+        assert!(!p.has_video() && !p.state.paused);
+        p.pick(crate::menu::Choice::ToggleAudio);
+        wait_for(&mut p, |p| p.has_video());
+        assert!(p.times().0 > start && !p.state.paused);
+    }
+    p.dispatch(Action::Hover(0.25));
+    wait_for(&mut p, |p| p.preview.image().is_some());
+    let (second, pic) = p.preview.image().unwrap();
+    assert_eq!(*second, 2);
+    assert!(pic.bgra[2] > 210 && pic.bgra[0] < 40);
+}
+
+#[test]
 fn audio_only_accepts_external_subtitles_and_restores_the_paused_frame() {
     let tmp = tempfile::tempdir().unwrap();
     let media = tmp.path().join("movie.webm");

@@ -5,6 +5,13 @@ pub(super) enum Decode {
     PreferHardware,
     Software,
     Preview,
+    Timeline,
+}
+
+impl Decode {
+    pub(super) fn is_reader(self) -> bool {
+        matches!(self, Self::Preview | Self::Timeline)
+    }
 }
 
 fn video(factory: &ElementFactory) -> bool {
