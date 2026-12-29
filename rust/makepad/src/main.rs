@@ -759,13 +759,6 @@ impl App {
                     .apply_over(cx, live! {margin:{left:(left)}});
             }
         }
-        let (start, end) = state.times();
-        self.ui.label(id!(elapsed)).set_text(cx, start);
-        self.ui.label(id!(duration)).set_text(cx, end);
-        if state.toolbar_changed(&self.previous) {
-            self.update_buttons(cx, state);
-        }
-        self.previous.clone_from(state);
         let seek = self.ui.image(id!(seek));
         let width = seek.area().rect(cx).size.x as u32;
         if width > 0
@@ -773,6 +766,22 @@ impl App {
         {
             upload(cx, seek, &mut self.seek_texture, frame);
         }
+        if state.times() != self.previous.times() {
+            let (start, end) = state.times();
+            self.ui.label(id!(elapsed)).set_text(cx, start);
+            self.ui.label(id!(duration)).set_text(cx, end);
+        }
+        if state.toolbar_changed(&self.previous)
+            || state.playlist_open != self.previous.playlist_open
+        {
+            self.update_buttons(cx, state);
+            self.update_volume(cx, state);
+            panel.redraw(cx);
+        }
+        self.previous.clone_from(state);
+    }
+
+    fn update_volume(&self, cx: &mut Cx, state: &State) {
         let volume = state.slider_volume() as f64 / 100.;
         let tint = Vec4::from_u32((state.volume_fill() << 8) | 255);
         let handle = Vec4::from_u32((state.volume_handle() << 8) | 255);
@@ -784,7 +793,6 @@ impl App {
             cx,
             live! {draw_bg:{value:(volume),tint:(tint),handle:(handle)}},
         );
-        panel.redraw(cx);
     }
 
     // Makepad 1.0 的 Linux 后端未处理 FullscreenWindow 和 SetTopmost。
