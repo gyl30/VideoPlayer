@@ -792,6 +792,10 @@ fn decode_and_render() -> Result<()> {
         ensure!(player.size == size, "输出尺寸超出播放器范围");
     }
     let verify = env::var_os("VP_BENCH_VERIFY").is_some();
+    let audio_only = env::var_os("VP_BENCH_AUDIO_ONLY").is_some();
+    ensure!(!audio_only || !verify, "仅音频模式没有可校验的输出画面");
+    player.opts.audio_only = audio_only;
+    player.lib.hardware = env::var_os("VP_BENCH_HARDWARE").is_some();
     let mut hash = DefaultHasher::new();
     let mut frames = 0;
     let start = Instant::now();
@@ -812,26 +816,53 @@ fn decode_and_render() -> Result<()> {
     loop {
         ensure!(start.elapsed() < Duration::from_secs(60), "解码超时");
         let session = player.session.as_mut().unwrap();
-        if session.update_picture() {
+        if audio_only {
+            if session
+                .sink
+                .try_pull_sample(ClockTime::from_mseconds(100))
+                .is_some()
+            {
+                frames += 1;
+                continue;
+            }
+        } else if session.update_picture() {
             let frame = crate::view::draw(&mut player)?;
             if verify {
                 hash.write(&frame.rgba);
             }
             std::hint::black_box(frame);
             frames += 1;
-        } else if session.sink.is_eos() {
-            break;
-        } else {
-            std::thread::sleep(Duration::from_micros(100));
+            continue;
         }
+        if session.sink.is_eos() {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(100));
     }
     ensure!(
         frames == expected && frames > 0,
         "得到 {frames} 帧，期望 {expected} 帧"
     );
+    let elapsed = start.elapsed().as_millis();
+    let session = player.session.as_ref().unwrap();
+    let factory = decoder::active(&session.pipeline).and_then(|element| element.factory());
+    let hardware = factory
+        .as_ref()
+        .is_some_and(|f| f.has_type(gst::ElementFactoryType::HARDWARE));
+    let decoder = factory.map_or_else(|| "none".into(), |f| f.name());
+    ensure!(
+        hardware == player.lib.hardware,
+        "实际解码器 {decoder} 与指定模式不符"
+    );
+    let caps = session
+        .sink
+        .static_pad("sink")
+        .and_then(|pad| pad.current_caps())
+        .context("缺少输出格式")?;
+    let format = gst_video::VideoInfo::from_caps(&caps)?.format();
+    println!("decoder={decoder} format={format:?} audio_only={audio_only}");
     println!(
-        "frames={frames} ms={} verify={verify} hash={:x}",
-        start.elapsed().as_millis(),
+        "frames={frames} ms={elapsed} verify={verify} hash={:x}",
         hash.finish()
     );
     Ok(())

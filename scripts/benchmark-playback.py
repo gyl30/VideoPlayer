@@ -23,7 +23,7 @@ BANDS = FRAME_BITS + 2
 BAND = 960 // BANDS
 
 
-def fixture(path, fps):
+def fixture(path, fps, height):
     frames = bytearray()
     for i in range(10 * fps):
         row = [16] + [235 if i & (1 << bit) else 16 for bit in range(FRAME_BITS)] + [235]
@@ -31,7 +31,7 @@ def fixture(path, fps):
         frames.extend(bytes([128]) * (160 * 90 // 2))
     sp.run(["gst-launch-1.0", "-q", "fdsrc", "!", "rawvideoparse", "format=i420",
             "width=160", "height=90", f"framerate={fps}/1", "!", "videoscale", "method=0",
-            "!", "video/x-raw,width=1920,height=1080", "!", "vp8enc", "deadline=1",
+            "!", f"video/x-raw,width={height * 16 // 9},height={height}", "!", "vp8enc", "deadline=1",
             "cpu-used=16", "threads=4", f"keyframe-max-dist={fps}", "!", "webmmux", "!", "filesink",
             f"location={path}"], input=frames, check=True, timeout=90)
 
@@ -112,7 +112,7 @@ def run(args):
                       LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
     clip = root / "frames.webm"
-    fixture(clip, args.fps)
+    fixture(clip, args.fps, args.height)
     bus, screen = dbus.SessionBus(), display.Display()
     with child(root / "wm.log", "compiz", "--sm-disable", "core", "composite", "opengl", "place"):
         sleep(.7)
@@ -121,7 +121,7 @@ def run(args):
         for i in range(args.rounds):
             for j, exe in enumerate(args.players):
                 result = measure(root / f"{i}-{j}", exe, clip, args.fps, bus, screen)
-                print(json.dumps(result), flush=True)
+                print(json.dumps(dict(result, height=args.height)), flush=True)
 
 
 if __name__ == "__main__":
@@ -129,6 +129,8 @@ if __name__ == "__main__":
     parser.add_argument("players", type=Path, nargs="+")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--fps", type=int, choices=(24, 30, 60), default=60)
+    parser.add_argument("--height", type=int, choices=(540, 1080), default=1080,
+                        help="16:9 样片高度，用于对比纹理放大与缩小")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.rounds < 1:
