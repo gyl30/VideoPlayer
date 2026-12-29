@@ -53,6 +53,7 @@ class interaction_tests : public QObject
     void starts_without_focused_button();
     void seek_focus_is_visible();
     void seek_shows_hovered_time();
+    void seek_drag_commits_once();
     void focus_is_visible_data();
     void focus_is_visible();
     void mouse_click_keeps_focus();
@@ -730,6 +731,27 @@ void interaction_tests::seek_focus_is_visible()
     // 只有滑块变化，轨道上方仍是背景色。
     QCOMPARE(focused.pixel(slider->width() / 2, 0), normal.pixel(slider->width() / 2, 0));
     QVERIFY(QColor(normal.pixel(slider->width() / 2, 0)) != current_theme().colors.slider_fill);
+}
+
+void interaction_tests::seek_drag_commits_once()
+{
+    play();
+    auto *slider = window_->findChild<QSlider *>("seekSlider");
+    QVERIFY(slider);
+    QSignalSpy pressed(slider, &QSlider::sliderPressed);
+    QSignalSpy moved(slider, &QSlider::sliderMoved);
+    QSignalSpy released(slider, &QSlider::sliderReleased);
+    QTest::mousePress(slider, Qt::LeftButton, Qt::NoModifier, slider->rect().center());
+    QCOMPARE(pressed.size(), 1);
+    QCOMPARE(slider->sliderPosition(), 30);
+    const QPoint target(slider->width() / 4, 8);
+    QMouseEvent move(QEvent::MouseMove, target, slider->mapToGlobal(target), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(slider, &move);
+    QVERIFY(released.isEmpty());
+    QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier, target);
+    QCOMPARE(moved.size(), 2);
+    QCOMPARE(released.size(), 1);
+    QCOMPARE(slider->value(), 15);
 }
 
 void interaction_tests::seek_shows_hovered_time()

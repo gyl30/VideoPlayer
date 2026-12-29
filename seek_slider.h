@@ -40,7 +40,6 @@ class seek_slider : public QSlider
 
    private:
     [[nodiscard]] int value_at(const QMouseEvent *event) const;
-    void update_slider_position(QMouseEvent *event);
     void show_time_tip(const QMouseEvent *event);
     void hide_time_tip();
     void place_preview();

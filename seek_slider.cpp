@@ -67,8 +67,7 @@ void seek_slider::mousePressEvent(QMouseEvent *event)
     }
 
     setSliderDown(true);
-    emit sliderPressed();
-    update_slider_position(event);
+    setSliderPosition(value_at(event));
     event->accept();
 }
 
@@ -81,7 +80,7 @@ void seek_slider::mouseMoveEvent(QMouseEvent *event)
         return;
     }
 
-    update_slider_position(event);
+    setSliderPosition(value_at(event));
     event->accept();
 }
 
@@ -93,10 +92,9 @@ void seek_slider::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
 
-    update_slider_position(event);
+    setSliderPosition(value_at(event));
     setValue(sliderPosition());
     setSliderDown(false);
-    emit sliderReleased();
     event->accept();
 }
 
@@ -208,11 +206,4 @@ int seek_slider::value_at(const QMouseEvent *event) const
 {
     const int x = std::clamp(static_cast<int>(event->position().x()), 0, std::max(width(), 0));
     return QStyle::sliderValueFromPosition(minimum(), maximum(), x, std::max(width(), 1));
-}
-
-void seek_slider::update_slider_position(QMouseEvent *event)
-{
-    const int value = value_at(event);
-    setSliderPosition(value);
-    emit sliderMoved(value);
 }
