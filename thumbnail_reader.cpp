@@ -1,6 +1,8 @@
 #include <QTransform>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include "deinterlacer.h"
 #include "frame_image.h"
 #include "log.h"
 #include "scoped_exit.h"
@@ -28,12 +30,24 @@ thumbnail_reader::~thumbnail_reader()
     avformat_close_input(&format_);
 }
 
-void thumbnail_reader::request(double seconds)
+void thumbnail_reader::request(double seconds) { submit(thumbnail_, seconds); }
+
+void thumbnail_reader::request_exact(double seconds) { submit(exact_, seconds); }
+
+void thumbnail_reader::cancel_exact()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    exact_.pending.reset();
+    ++exact_.serial;
+    condition_.notify_one();
+}
+
+void thumbnail_reader::submit(request_slot &slot, double seconds)
 {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        seconds_ = seconds;
-        ++requested_;
+        slot.pending = seconds;
+        ++slot.serial;
     }
     condition_.notify_all();
     if (!thread_.joinable())
@@ -52,27 +66,125 @@ void thumbnail_reader::run()
     while (true)
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        condition_.wait(lock, [this]() { return stopped_.load() || processing_ != requested_.load(); });
+        condition_.wait(lock, [this]() { return stopped_.load() || thumbnail_.pending || exact_.pending; });
         if (stopped_.load())
         {
             return;
         }
-        const double seconds = seconds_;
-        processing_ = requested_.load();
+        active_ = thumbnail_.pending ? &thumbnail_ : &exact_;
+        const double seconds = *active_->pending;
+        active_->pending.reset();
+        processing_ = active_->serial.load();
+        const bool exact = active_ == &exact_;
+        if (exact && condition_.wait_for(lock, std::chrono::milliseconds(60), [this] { return superseded(); }))
+        {
+            continue;
+        }
         lock.unlock();
 
-        if (const QImage image = read(seconds); !image.isNull() && !superseded())
+        const auto frame = exact ? read_exact(seconds) : nullptr;
+        const QImage image = exact ? QImage{} : read(seconds);
+        if ((frame || !image.isNull()) && !superseded())
         {
             QMetaObject::invokeMethod(this,
-                                      [this, request = processing_, image]()
+                                      [this, slot = active_, request = processing_, image, frame]()
                                       {
-                                          if (request == requested_.load())
+                                          if (request != slot->serial.load())
+                                          {
+                                              return;
+                                          }
+                                          if (frame)
+                                          {
+                                              emit exact_ready(frame);
+                                          }
+                                          else
                                           {
                                               emit ready(image);
                                           }
                                       });
         }
     }
+}
+
+std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
+{
+    const AVStream *stream = format_->streams[source_.stream_index];
+    const auto *par = stream->codecpar;
+    if (par->codec_id != AV_CODEC_ID_H264 || par->format != AV_PIX_FMT_YUV420P || static_cast<int64_t>(par->width) * par->height < 3840 * 2160 ||
+        par->width > 4096 || par->height > 2160 || !(seconds >= 0.0 && seconds <= k_max_media_seconds))
+    {
+        return {};
+    }
+    const int64_t offset = format_->start_time == AV_NOPTS_VALUE ? 0 : av_rescale_q(format_->start_time, AV_TIME_BASE_Q, stream->time_base);
+    const int64_t target = av_rescale_q(static_cast<int64_t>(seconds * AV_TIME_BASE), AV_TIME_BASE_Q, stream->time_base);
+    if (target < 0 || offset > INT64_MAX - target || av_seek_frame(format_, source_.stream_index, offset + target, AVSEEK_FLAG_BACKWARD) < 0)
+    {
+        return {};
+    }
+
+    AVCodecContext *decoder = avcodec_alloc_context3(codec_->codec);
+    DEFER(avcodec_free_context(&decoder););
+    if (!decoder || avcodec_parameters_to_context(decoder, par) < 0)
+    {
+        return {};
+    }
+    decoder->thread_count = k_decoder_threads;
+    decoder->max_pixels = 4096 * 2304;
+    decoder->err_recognition = AV_EF_EXPLODE;
+    if (avcodec_open2(decoder, codec_->codec, nullptr) < 0)
+    {
+        return {};
+    }
+
+    media_packet input;
+    media_frame frame;
+    AVPacket *packet = input.raw();
+    AVFrame *raw = frame.raw();
+    constexpr int k_max_video_packets = 120;
+    int video_packets = 0;
+    for (int count = 0; raw && packet && count < k_max_skipped_packets && !superseded(); ++count)
+    {
+        av_packet_unref(packet);
+        const int result = av_read_frame(format_, packet);
+        if (result >= 0)
+        {
+            if (packet->stream_index != source_.stream_index || (video_packets == 0 && !(packet->flags & AV_PKT_FLAG_KEY)))
+            {
+                continue;
+            }
+            if (++video_packets > k_max_video_packets || (packet->flags & AV_PKT_FLAG_CORRUPT))
+            {
+                return {};
+            }
+        }
+        else if (result != AVERROR_EOF)
+        {
+            return {};
+        }
+        if (avcodec_send_packet(decoder, result == AVERROR_EOF ? nullptr : packet) < 0)
+        {
+            return {};
+        }
+        while (!superseded())
+        {
+            const int status = avcodec_receive_frame(decoder, raw);
+            if (status == AVERROR(EAGAIN))
+            {
+                break;
+            }
+            if (status < 0 || raw->pts == AV_NOPTS_VALUE || raw->pts > offset + target || raw->decode_error_flags != 0 ||
+                (raw->flags & AV_FRAME_FLAG_CORRUPT) || raw->format != AV_PIX_FMT_YUV420P || deinterlacer::is_interlaced(raw))
+            {
+                return {};
+            }
+            if (raw->pts == offset + target)
+            {
+                frame.set_timestamp(target);
+                return scaler_.to_display_frame(raw);
+            }
+        }
+    }
+    return {};
 }
 
 bool thumbnail_reader::open()

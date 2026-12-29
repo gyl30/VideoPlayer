@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include "video_scaler.h"
@@ -18,7 +19,6 @@ extern "C"
 #include <libavformat/avformat.h>
 }
 
-// 为进度条提供小图。另行打开文件并在后台线程解码，与播放互不影响；只解码关键帧，画面可能略早于所指时间。
 class thumbnail_reader : public QObject
 {
     Q_OBJECT
@@ -38,15 +38,25 @@ class thumbnail_reader : public QObject
 
     // 来不及处理的旧请求会被新请求取代，首次请求时才打开文件。
     void request(double seconds);
+    void request_exact(double seconds);
+    void cancel_exact();
 
    signals:
     void ready(const QImage &image);
+    void exact_ready(std::shared_ptr<media_frame> frame);
 
    private:
+    struct request_slot
+    {
+        std::optional<double> pending;
+        std::atomic<quint64> serial{0};
+    };
+    void submit(request_slot &slot, double seconds);
     void run();
-    [[nodiscard]] bool superseded() const { return stopped_.load() || processing_ != requested_.load(); }
+    [[nodiscard]] bool superseded() const { return stopped_.load() || processing_ != active_->serial.load(); }
     [[nodiscard]] bool open();
     [[nodiscard]] QImage read(double seconds);
+    [[nodiscard]] std::shared_ptr<media_frame> read_exact(double seconds);
     [[nodiscard]] bool read_keyframe(AVPacket *packet) const;
     [[nodiscard]] QImage decode(const AVPacket *packet);
     [[nodiscard]] QImage render(const AVFrame *frame);
@@ -57,10 +67,11 @@ class thumbnail_reader : public QObject
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable condition_;
-    double seconds_ = 0.0;
-    std::atomic<quint64> requested_{0};
+    request_slot thumbnail_;
+    request_slot exact_;
     std::atomic<bool> stopped_{false};
     // 以下仅后台线程使用。
+    request_slot *active_ = nullptr;
     quint64 processing_ = 0;
     AVFormatContext *format_ = nullptr;
     AVCodecContext *codec_ = nullptr;

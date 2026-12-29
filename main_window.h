@@ -327,6 +327,14 @@ class main_window : public QMainWindow
     std::unique_ptr<playback_session> session_;
     // 有画面且时长已知时才有。
     std::unique_ptr<thumbnail_reader> thumbnails_;
+    enum class seek_preview
+    {
+        none,
+        visible,
+        next_frame,
+        previous_frame
+    };
+    seek_preview preview_ = seek_preview::none;
     bool paused_ = false;
     double duration_ = 0.0;
     double pending_seek_target_ = -1.0;

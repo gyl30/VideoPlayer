@@ -22,6 +22,7 @@ class preview_tests : public QObject
     void follows_stream_shape();
     void latest_request_wins();
     void queued_preview_is_superseded();
+    void exact_frame_and_cancellation();
     void unreadable_file_is_silent();
     void same_second_follows_mouse();
     void hover_shows_picture();
@@ -155,6 +156,64 @@ void preview_tests::queued_preview_is_superseded()
     QTRY_VERIFY(!colors.isEmpty());
     QCOMPARE(colors.size(), 1);
     QVERIFY(colors.first().blue() > 200);
+}
+
+void preview_tests::exact_frame_and_cancellation()
+{
+    QProcess encoders;
+    encoders.start("ffmpeg", {"-hide_banner", "-encoders"});
+    QVERIFY(encoders.waitForFinished());
+    if (!encoders.readAllStandardOutput().contains("libx264 "))
+    {
+        QSKIP("此项需要 FFmpeg 的 libx264 编码器");
+    }
+    const QString clip = path("exact.mkv");
+    media_fixture::run_ffmpeg({"-f",
+                               "lavfi",
+                               "-i",
+                               "color=black:s=3840x2160:r=4:d=1[a];color=white:s=3840x2160:r=4:d=1[b];[a][b]concat",
+                               "-c:v",
+                               "libx264",
+                               "-threads",
+                               "2",
+                               "-preset",
+                               "ultrafast",
+                               "-g",
+                               "12",
+                               "-bf",
+                               "2",
+                               "-sc_threshold",
+                               "0",
+                               "-output_ts_offset",
+                               "3",
+                               clip});
+    thumbnail_reader reader({clip.toStdString(), 0, 0, {0, 1}}, {200, 200});
+    QList<std::shared_ptr<media_frame>> frames;
+    connect(&reader, &thumbnail_reader::exact_ready, &reader, [&](auto frame) { frames.append(frame); });
+    reader.request_exact(0.5);
+    reader.request_exact(1.25);
+    QTRY_COMPARE(frames.size(), 1);
+    QCOMPARE(frames.first()->timestamp(), 1250);
+    const AVFrame *frame = frames.first()->raw();
+    QCOMPARE(frame->width, 3840);
+    QVERIFY(frame->data[0][0] > 220);
+
+    frames.clear();
+    reader.request_exact(0.5);
+    QTest::qSleep(250);
+    reader.cancel_exact();
+    QTest::qWait(150);
+    QVERIFY(frames.isEmpty());
+    reader.request_exact(1.125);
+    QTest::qWait(250);
+    QVERIFY(frames.isEmpty());
+
+    QSignalSpy ready(&reader, &thumbnail_reader::ready);
+    reader.request(1.25);
+    reader.request_exact(1.25);
+    reader.cancel_exact();
+    QTRY_COMPARE(ready.size(), 1);
+    QVERIFY(ready.first().first().value<QImage>().pixelColor(50, 50).red() < 30);
 }
 
 void preview_tests::unreadable_file_is_silent()

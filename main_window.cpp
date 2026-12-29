@@ -2427,6 +2427,11 @@ void main_window::on_toggle_pause()
     paused_ = !paused_;
     LOG_INFO("toggle pause state new state paused {}", paused_);
     session_->set_paused(paused_);
+    if (!paused_ && thumbnails_)
+    {
+        preview_ = seek_preview::none;
+        thumbnails_->cancel_exact();
+    }
     update_play_button();
     if (paused_)
     {
@@ -2615,9 +2620,18 @@ void main_window::on_hardware_decode_toggled(bool checked)
 
 void main_window::on_video_frame_ready(std::shared_ptr<media_frame> frame)
 {
+    if (paused_ && thumbnails_)
+    {
+        thumbnails_->cancel_exact();
+    }
+    const auto preview = std::exchange(preview_, seek_preview::none);
     if (!audio_only_mode_)
     {
         video_widget_->on_frame_ready(std::move(frame));
+        if (preview == seek_preview::next_frame || preview == seek_preview::previous_frame)
+        {
+            step_frame(preview == seek_preview::next_frame);
+        }
     }
 }
 
@@ -2664,6 +2678,11 @@ void main_window::step_frame(bool forward)
     if (!paused_)
     {
         on_toggle_pause();
+    }
+    if (preview_ != seek_preview::none)
+    {
+        preview_ = forward ? seek_preview::next_frame : seek_preview::previous_frame;
+        return;
     }
     // 上一次跳转的画面还没出来时忽略，连续按键不会越过没看到的帧。
     const std::optional<double> previous = session_->previous_frame_position();
@@ -2780,6 +2799,11 @@ void main_window::go_to_adjacent_chapter(bool forward)
 
 void main_window::request_seek(double target, bool deferred)
 {
+    if (thumbnails_)
+    {
+        thumbnails_->cancel_exact();
+    }
+    preview_ = seek_preview::none;
     pending_seek_target_ = bounded_seek_target(target);
     update_seek_display(pending_seek_target_);
     if (deferred)
@@ -2807,6 +2831,10 @@ void main_window::on_seek_finished(bool success, double position)
         return;
     }
     pending_seek_target_ = -1.0;
+    if (!success && thumbnails_)
+    {
+        thumbnails_->cancel_exact();
+    }
     // 换音轨在跳转时生效。
     update_media_info_overlay();
     if (success && !slider_seek_->isSliderDown())
@@ -2852,7 +2880,12 @@ void main_window::on_slider_released()
 {
     if (session_ != nullptr)
     {
-        request_seek(slider_seek_->value(), false);
+        const double target = slider_seek_->value();
+        request_seek(target, false);
+        if (paused_ && thumbnails_ && !audio_only_mode_ && session_->using_hardware_decode())
+        {
+            thumbnails_->request_exact(target);
+        }
         ui_timer_->start();
     }
 }
@@ -3021,6 +3054,7 @@ bool main_window::close_session()
     set_loop(std::nullopt, std::nullopt);
     session_.reset();
     thumbnails_.reset();
+    preview_ = seek_preview::none;
     update_chapter_menu();
     update_audio_menu();
     choose_subtitle();
@@ -3079,6 +3113,16 @@ bool main_window::start_play(const QString &path)
         thumbnails_ = std::make_unique<thumbnail_reader>(
             thumbnail_reader::source{path.toStdString(), index, media.rotation(index), media.sample_aspect_ratio(index)}, box);
         connect(thumbnails_.get(), &thumbnail_reader::ready, slider_seek_, &seek_slider::set_preview);
+        connect(thumbnails_.get(), &thumbnail_reader::exact_ready, this,
+                [this](std::shared_ptr<media_frame> frame)
+                {
+                    if (paused_ && !audio_only_mode_ && pending_seek_target_ < 0.0)
+                    {
+                        preview_ = seek_preview::visible;
+                        LOG_INFO("showing exact paused preview pts {}", frame->timestamp());
+                        video_widget_->on_frame_ready(std::move(frame));
+                    }
+                });
     }
     update_audio_menu();
     choose_subtitle();
