@@ -12,8 +12,7 @@ def prepare(root: Path, frontend: str, hardware: bool) -> dict[str, str]:
     else:
         config = root / f"videoplayer-{frontend}" / "library.json"
         contents = json.dumps({"hardware": hardware})
-        # INFO 级别会记录每次 flush 之后首次出帧的元素，无需逐帧跟踪。
-        env.update(GST_DEBUG="videodecoder:4", GST_DEBUG_NO_COLOR="1", VP_VIDEO_TRACE="1")
+        env["VP_VIDEO_TRACE"] = "1"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(contents, encoding="utf-8")
     return env
@@ -30,12 +29,8 @@ def detect(root: Path, frontend: str) -> str:
             mode, device = modes[-1]
             return f"ffmpeg:{codec[1]}:{device or mode}"
     else:
-        native = re.search(r"^FFmpeg playback (\S+)", log, re.MULTILINE)
-        if native and "解码器回退" not in log:
-            return f"ffmpeg:{native[1].lower()}:software"
-        # 只认实际送出画面的元素，忽略协商失败的候选项。实例编号如
-        # avdec_h264-0、nvh264dec0，前者用连字符分隔以保留编解码器名末尾的数字。
-        elements = re.findall(r"<([^>\s]+)> First buffer since flush", log)
-        if elements:
-            return re.sub(r"-?\d+$", "", elements[-1])
+        matches = re.findall(r"^FFmpeg playback (\S+) (hardware|software)", log, re.MULTILINE)
+        if matches:
+            codec, mode = matches[-1]
+            return f"ffmpeg:{codec.lower()}:{mode}"
     raise RuntimeError(f"未找到 {frontend} 视频解码器的运行记录，详见 {path}")

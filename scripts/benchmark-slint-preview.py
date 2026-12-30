@@ -85,7 +85,7 @@ def measure(folder, exe, clip, bus, screen, leave):
         dbus.Interface(obj, bench["ROOT"]).Quit()
         check(app.wait(timeout=6) == 0, "播放器退出异常")
         log = (folder / "player.log").read_text(errors="replace").splitlines()
-        previews = {line.split()[1] for line in log if line.startswith(("preview ffmpeg ", "preview gstreamer "))}
+        previews = {line.split()[1] for line in log if line.startswith("preview ffmpeg ")}
         return dict(ms=times, cpu_ms=round(1000 * used), idle_mib=rss, decoder=detect(folder, "slint"),
                     preview=sorted(previews))
 

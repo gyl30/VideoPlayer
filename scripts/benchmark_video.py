@@ -53,16 +53,13 @@ def fixture(path, fps, height, *, h264=False, key_seconds=1, duration=10, b_fram
         else:
             frames.extend(marker * 90)
         frames.extend(bytes([128]) * (160 * 90 // 2))
-    reorder = ["bframes=3", "b-adapt=false", "b-pyramid=true"] if b_frames else []
-    encoder = (["x264enc", "speed-preset=ultrafast", "tune=zerolatency", "threads=4", *reorder,
-                f"key-int-max={fps * key_seconds}", "!", "matroskamux"] if h264 else
-               ["vp8enc", "deadline=1", "cpu-used=16", "threads=4",
-                f"keyframe-max-dist={fps * key_seconds}", "!", "webmmux"])
-    sp.run(["gst-launch-1.0", "-q", "fdsrc", "!", "rawvideoparse", "format=i420",
-            "width=160", "height=90", f"framerate={fps}/1", "!", "videoscale", "method=0",
-            "!", f"video/x-raw,width={height * 16 // 9},height={height}", "!", *encoder,
-            "!", "filesink",
-            f"location={path}"], input=frames, check=True, timeout=max(90, 4 * duration))
+    encoder = (["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-x264-params", "scenecut=0" + (":bframes=3:b-adapt=0:b-pyramid=normal" if b_frames else "")]
+               if h264 else ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "16"])
+    sp.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+            "-s", "160x90", "-r", str(fps), "-i", "-", "-vf", f"scale={height * 16 // 9}:{height}:flags=neighbor",
+            *encoder, "-threads", "4", "-g", str(fps * key_seconds), path],
+           input=frames, check=True, timeout=max(90, 4 * duration))
 
 
 def frame_id(window, size=WINDOW):

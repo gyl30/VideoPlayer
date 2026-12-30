@@ -2,10 +2,9 @@
 """在 Linux 隔离会话中比较 C++、Rust Slint 的播放位置、实际画面与音频。
 
 从仓库根目录运行 python3 scripts/compare-players.py。需要 Xvfb、xdotool、
-python3-dbus、python3-xlib、pulseaudio、pulseaudio-utils 和 GStreamer 的
-VP8/Vorbis 插件。可用 VP_CPP_PLAYER 和 VP_RUST_PLAYER 指定其他构建产物。
+python3-dbus、python3-xlib、pulseaudio、pulseaudio-utils 和 支持 VP8/Vorbis 的 FFmpeg。可用 VP_CPP_PLAYER 和 VP_RUST_PLAYER 指定其他构建产物。
 设置 VP_COMPARE_DELAY_MS=200 或 -200 可检查声音推后或提前。
-设置 VP_COMPARE_FFMPEG=1 只验证 Slint 的 FFmpeg 音视频同步，若改用系统解码则报错。
+设置 VP_COMPARE_SLINT=1 只验证 Slint。
 设置 VP_COMPARE_GAIN=1 可单独检查音量档位和放大后的峰值。
 设置 VP_COMPARE_HDR=1 可单独验证 PQ 和 HLG 输出，需要 ffmpeg 生成测试片。
 每次运行在一个临时目录保留媒体、日志和逐次采样。CPU 秒和末次 RSS 仅供
@@ -32,20 +31,11 @@ TRACK = "check.webm"
 
 def fixture(path):
     # 偶数秒红屏静音，奇数秒蓝屏与 1 kHz 测试音同时开始。
-    command = [
-        "gst-launch-1.0", "-q", "webmmux", "name=m", "!", "filesink", f"location={path}",
-        "concat", "name=v", "!", "vp8enc", "deadline=1", "keyframe-max-dist=25", "!", "queue", "!", "m.",
-        "concat", "name=a", "!", "vorbisenc", "!", "queue", "!", "m.",
-    ]
-    for second in range(12):
-        color, wave = ("blue", "sine") if second % 2 else ("red", "silence")
-        command += [
-            "videotestsrc", f"pattern={color}", "num-buffers=25", "!",
-            "video/x-raw,width=320,height=180,framerate=25/1", "!", "v.",
-            "audiotestsrc", f"wave={wave}", "freq=1000", "num-buffers=10",
-            "samplesperbuffer=4800", "!", "audio/x-raw,rate=48000,channels=1", "!", "a.",
-        ]
-    sp.run(command, check=True, timeout=20)
+    sp.run(["ffmpeg","-v","error","-f","lavfi","-i",
+            "color=red:s=320x180:r=25:d=12,drawbox=c=blue:t=fill:enable='mod(floor(t),2)'",
+            "-f","lavfi","-i","aevalsrc='0.5*sin(2*PI*1000*t)*mod(floor(t),2)':s=48000:d=12",
+            "-c:v","libvpx","-deadline","realtime","-g","25","-threads","2",
+            "-c:a","libvorbis",path],check=True,timeout=20)
 
 
 @contextmanager
@@ -207,9 +197,8 @@ def compare_one(base, name, exe, service, bus, screen):
 
 def compare_gain(base, players, bus):
     tone = base / "tone.wav"
-    sp.run(["gst-launch-1.0", "-q", "audiotestsrc", "freq=1000", "volume=0.5", "num-buffers=750",
-            "!", "audio/x-raw,format=S16LE,rate=48000,channels=2", "!", "wavenc", "!", "filesink",
-            f"location={tone}"], timeout=15, check=True)
+    sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            "aevalsrc=0.5*sin(2*PI*1000*t)|0.5*sin(2*PI*1000*t):s=48000:d=16", "-ac", "2", tone], timeout=15, check=True)
     for name, exe, service in players:
         with child(base / f"{name}.log", exe, tone) as app:
             await_value(lambda: bus.name_has_owner(service))
@@ -286,10 +275,8 @@ def compare(base):
         ("cpp", os.getenv("VP_CPP_PLAYER", "build/VideoPlayer"), SERVICE),
         ("slint", os.getenv("VP_RUST_PLAYER", target / "debug/player-slint"), SERVICE + "_slint"),
     ]
-    if os.getenv("VP_COMPARE_FFMPEG") == "1":
-        check(not any(os.getenv(k) == "1" for k in ("VP_COMPARE_GAIN", "VP_COMPARE_HDR")),
-              "FFmpeg 音画同步验证需要单独运行")
-        os.environ.update(VP_PLAYBACK="ffmpeg", VP_VIDEO_TRACE="1")
+    if os.getenv("VP_COMPARE_SLINT") == "1":
+        os.environ.update(VP_VIDEO_TRACE="1")
         players = [player for player in players if player[0] == "slint"]
     if os.getenv("VP_COMPARE_HDR") == "1":
         return compare_hdr(base, players, display.Display())
@@ -311,7 +298,7 @@ def compare(base):
             print("player\taction\ttarget_ms\tobserved_ms\tcolor", flush=True)
             for name, exe, service in players:
                 compare_one(base, name, exe, service, bus, screen)
-                if os.getenv("VP_COMPARE_FFMPEG") == "1":
+                if os.getenv("VP_COMPARE_SLINT") == "1":
                     log = (base / f"{name}.log").read_text(errors="replace")
                     check("FFmpeg playback VP8" in log and "解码器回退" not in log,
                           "未全程使用 FFmpeg 解码样片")

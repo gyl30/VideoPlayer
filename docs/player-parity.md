@@ -1,6 +1,6 @@
 # C++ 与 Rust 播放器功能对照
 
-C++ 使用 Qt、FFmpeg 和 SDL2。Rust 使用 Slint、GStreamer 和 FFmpeg。两版的配置、历史与构建产物相互独立。构建命令及依赖见 [Rust 播放器](rust-player.md)。
+C++ 使用 Qt、FFmpeg 和 SDL2。Rust 使用 Slint、FFmpeg、SDL2 和 libass。两版的配置、历史与构建产物相互独立。构建命令及依赖见 [Rust 播放器](rust-player.md)。
 
 ## 已验证的行为
 
@@ -49,22 +49,17 @@ MPRIS 检查另需 Python 3.10 或更新版本和 `python3-gi`。脚本在暂停
 
 运行 `python3 scripts/check-title-focus.py --theme xp` 可单测焦点切换。脚本先确认 X11 的活动窗口，再截取标题栏。XP、macOS 须随焦点变色，深色、浅色须保持不变。每个前端重新激活后须与自己的初始截图逐像素相同。与 Qt 对比时，背景和边框采样列的各通道平均绝对误差上限为 3，按钮区域为 14，通道取值范围为 0 到 255。若首次截图为空白，检查临时目录中的 `active.png` 和启动日志。窗口出现后 650 毫秒内尚未画完时，脚本可能误报。
 
-音画对照另需 Python 的 dbus 和 Xlib、PulseAudio、`pacat`、`parec`、`pactl`。脚本在暂停时跳到 3250、4250 和 250 毫秒，检查颜色和位置，容差 80 毫秒。继续播放后采样四次画面与测试音切换，单次时差绝对值上限 150 毫秒。该指标包含虚拟设备和采样延迟，无法代表物理显示器与扬声器。HDR 和图形字幕脚本用 FFmpeg 命令行生成样片。Rust 使用 FFmpeg 读取预览和反向逐帧时间轴，也可[选择 FFmpeg 主播放](rust-player.md#试用-ffmpeg-主播放)。默认解码和回退路径的格式覆盖取决于系统插件。
+音画对照另需 Python 的 dbus 和 Xlib、PulseAudio、`pacat`、`parec`、`pactl`。脚本在暂停时跳到 3250、4250 和 250 毫秒，检查颜色和位置，容差 80 毫秒。继续播放后采样四次画面与测试音切换，单次时差绝对值上限 150 毫秒。该指标包含虚拟设备和采样延迟，无法代表物理显示器与扬声器。HDR 和图形字幕脚本用 FFmpeg 命令行生成样片。Rust 的主播放、预览和逐帧定位均由 FFmpeg 解码。
 
 ## 双音轨硬解回退
 
-需要 GStreamer 的 x264、Opus、Matroska、H.264 硬件与软件解码插件。测试使用独立配置开启硬件解码，机器无法硬解该样片时测试会失败。可用 Ctrl+I 检查日常播放使用的解码器。
+需要支持 libx264 和 libopus 的 FFmpeg 及可用的 H.264 硬件解码设备。测试会模拟硬解中断，核对软件解码恢复后的暂停状态、播放位置和所选音轨。
 
 ```sh
 export VP_HW_VIDEO="$(mktemp -d)/dual.mkv"
-gst-launch-1.0 -q matroskamux name=m ! filesink location="$VP_HW_VIDEO" \
-    videotestsrc num-buffers=120 pattern=smpte ! \
-    video/x-raw,width=640,height=360,framerate=30/1,format=I420 ! \
-    x264enc speed-preset=ultrafast key-int-max=30 ! h264parse ! queue ! m. \
-    audiotestsrc wave=silence samplesperbuffer=480 num-buffers=400 ! \
-    audio/x-raw,rate=48000 ! opusenc ! queue ! m. \
-    audiotestsrc wave=silence samplesperbuffer=480 num-buffers=400 ! \
-    audio/x-raw,rate=48000 ! opusenc ! queue ! m.
+ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=30:d=4 \
+    -f lavfi -i anullsrc=r=48000:cl=mono:d=4 -map 0:v -map 1:a -map 1:a \
+    -c:v libx264 -threads 3 -preset ultrafast -g 30 -c:a libopus "$VP_HW_VIDEO"
 cargo test --locked -p player-core hardware_then_software -- --ignored --nocapture
 ```
 
@@ -73,7 +68,7 @@ cargo test --locked -p player-core hardware_then_software -- --ignored --nocaptu
 ## 渲染与可访问性边界
 
 - 两版的空白引导页和纯音频页随主题切换背景、插图和文字颜色，视频画面仍保留黑边。Rust 从仓库读取四套主题的 SVG 插图。
-- 播放视频时按 Ctrl+I 或在右键菜单选择“媒体信息”。四套主题共用半透明深色浮层。视口按物理像素显示，原始分辨率和帧率来自视频流，平均码率按文件大小和时长估算。Qt 的丢帧数只计同步时因迟到而跳过的帧，分母是本次播放已输出和迟到丢弃的帧数之和，跳转清理的帧不计入。两条蓝色指示条显示音视频解码队列的当前占用和容量。Rust 统计 GStreamer 返回的画面和输出端报告的丢帧，预滚和跳转时的计数可能与 Qt 不同。队列数据取决于实际插件。
+- 播放视频时按 Ctrl+I 或在右键菜单选择“媒体信息”。四套主题共用半透明深色浮层。视口按物理像素显示，原始分辨率和帧率来自视频流，平均码率按文件大小和时长估算。Qt 的丢帧数只计同步时因迟到而跳过的帧，分母是本次播放已输出和迟到丢弃的帧数之和，跳转清理的帧不计入。两条蓝色指示条显示音视频解码队列的当前占用和容量。Rust 统计时钟调度时显示和跳过的画面，队列指示显示待取视频帧与 SDL2 缓冲时长。
 - 两版的空白页、控制栏的“打开媒体”和 Ctrl+O 共用一个选择窗口。双击文件直接播放，多选后播放第一项。双击文件夹进入目录，“打开当前文件夹”递归导入媒体并显示播放列表，不打断播放。播放列表右键菜单中的“添加媒体到该播放列表”只添加媒体。
 - 进入全屏后默认隐藏控制栏，指针移入底栏时显示，拖动时保留至松开。底栏上沿有 6 像素的缓冲区，允许指针短暂移出 2 秒。移动到画面中央时底栏收起。
 - 两版底栏左侧显示静音、音量条和百分比，中间为停止、播放导航和倍速，右侧保留打开媒体和播放列表。右键单击画面或控制栏，或按 Shift+F10，可直接选择全屏、截图、播放顺序、音轨、字幕等功能。两版共用基础 SVG，修改图标后运行 `scripts/export-icons.sh` 同步缓存。

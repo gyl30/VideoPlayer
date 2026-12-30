@@ -672,13 +672,10 @@ def run(folder, names, mode=None):
         os.environ[key] = str(folder / key)
     count = 40 if mode == "tree-scroll" else 3
     clips = [folder / f"{i}-观测.webm" for i in range(1, count + 1)]
-    if mode == "audio":
-        source = ["audiotestsrc", "wave=silence", "num-buffers=2000", "!", "opusenc"]
-    else:
-        source = ["videotestsrc", "num-buffers=600", "pattern=gradient", "!",
-                  "video/x-raw,width=640,height=360,framerate=15/1", "!", "vp8enc", "deadline=1"]
-    sp.run(["gst-launch-1.0", "-q", *source, "!", "webmmux", "!", "filesink", f"location={clips[0]}"],
-           timeout=30, check=True)
+    source = (["anullsrc=r=48000:cl=mono:d=42", "-c:a", "libopus"] if mode == "audio" else
+              ["nullsrc=s=640x360:r=15:d=40,geq=lum=16+220*Y/H:cb=128:cr=128",
+               "-c:v", "libvpx", "-deadline", "realtime", "-threads", "2"])
+    sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", *source, clips[0]], timeout=30, check=True)
     for f in clips[1:]:
         shutil.copyfile(clips[0], f)
     wm = ["openbox"] if shutil.which("openbox") else ["compiz", "--sm-disable", "core", "composite", "opengl", "place"]

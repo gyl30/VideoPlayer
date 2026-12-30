@@ -1,6 +1,6 @@
 # VideoPlayer 的 Rust 版（Slint）
 
-Rust 版使用 Slint、winit、GStreamer 和 FFmpeg，支持 FemtoVG/OpenGL 与软件渲染。在仓库根目录运行以下命令，省略媒体路径可打开空窗口。
+Rust 版使用 Slint、winit、FFmpeg、SDL2 和 libass，支持 FemtoVG/OpenGL 与软件渲染。在仓库根目录运行以下命令，省略媒体路径可打开空窗口。
 
 ```sh
 cargo build --locked
@@ -16,36 +16,29 @@ cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --target VideoPlayer
 ```
 
-## 试用 FFmpeg 主播放
+## 播放内核
 
-默认仍由 GStreamer 解码。关闭硬件解码后，可为一次启动选择 FFmpeg。选择只对本次进程有效，不写入配置。
+播放、预览和逐帧定位都直接调用 FFmpeg。主播放与预览分别打开本地文件，使用独立的解码上下文。播放器无需安装 FFmpeg 命令行工具。生成测试样片需要 `ffmpeg`。
 
-```sh
-VP_PLAYBACK=ffmpeg cargo run --release --locked -- "/路径/视频.mp4"
-```
-
-按 Ctrl+I 查看实际解码器。出现“FFmpeg 软件解码”表示正在使用新路径。设置 `VP_VIDEO_TRACE=1` 时，启动日志会记录 `FFmpeg playback` 和编码名称。取消 `VP_PLAYBACK` 或设为 `gstreamer` 即可使用原路径。预览和反向逐帧仍独立选择读取器。
-
-- 支持本地自包含文件，要求一条逐行、方形像素的 8 位 I420 SDR 视频轨，可带一条单声道或立体声音轨。无可用时长、帧率异常、多音轨、章节、字幕、旋转或不支持的格式会使用原管道。硬解偏好优先。播放期间加载外挂字幕也会切回原管道。
-- FFmpeg 为音视频分别打开文件，使用同一容器起点。视频最多用六个解码线程，按相邻画面的时间戳确定显示区间。音频定位时从目标前 200 毫秒处向前找可解码位置，再从目标样点开始输出。两路按需供给数据，每个 appsrc 的队列上限设为一个缓冲区。显示端持有 YUV 帧引用，解码器释放后已交付的画面仍然有效。
-- 仍需 GStreamer 提供时钟、音频输出、音量和倍速控制，以及与 Slint 渲染端的衔接。播放中途发生解码错误时，会尝试一次系统软件解码，并恢复已就绪会话的暂停状态和位置。完整桌面播放器目前仅在 Linux 上验证。
+- FFmpeg 使用同一容器起点对齐音视频时间戳。视频最多使用六个解码线程。显示端按相邻帧时间戳定位，跳转时替换输出队列，暂停后仍可逐帧前进和后退。
+- 音频由 FFmpeg 转为 48 kHz 双声道浮点样本，变速时使用 `atempo` 保持音调。SDL2 输出音频。暂停、跳转和切换音轨时同步管理设备缓冲。
+- 字幕由 FFmpeg 解码，libass 排版文本和 ASS 字幕。图形字幕按调色板合成。截图保留未叠加字幕的原始画面。
+- 新配置默认使用软件解码。启用硬件解码后，下次打开文件时尝试本机支持的硬件设备。硬件解码失败时自动尝试一次软件解码。按 Ctrl+I 查看实际解码器。设置 `VP_VIDEO_TRACE=1` 可在日志查看编码和解码方式。
 
 ## 单独验证 FFmpeg 模块
 
 `cargo test --locked -p player-ffmpeg` 只需要 Rust、C 工具链、libclang 和 FFmpeg 开发库。用 pkg-config 发现系统库，或把 `FFMPEG_DIR` 设为包含 `include` 和 `lib` 的安装目录。测试与运行时动态库需要和头文件匹配。Windows 可使用 MSYS2 MINGW64 环境和 Rust 的 `x86_64-pc-windows-gnu` 目标。
 
-安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧和双声道 AAC 的 MP4，检查中文路径、音视频往返定位、样点裁剪、帧引用寿命、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint 和 GStreamer。
+安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧和双声道 AAC 的 MP4，检查中文路径、音视频往返定位、样点裁剪、帧引用寿命、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint、SDL2、libass、Cairo 和 Pango。
 
 ## Linux 开发环境
 
-在 Ubuntu 22.04 x86_64 上验证。使用 rustup 和仓库的 `rust-toolchain.toml` 选择工具链，依赖版本见 `Cargo.lock`。共享内核需要 GStreamer 1.20 或更高版本。以下为 Debian 系发行版的软件包示例。
+在 Ubuntu 22.04 x86_64 上验证。使用 rustup 和仓库的 `rust-toolchain.toml` 选择工具链，依赖版本见 `Cargo.lock`。以下为 Debian 系发行版的软件包示例。
 
 ```sh
 sudo apt install build-essential pkg-config clang libclang-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-  gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-x \
+  libavfilter-dev libsdl2-dev libass-dev ffmpeg \
   libcairo2-dev libpango1.0-dev fonts-noto-cjk xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
@@ -58,9 +51,7 @@ sudo apt install libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev \
   libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev
 ```
 
-Rust 通过 `ffmpeg-next` 调用系统的 libavformat、libavcodec、libavutil 和 libswscale。构建时用 libclang 生成与本地头文件匹配的绑定。运行播放器无需调用 FFmpeg 命令行程序。
-
-默认主播放解码器由系统 GStreamer 插件提供，按需安装 `gstreamer1.0-libav` 可增加格式覆盖。用 `gst-inspect-1.0 playbin`、`gst-inspect-1.0 appsink` 检查播放组件。和 C++ 一样，新配置默认关闭硬件解码。已有配置保留原选择。开启后，下次打开文件会优先尝试可用的硬解插件。按 Ctrl+I 可查看实际解码器。硬件视频解码器报告错误时尝试一次软件解码，恢复暂停状态、进度和已选音轨及字幕。预览与逐帧辅助管道使用软件解码。仅音频播放和逐帧回退查找时间戳时，视频管道可保留解码器输出格式。恢复画面时重新协商显示格式。
+Rust 通过 `ffmpeg-next` 调用系统的 libavformat、libavcodec、libavutil、libavfilter 和 libswscale。构建时用 libclang 生成与本地头文件匹配的绑定。运行播放器无需调用 FFmpeg 命令行程序。
 
 ## 操作和数据
 
@@ -135,7 +126,7 @@ install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
 
 按 Ctrl+Shift+S 将当前帧保存为 PNG。强制选择显示比例后，截图也按该比例输出。默认文件名包含媒体名和时间戳，优先保存到图片目录。播放器在字幕合成前保留原帧，保存时无需重新打开媒体文件。如果插件没有传递原帧，截图会使用当前画面，可能包含字幕。
 
-全屏控制栏出现时，普通文本字幕和可识别的底部 ASS、SSA 对白会向上移。显式定位或移动的对白保留原位置。PGS 可将多个数据包中的合成段、窗口和对象合并到同一个显示组。VobSub 缺少画布尺寸时使用视频尺寸。信息不足时图形字幕仍可能和控制栏重叠。刷新已合成的字幕可能需要从当前位置短暂重新解码。
+全屏控制栏出现时，位于画面下半部的字幕会向上移。切换外挂字幕、调整延迟或隐藏字幕时，暂停画面也会刷新。
 
 按 ? 打开快捷键说明，可按功能或按键搜索 19 组操作。拖动边框或四角调整大小，移动和缩放均限制在主窗口内。双击标题栏铺满主窗口，再次双击恢复。按 Ctrl++、Ctrl+- 调整窗口大小，Ctrl+0 恢复默认大小并居中。宽度足够时自动分成两栏。
 
@@ -146,8 +137,8 @@ install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
 ## 模块和验证
 
 - `rust/ui` 提供共享命令、界面快照、控件分组、布局、快捷键和主题色。按钮复用仓库 `icons/` 中的 SVG，由 Slint 创建和更新控件。
-- `rust/ffmpeg` 独立于窗口和 GStreamer。进度条预览从本地文件定位到前一个关键帧，解码后直接缩到 208×117 以内。连续选中同一个关键帧时复用上一张缩略图。多视频轨、带旋转矩阵、隔行、PQ、HLG 或解码失败时，当前预览线程改用 GStreamer。设置 `VP_PREVIEW_TRACE=1` 可查看实际出图路径和请求秒数。向后逐帧时 FFmpeg 从关键帧开始解码，按实际显示时间构建局部时间轴。切换文件或重新定位会取消旧请求。遇到不支持的文件或不完整的时间轴时改用 GStreamer。
-- `rust/core` 的 `Player` 接收窗口命令，管理媒体会话和列表。`engine` 使用 GStreamer playbin、appsink 和系统音频输出，`preview` 与反向逐帧读取独立于主播放管道。
+- `rust/ffmpeg` 处理本地媒体解复用、音视频解码、滤镜、字幕、章节、进度条预览和反向逐帧时间轴。设置 `VP_PREVIEW_TRACE=1` 可查看缩略图请求。
+- `rust/core` 的 `Player` 管理播放会话和列表。`engine` 管理时钟、有界帧队列、SDL2 设备和字幕合成。`preview` 与反向逐帧读取独立于主播放。
 - `rust/ui/src/title.rs` 定义标题栏尺寸、按钮、图标和边缘缩放范围。`rust/ui/src/title/gradient.rs` 定义渐变颜色。`rust/core/src/view/title.rs` 缓存独立于播放进度的标题栏。
 - `rust/slint` 负责窗口、输入、播放控制栏和帧显示，使用 Slint 的无障碍接口。`rust/x11` 负责 X11 窗口定位和浮窗操作。
 - `view` 和 `menu` 用 Cairo、Pango 合成画面、预览和菜单。
@@ -163,7 +154,7 @@ cargo build --locked --workspace
 scripts/test-rust-players.sh
 ```
 
-核心测试用 GStreamer 生成媒体并使用模拟音频输出。桌面脚本在独立的 Xvfb 和 D-Bus 会话中启动程序，优先使用 Openbox，缺少时自动使用 Compiz。已有 Compiz 的系统可以省略上面安装命令中的 `openbox`。脚本检查画面颜色、暂停、跳转、恢复、单实例切换文件、停止、将窗口缩至 500×340 时是否保持最小尺寸 680×420，以及全屏切换和退出。日志和截图保存在脚本打印的临时目录。
+核心测试用 FFmpeg 生成媒体并跳过实体音频设备。桌面脚本在独立的 Xvfb 和 D-Bus 会话中启动程序，优先使用 Openbox，缺少时自动使用 Compiz。已有 Compiz 的系统可以省略上面安装命令中的 `openbox`。脚本检查画面颜色、暂停、跳转、恢复、单实例切换文件、停止、将窗口缩至 500×340 时是否保持最小尺寸 680×420，以及全屏切换和退出。日志和截图保存在脚本打印的临时目录。
 
 ### 重放随机界面和播放列表操作
 
@@ -201,7 +192,7 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 ### Slint 视频纹理
 
-Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 GStreamer 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。默认构建的硬解帧仍需经过系统内存。
+Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 FFmpeg 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。默认构建的硬解帧仍需经过系统内存。
 
 媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览、HDR 色调映射和旋转仍使用共享画布。
 
@@ -213,31 +204,18 @@ VP_VIDEO_TRACE=1 target/release/player-slint /path/to/video.mp4
 SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
 ```
 
-下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、GStreamer 的 x264enc 和 H.264 解码器。第二条命令还要求 nvh264dec。可加 `--reference 旧版路径` 使用单独的参照程序。
+下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、支持 libx264 的 FFmpeg。第二条命令另需可用的 NVIDIA 解码设备。可加 `--reference 旧版路径` 使用单独的参照程序。
 
 ```sh
 python3 scripts/check-slint-video.py target/release/player-slint
 python3 scripts/check-slint-video.py target/release/player-slint --hardware
 ```
 
-#### 可选的 GLMemory 共享纹理
-
-在 Linux 的 X11 或 Xwayland 窗口中，可以试用 Slint 的 GLX 共享纹理。需要 GStreamer GL 1.20 或更高版本的开发包、可共享的 OpenGL 上下文，以及能够输出 NV12 GLMemory 的解码器。当前只在 NVIDIA 的 `nvh264dec` 上验证过。请先在播放器设置中启用硬件解码，重新打开视频。
-
-```sh
-cargo build --release --locked -p player-slint --features gl-memory
-GST_GL_PLATFORM=glx GST_GL_WINDOW=x11 GST_GL_API=opengl3 VP_VIDEO_TRACE=1 \
-  target/release/player-slint /path/to/video.mp4
-python3 scripts/check-slint-video.py --gl-memory target/release/player-slint
-```
-
-日志中出现 `YUV texture NV12 GLMemory` 时，Slint 直接采样解码器提供的两张纹理，绘制完成后再释放输入帧。普通播放和氛围背景无需应用把整帧下载到主存再上传。菜单和截图仍可能读回像素。检查脚本会在下文的 NVIDIA 隔离桌面中校验硬解、图形上下文、共享纹理标记、视频颜色和浮层外观。
-
-在测试机上，共享纹理降低了 CPU 占用，但全屏换帧间隔波动更大。省略 `GST_GL_PLATFORM=glx` 即可使用原来的上传路径。默认构建不引入 GStreamer GL 依赖。
+硬件解码帧通过 FFmpeg 下载到主存后再上传纹理。
 
 ## 实际窗口的播放基准
 
-在 Linux 仓库根目录运行。需要 Xvfb、Compiz、xdotool、python3-dbus、python3-xlib 和 GStreamer 的 VP8 编码插件。基准脚本使用隔离的 X11 桌面和 D-Bus 会话。以下命令测量 Slint 发布版。
+在 Linux 仓库根目录运行。需要 Xvfb、Compiz、xdotool、python3-dbus、python3-xlib 和 支持 libvpx 的 FFmpeg。基准脚本使用隔离的 X11 桌面和 D-Bus 会话。以下命令测量 Slint 发布版。
 
 ```sh
 cargo build --release --locked -p player-slint
@@ -261,7 +239,7 @@ cargo test --locked -p player-core library::tests::save_large_playlist -- --igno
 
 [查看历史性能测试与优化记录](frontend-benchmark.md)。
 
-除上面的依赖外，还需要 `python3-psutil`、GStreamer 的 `x264enc` 和 H.264 解码插件。在仓库根目录运行，默认使用 `build/VideoPlayer` 和 `target/release/player-slint`。可用 `--cpp`、`--bin-dir` 改路径，用 `--players cpp` 或 `--players slint` 单独测试。
+除上面的依赖外，还需要 `python3-psutil`、支持 libx264 的 FFmpeg。在仓库根目录运行，默认使用 `build/VideoPlayer` 和 `target/release/player-slint`。可用 `--cpp`、`--bin-dir` 改路径，用 `--players cpp` 或 `--players slint` 单独测试。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -273,12 +251,11 @@ for height in 1080 2160; do
 done
 ```
 
-单独对照 Slint 的两条软件解码路径可运行以下命令。每对交换启动顺序，记录 `variant` 和实际解码器。如果 FFmpeg 未启用或中途回退，测试会报错。音画同步脚本另需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
+单独检查 Slint 音画同步还需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
 
 ```sh
-python3 -B scripts/benchmark-frontends.py --players slint --compare-ffmpeg --height 2160 --matched-drag
 for ms in 0 200 -200; do
-    VP_RUST_PLAYER=target/release/player-slint VP_COMPARE_FFMPEG=1 VP_COMPARE_DELAY_MS="$ms" python3 -B scripts/compare-players.py
+    VP_RUST_PLAYER=target/release/player-slint VP_COMPARE_SLINT=1 VP_COMPARE_DELAY_MS="$ms" python3 -B scripts/compare-players.py
 done
 ```
 
@@ -322,14 +299,13 @@ python3 scripts/benchmark-frontends.py --nvidia --hardware --height 2160 --playe
 
 ## 离线解码与渲染基准
 
-下列命令生成 180 帧无音轨的 1080p VP8 测试视频。需要安装 GStreamer 工具和 VP8 编码插件。
+下列命令生成 180 帧无音轨的 1080p VP8 测试视频。需要支持 libvpx 的 FFmpeg。
 
 ```sh
 export VP_BENCH_VIDEO="$(mktemp -d)/movie.webm"
 export VP_BENCH_FRAMES=180
-gst-launch-1.0 -q videotestsrc num-buffers=180 pattern=ball ! \
-    video/x-raw,width=1920,height=1080,framerate=30/1 ! \
-    vp8enc threads=4 deadline=1 ! webmmux ! filesink location="$VP_BENCH_VIDEO"
+ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=30:d=6 \
+    -c:v libvpx -threads 4 -deadline realtime "$VP_BENCH_VIDEO"
 for size in 960x540 1280x800 1920x1080; do
     VP_BENCH_SIZE="$size" cargo test --locked -p player-core engine::decode_and_render -- --ignored --nocapture
 done
@@ -339,4 +315,4 @@ done
 
 测试输出包含实际解码器和视频输出格式。设置 `VP_BENCH_HARDWARE=1` 可测硬解，回退到软解时测试失败。请使用本机硬件支持的样片。设置 `VP_BENCH_AUDIO_ONLY=1` 可单测仅音频模式下视频分支的开销。此模式保留全部视频样本用于计数，跳过画面绘制，不能同时校验 RGBA。
 
-另行设置 `VP_BENCH_VERIFY=1` 可对所有输出帧的 RGBA 字节按顺序累计校验。使用同一个视频文件、同一 Rust 工具链和插件版本比较。校验会额外耗时，应和计时分开。测试结果和验证范围见[播放性能与不变量](invariants.md)。
+另行设置 `VP_BENCH_VERIFY=1` 可对所有输出帧的 RGBA 字节按顺序累计校验。使用同一个视频文件、同一 Rust 工具链和 FFmpeg 版本比较。校验会额外耗时，应和计时分开。测试结果和验证范围见[播放性能与不变量](invariants.md)。

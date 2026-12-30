@@ -141,9 +141,8 @@ def run(folder, names):
         (folder / key).mkdir(mode=0o700)
         os.environ[key] = str(folder / key)
     sample = folder / "sample.webm"
-    sp.run(["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=400", "pattern=gradient",
-            "!", "video/x-raw,width=640,height=360,framerate=15/1", "!", "vp8enc",
-            "deadline=1", "!", "webmmux", "!", "filesink", f"location={sample}"], check=True)
+    sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "nullsrc=s=640x360:r=15:d=27,geq=lum=16+220*Y/H:cb=128:cr=128",
+            "-c:v", "libvpx", "-deadline", "realtime", "-threads", "2", sample], check=True, timeout=30)
     wm = ["openbox"] if shutil.which("openbox") else [
         "compiz", "--sm-disable", "core", "composite", "opengl", "place", "move"]
     with child(folder / "wm.log", *wm):

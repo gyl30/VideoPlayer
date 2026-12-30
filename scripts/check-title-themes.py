@@ -117,9 +117,8 @@ def run(folder, names, themes):
     os.environ.pop("WAYLAND_DISPLAY", None)
     os.environ.pop("WAYLAND_SOCKET", None)
     clip = folder / ("第01场-春江花月夜-花絮-A长镜头-02-未剪辑片段-B镜头-03-演示文件-" * 2 + "终.webm")
-    sp.run(["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=600", "pattern=black", "!",
-            "video/x-raw,width=320,height=180,framerate=15/1", "!", "vp8enc", "deadline=1",
-            "!", "webmmux", "!", "filesink", f"location={clip}"], check=True, timeout=30)
+    sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=15:d=40",
+            "-c:v", "libvpx", "-deadline", "realtime", "-threads", "2", clip], check=True, timeout=30)
     shutil.copyfile(clip, folder / "短片.webm")
     wm = ["openbox"] if shutil.which("openbox") else [
         "compiz", "--sm-disable", "core", "composite", "opengl", "place", "move", "resize"]

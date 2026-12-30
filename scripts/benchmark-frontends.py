@@ -105,8 +105,6 @@ def graphics_memory(pid):
 def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow_up=False):
     name = row["name"]
     env = prepare(folder, name, row["hardware"])
-    if name == "slint" and "variant" in row:
-        env["VP_PLAYBACK"] = row["variant"]
     full = (screen.screen().width_in_pixels, screen.screen().height_in_pixels)
     service = common["SERVICE"] + ("" if name == "cpp" else "_" + name)
     check(not bus.name_has_owner(service), f"{service} 已被占用")
@@ -271,17 +269,12 @@ def run(args):
                     for name in order.sample(args.players, len(args.players))]
             if args.cpp_baseline:
                 runs.insert(0, ("cpp", args.cpp_baseline))
-            if args.compare_ffmpeg:
-                runs *= 2
             for j, (name, exe) in enumerate(runs):
-                variant = ("gstreamer", "ffmpeg")[(i + j) % 2] if args.compare_ffmpeg else None
-                suffix = f"-{variant}" if variant else "-baseline" if args.cpp_baseline and j == 0 else ""
+                suffix = "-baseline" if args.cpp_baseline and j == 0 else ""
                 folder = root / f"{i}-{name}{suffix}"
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
                            matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames)
-                if variant:
-                    row["variant"] = variant
                 if args.audio:
                     row["audio"] = True
                 if args.cpp_baseline:
@@ -291,9 +284,6 @@ def run(args):
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia,
                             soak=args.soak, follow_up=args.follow_up)
-                    if variant == "ffmpeg" and not detect(folder, name).startswith("ffmpeg:"):
-                        row["stage"] = "decoder"
-                        raise RuntimeError("未使用 FFmpeg 主播放路径")
                     if args.cpp_baseline and args.hardware and row["decoder"].endswith(":software"):
                         row["stage"] = "decoder"
                         raise RuntimeError("硬解对照中出现软件解码，本轮不可用于硬解比较")
@@ -309,7 +299,6 @@ if __name__ == "__main__":
     parser.add_argument("--players", choices=PLAYERS, nargs="+", default=PLAYERS)
     parser.add_argument("--bin-dir", type=Path, default=Path("target/release"))
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
-    parser.add_argument("--compare-ffmpeg", action="store_true", help="交替对照 Slint 系统管道与 FFmpeg 解码")
     parser.add_argument("--cpp-baseline", type=Path, help="每轮先运行此 C++ 基线，再运行 --cpp")
     parser.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
@@ -323,8 +312,6 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.compare_ffmpeg and (args.players != ["slint"] or args.hardware):
-        parser.error("FFmpeg 对照要求 --players slint 且不使用硬件解码")
     if (args.cpp_baseline or args.follow_up) and args.players != ["cpp"]:
         parser.error("版本对照和逐帧测试要求 --players cpp")
     if args.audio and not args.follow_up:

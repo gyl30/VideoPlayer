@@ -33,12 +33,10 @@ BARS = (
 
 def fixture(path):
     pixels = b"".join(bytes.fromhex(color) * 40 for line in BARS for _ in range(90) for color in line)
-    sp.run(["gst-launch-1.0", "-q", "fdsrc", "!", "rawvideoparse", "format=rgb",
-            "width=320", "height=180", "!", "videoscale", "method=0", "!", "videoconvert", "!",
-            "video/x-raw,format=I420,width=1920,height=1080,colorimetry=bt709", "!",
-            "imagefreeze", "num-buffers=250", "!", "x264enc", "speed-preset=ultrafast",
-            "tune=zerolatency", "threads=4", "!", "matroskamux", "!", "filesink",
-            f"location={path}"], input=pixels, check=True, timeout=30)
+    sp.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-i", "-",
+            "-vf", "scale=1920:1080:flags=neighbor:out_color_matrix=bt709,format=yuv420p,loop=249:1:0",
+            "-colorspace", "bt709", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "4", path],
+           input=pixels, check=True, timeout=30)
 
 
 def shot(win, size=WINDOW):
@@ -76,7 +74,7 @@ def capture(args, bus, screen, backend, exe):
         win = bench["find_window"](screen, app.pid, WINDOW)
         xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
         wait(lambda: shot(win).getpixel((120, 180)), lambda rgb: rgb[0] > 170 and rgb[2] < 75)
-        if args.gl_memory and backend == "femtovg":
+        if args.hardware and backend == "femtovg":
             print(bench["graphics_memory"](app.pid))
         dbus.Interface(obj, PLAYER).Pause()
         wait(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda state: state == "Paused")
@@ -120,22 +118,18 @@ def capture(args, bus, screen, backend, exe):
         image.save(folder / f"{name}.png")
     print(backend, decoder)
     if args.hardware:
-        check(decoder == "nvh264dec", "未使用 NVDEC")
+        check(decoder.endswith(":hardware"), "未使用 NVDEC")
     if backend == "femtovg":
         marker = "YUV texture NV12" if args.hardware else "YUV texture I420"
-        if args.gl_memory:
-            marker += " GLMemory"
         check(marker in (folder / "player.log").read_text(errors="replace"), f"未使用 {marker}")
     return images
 
 
 def run(args):
-    configure_desktop(args.isolated, nvidia=args.gl_memory)
-    if args.gl_memory:
-        os.environ.update(GST_GL_PLATFORM="glx", GST_GL_WINDOW="x11", GST_GL_API="opengl3")
+    configure_desktop(args.isolated, nvidia=args.hardware)
     fixture(args.isolated / "bars.mkv")
     bus, screen = dbus.SessionBus(), display.Display()
-    with bench["window_manager"](args.isolated, nvidia=args.gl_memory):
+    with bench["window_manager"](args.isolated, nvidia=args.hardware):
         sleep(.8)
         before = capture(args, bus, screen, "software", args.reference or args.exe)
         after = capture(args, bus, screen, "femtovg", args.exe)
@@ -164,11 +158,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--reference", type=Path, help="软件渲染参照程序，默认与被测程序相同")
-    parser.add_argument("--hardware", action="store_true", help="验证 NVDEC 和 NV12，默认检查 I420")
-    parser.add_argument("--gl-memory", action="store_true", help="在 NVIDIA Xwayland 会话验证 NVDEC 共享纹理")
+    parser.add_argument("--hardware", action="store_true", help="验证硬件解码，默认检查 I420")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     options = parser.parse_args()
-    options.hardware |= options.gl_memory
     if not options.isolated:
-        sys.exit(isolated_session("vp-slint-video-", nvidia=options.gl_memory))
+        sys.exit(isolated_session("vp-slint-video-", nvidia=options.hardware))
     run(options)

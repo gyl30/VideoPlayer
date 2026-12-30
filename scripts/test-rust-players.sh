@@ -41,7 +41,7 @@ cleanup() {
 }
 trap cleanup EXIT
 for color in red blue; do
-    gst-launch-1.0 -q videotestsrc num-buffers=600 pattern="$color" ! video/x-raw,width=320,height=180,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink location="$tmp/$color.webm"
+    ffmpeg -v error -f lavfi -i "color=$color:s=320x180:r=15:d=40" -c:v libvpx -deadline realtime -threads 2 "$tmp/$color.webm"
 done
 if ! kill -0 "$wm" 2>/dev/null; then
     echo "窗口管理器启动失败，见 $tmp/wm.log" >&2
