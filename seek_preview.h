@@ -92,14 +92,20 @@ class seek_preview
 
     [[nodiscard]] bool publish(std::shared_ptr<media_frame> frame)
     {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (!frame || !available_.wait_for(lock, std::chrono::milliseconds(500), [this] { return closed_ || !frame_; }) || closed_)
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!frame || frame_ || closed_)
         {
             return false;
         }
         frame_ = std::move(frame);
         deliver_first();
         return !closed_;
+    }
+
+    [[nodiscard]] bool wait_consumed()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return available_.wait_for(lock, std::chrono::milliseconds(220), [this] { return closed_ || !frame_; }) && !closed_;
     }
 
     std::shared_ptr<media_frame> take()

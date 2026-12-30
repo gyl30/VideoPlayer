@@ -25,6 +25,7 @@ class preview_tests : public QObject
     void thumbnail_after_idle();
     void exact_frame_and_cancellation();
     void first_frame_handoff();
+    void deferred_steps();
     void exact_seeks_change_direction();
     void unreadable_file_is_silent();
     void same_second_follows_mouse();
@@ -222,6 +223,26 @@ void preview_tests::first_frame_handoff()
     wrong.on_first(20, present);
     QVERIFY(!wrong.publish(frame(19)));
     QVERIFY(shown.isEmpty());
+}
+
+void preview_tests::deferred_steps()
+{
+    seek_preview preview(seek_preview::startup::deferred);
+    auto frame = std::make_shared<media_frame>();
+    frame->set_timestamp(10);
+    preview.on_first(10, [](auto) { return true; });
+    QVERIFY(preview.publish(frame));
+    QVERIFY(preview.wait_consumed());
+    auto next = std::make_shared<media_frame>();
+    next->set_timestamp(11);
+    QVERIFY(preview.publish(next));
+    QVERIFY(!preview.publish(frame));
+    preview.request_step();
+    QCOMPARE(preview.wait_step(), next);
+    QVERIFY(preview.wait_consumed());
+    preview.close();
+    QVERIFY(!preview.wait_step());
+    QVERIFY(!preview.wait_consumed());
 }
 
 void preview_tests::exact_frame_and_cancellation()

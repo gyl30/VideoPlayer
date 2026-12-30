@@ -12,7 +12,7 @@
 namespace
 {
 constexpr int k_decoder_threads = 4;
-constexpr auto k_exact_idle = std::chrono::milliseconds(400);
+constexpr auto k_decoder_idle = std::chrono::milliseconds(400);
 // 没有索引的文件可能落在离关键帧很远处，不值得为小图一直读下去。
 constexpr int k_max_skipped_packets = 2000;
 
@@ -105,8 +105,7 @@ void thumbnail_reader::run()
     {
         std::unique_lock<std::mutex> lock(mutex_);
         const auto requested = [this]() { return stopped_.load() || thumbnail_.pending || exact_.pending; };
-        const auto idle = exact_pts_ == AV_NOPTS_VALUE ? std::chrono::seconds(5) : k_exact_idle;
-        if (codec_ && !condition_.wait_for(lock, idle, requested))
+        if (codec_ && !condition_.wait_for(lock, k_decoder_idle, requested))
         {
             lock.unlock();
             avcodec_free_context(&codec_);
@@ -180,6 +179,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
     const bool resume = can_continue(stream, std::exchange(exact_pts_, AV_NOPTS_VALUE), target_pts);
     if (!resume)
     {
+        preview.resume();
         avcodec_free_context(&codec_);
         if (av_seek_frame(format_, source_.stream_index, target_pts, AVSEEK_FLAG_BACKWARD) < 0)
         {
@@ -262,7 +262,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             }
             last = raw->pts;
             frame.set_timestamp(av_sat_sub64(last, offset));
-            if (!preview.publish(scaler_.to_display_frame(raw)))
+            if (!preview.publish(scaler_.to_display_frame(raw)) || !preview.wait_consumed())
             {
                 exact_pts_ = last;
                 return;
