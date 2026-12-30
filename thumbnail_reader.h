@@ -59,7 +59,12 @@ class thumbnail_reader : public QObject
     [[nodiscard]] QImage read(double seconds);
     void read_exact(double seconds, seek_preview &preview);
     [[nodiscard]] bool read_keyframe(AVPacket *packet) const;
-    [[nodiscard]] bool prepare_thumbnail_decoder();
+    enum class decoder_mode
+    {
+        thumbnail,
+        exact
+    };
+    [[nodiscard]] bool prepare_decoder(decoder_mode mode);
     [[nodiscard]] QImage decode(const AVPacket *packet);
     [[nodiscard]] QImage render(const AVFrame *frame);
 
@@ -78,6 +83,7 @@ class thumbnail_reader : public QObject
     quint64 processing_ = 0;
     AVFormatContext *format_ = nullptr;
     AVCodecContext *codec_ = nullptr;
+    decoder_mode mode_ = decoder_mode::thumbnail;
     video_scaler scaler_;
     // 不同目标时间可以落在同一关键帧，图片只按实际占用计费一次。
     QCache<int64_t, int64_t> keyframes_{4096};
