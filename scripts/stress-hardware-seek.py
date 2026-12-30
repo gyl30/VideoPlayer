@@ -145,6 +145,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
         row.update(seeks=0, wrong=[], steps=0, resumes=0, first_fault=None)
         latency, step_ms, resume_ms, peaks = [], [], [], []
+        single, bursts, submit = [], [], []
 
         def seek(target):
             player.SetPosition(track, target * 1_000_000 // FPS)
@@ -157,8 +158,15 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                 start = monotonic()
                 for each in targets:
                     seek(each)
+                sent = monotonic()
                 try:
-                    latency.append(await_frame(window, target, start))
+                    elapsed = await_frame(window, target, start)
+                    latency.append(elapsed)
+                    if len(targets) > 1:
+                        bursts.append(elapsed)
+                        submit.append(round((sent - start) * 1000, 2))
+                    else:
+                        single.append(elapsed)
                     sleep(.05)
                     check(frame_id(window) == target, "目标画面出现后又变化")
                     if index % 2 == 0:
@@ -184,6 +192,9 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             if row["first_fault"] is None and any(faults(log).values()):
                 row["first_fault"] = index
         row["latency_ms"] = summarize(latency) if latency else None
+        row["single_ms"] = summarize(single) if single else None
+        row["burst_ms"] = summarize(bursts) if bursts else None
+        row["burst_submit_ms"] = summarize(submit) if submit else None
         row["step_ms"] = summarize(step_ms) if step_ms else None
         row["resume_ms"] = summarize(resume_ms) if resume_ms else None
         row["seek_peak_mib"] = max(peaks)
@@ -193,7 +204,9 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         check(app.wait(timeout=5) == 0, "退出失败")
         row["latencies_ms"] = latency
     row["faults"] = faults(log)
-    row["direct"] = "CUDA OpenGL texture upload enabled" in log.read_text(errors="replace")
+    events = log.read_text(errors="replace")
+    row["demux_seeks"] = events.count("demuxer performing seek")
+    row["direct"] = "CUDA OpenGL texture upload enabled" in events
     row["passed"] = not row["wrong"] and not any(row["faults"].values()) and row["direct"]
 
 
