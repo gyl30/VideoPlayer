@@ -161,6 +161,29 @@ bool abort_during_seek_is_final()
     return !queue.push(2, true) && !queue.pop(value);
 }
 
+bool byte_limit_follows_contents()
+{
+    safe_queue<int> queue(10, 8, [](const int &value) { return static_cast<size_t>(value); });
+    int value = 0;
+    if (!queue.push(2) || !queue.push(6) || !queue.full() || !queue.pop(value) || value != 2 || queue.full())
+    {
+        return false;
+    }
+    queue.discard_while([](int n) { return n == 6; });
+    if (!queue.push(12) || !queue.full())
+    {
+        return false;
+    }
+    queue.begin_seek();
+    queue.finish_seek(3);
+    if (queue.full() || !queue.push(5) || !queue.full())
+    {
+        return false;
+    }
+    queue.clear();
+    return queue.push(7) && !queue.full();
+}
+
 bool discard_preserves_new_frames()
 {
     safe_queue<int> frames(3);
@@ -195,6 +218,11 @@ int main()
     if (!space_waiter_wakes())
     {
         std::printf("等待空位的线程未被正确唤醒\n");
+        return 1;
+    }
+    if (!byte_limit_follows_contents())
+    {
+        std::printf("队列字节预算与实际内容不一致\n");
         return 1;
     }
     if (!discard_preserves_new_frames())

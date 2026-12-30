@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <cstdint>
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
@@ -12,6 +13,9 @@ class safe_queue
 {
    public:
     explicit safe_queue(size_t max_size = 100) : max_size_(max_size) {}
+
+    safe_queue(size_t max_size, size_t max_bytes, size_t (*bytes)(const T &))
+        : max_size_(max_size), max_bytes_(max_bytes), bytes_(bytes) {}
 
     safe_queue(const safe_queue &) = delete;
     safe_queue &operator=(const safe_queue &) = delete;
@@ -23,7 +27,8 @@ class safe_queue
     {
         std::unique_lock<std::mutex> lock(mutex_);
 
-        cond_not_full_.wait(lock, [this, force] { return force || !full_locked() || state_ != state::running; });
+        const size_t incoming = byte_size(value);
+        cond_not_full_.wait(lock, [this, force, incoming] { return force || !full_locked(incoming) || state_ != state::running; });
 
         if (state_ != state::running)
         {
@@ -31,6 +36,7 @@ class safe_queue
         }
 
         queue_.push_back(std::move(value));
+        queued_bytes_ += incoming;
         cond_not_empty_.notify_one();
         return true;
     }
@@ -54,6 +60,7 @@ class safe_queue
             return false;
         }
 
+        queued_bytes_ -= byte_size(queue_.front());
         out_value = std::move(queue_.front());
         queue_.pop_front();
         cond_not_full_.notify_one();
@@ -66,6 +73,7 @@ class safe_queue
         std::lock_guard<std::mutex> lock(mutex_);
         std::deque<T> empty;
         std::swap(queue_, empty);
+        queued_bytes_ = 0;
         cond_not_full_.notify_all();
     }
 
@@ -82,6 +90,7 @@ class safe_queue
         std::lock_guard<std::mutex> lock(mutex_);
         while (!queue_.empty() && discard(queue_.front()))
         {
+            queued_bytes_ -= byte_size(queue_.front());
             queue_.pop_front();
         }
         cond_not_full_.notify_all();
@@ -115,6 +124,7 @@ class safe_queue
         if (state_ == state::seeking)
         {
             queue_.swap(fresh);
+            queued_bytes_ = byte_size(queue_.front());
             state_ = state::running;
             cond_not_empty_.notify_one();
         }
@@ -164,11 +174,25 @@ class safe_queue
     [[nodiscard]] int serial() const { return serial_.load(); }
 
    private:
-    [[nodiscard]] bool full_locked() const { return queue_.size() >= max_size_ || (!prefetch_ && !queue_.empty()); }
+    [[nodiscard]] size_t byte_size(const T &value) const { return bytes_ ? bytes_(value) : 0; }
+
+    [[nodiscard]] bool full_locked(size_t incoming = 0) const
+    {
+        // 空队列允许单个超大包通过，否则消费者永远等不到它。
+        if (queue_.empty())
+        {
+            return false;
+        }
+        return !prefetch_ || queue_.size() >= max_size_ ||
+               (bytes_ && (queued_bytes_ >= max_bytes_ || incoming > max_bytes_ - queued_bytes_));
+    }
 
     std::deque<T> queue_;
     mutable std::mutex mutex_;
     size_t max_size_{0};
+    size_t max_bytes_ = 0;
+    size_t (*bytes_)(const T &) = nullptr;
+    uint64_t queued_bytes_ = 0;
     bool prefetch_{true};
     enum class state { running, seeking, aborted };
     state state_{state::running};

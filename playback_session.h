@@ -128,7 +128,8 @@ class playback_session : public QObject
     void deliver_video_frame();
 
    private:
-    safe_queue<std::shared_ptr<media_packet>> video_packets_{100};
+    safe_queue<std::shared_ptr<media_packet>> video_packets_{
+        100, 16 * 1024 * 1024, [](const auto &packet) -> size_t { return packet && packet->raw() ? std::max(0, packet->raw()->size) : 0; }};
     safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
     safe_queue<std::shared_ptr<media_frame>> video_frames_{16};
     std::shared_ptr<media_frame> pending_video_frame_;
