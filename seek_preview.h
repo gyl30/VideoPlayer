@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include "media_objects.h"
 
 class seek_preview
@@ -20,14 +21,20 @@ class seek_preview
         return browsing_;
     }
 
-    void resume()
+    bool resume(std::optional<double> audio_target = {})
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!browsing_)
+        {
+            return false;
+        }
         browsing_ = false;
+        audio_target_ = audio_target;
         available_.notify_all();
+        return true;
     }
 
-    void wait_for_playback()
+    std::optional<double> wait_for_playback()
     {
         using namespace std::chrono_literals;
         std::unique_lock<std::mutex> lock(mutex_);
@@ -39,6 +46,7 @@ class seek_preview
         }
         browsing_ = false;
         available_.notify_all();
+        return audio_target_;
     }
 
     void request_step()
@@ -131,6 +139,7 @@ class seek_preview
         available_.notify_all();
     }
 
+    std::optional<double> audio_target_;
     bool browsing_;
     size_t steps_ = 0;
     first_sink first_;

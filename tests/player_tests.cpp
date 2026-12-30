@@ -145,6 +145,7 @@ class player_tests : public QObject
     void stale_seek();
     void seek_failure();
     void supersede_blocked_seek();
+    void browse_before_file_seek_data();
     void browse_before_file_seek();
 #endif
 
@@ -685,8 +686,16 @@ void player_tests::software_decode_budget()
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV444P10LE, {24, 1}, 0);
 }
 
+void player_tests::browse_before_file_seek_data()
+{
+    QTest::addColumn<bool>("resume");
+    QTest::newRow("在单步位置续播") << true;
+    QTest::newRow("替换旧目标和超时回退") << false;
+}
+
 void player_tests::browse_before_file_seek()
 {
+    QFETCH(bool, resume);
     safe_queue<std::shared_ptr<media_packet>> video(1000), audio(1000);
     demuxer source;
     QVERIFY(source.open(video_path_.toStdString(), &video, &audio));
@@ -709,9 +718,21 @@ void player_tests::browse_before_file_seek()
     std::shared_ptr<media_packet> packet;
     QVERIFY(video.pop(packet));
     QVERIFY(packet && packet->flush());
+    QVERIFY(packet->seek_target() == 0.2);
     QCOMPARE(packet->take_preview(), preview);
     QVERIFY(audio.empty());
     QCOMPARE(seek_calls.load(), 0);
+
+    if (resume)
+    {
+        QVERIFY(preview->resume(0.3));
+        QVERIFY(!preview->resume(0.4));
+        QVERIFY(audio.pop(packet));
+        QVERIFY(packet && packet->flush());
+        QVERIFY(packet->seek_target() == 0.3);
+        QCOMPARE(seek_calls.load(), 1);
+        return;
+    }
 
     source.seek(0.4);
     QTRY_COMPARE(completed.load(), 1);

@@ -401,7 +401,10 @@ void playback_session::set_paused(bool paused)
 {
     if (!paused && browsing_)
     {
-        browsing_->resume();
+        if (browsing_->resume(position()) && audio_sync_ == audio_sync::video_advanced)
+        {
+            audio_sync_ = audio_sync::aligned;
+        }
         browsing_.reset();
     }
     if (!paused && sync_thread_ && sync_thread_->rewound())

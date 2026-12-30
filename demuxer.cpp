@@ -421,6 +421,7 @@ void demuxer::run()
             if (target >= 0.0)
             {
                 audio_shift_ = audio_delay_.load();
+                double audio_target = target;
                 const bool browsing = video_queue_ && preview_ && preview_->browsing();
                 if (browsing)
                 {
@@ -430,7 +431,7 @@ void demuxer::run()
                     flush->set_serial(video_queue_->serial());
                     video_queue_->finish_seek(std::move(flush));
                     lock.unlock();
-                    frames->wait_for_playback();
+                    audio_target = frames->wait_for_playback().value_or(target);
                     lock.lock();
                     if (abort_.load() || seek_req_.load() >= 0.0)
                     {
@@ -471,7 +472,8 @@ void demuxer::run()
                     {
                         continue;
                     }
-                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt, audio_shift_,
+                    const double start = queue == audio_queue_ ? audio_target : target;
+                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(start) : std::nullopt, audio_shift_,
                                                           queue == video_queue_ && ret >= 0 ? std::move(preview_) : nullptr);
                     pkt->set_serial(queue->serial());
                     // 连续跳转会清掉尚未处理的清空包，所以换过流之后每次都附带解码参数。
