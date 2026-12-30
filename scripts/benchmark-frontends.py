@@ -233,6 +233,11 @@ def run(args):
     clip = root / "frames.mkv"
     fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1,
             duration=args.soak + 10, b_frames=args.b_frames)
+    if args.audio:
+        muxed = root / "audio.mkv"
+        sp.run(["ffmpeg", "-v", "error", "-i", clip, "-f", "lavfi", "-i", "sine=duration=10:sample_rate=44100",
+                "-c:v", "copy", "-c:a", "pcm_s16le", muxed], check=True, timeout=30)
+        clip = muxed
     bus, screen = dbus.SessionBus(), display.Display()
     order = random.Random(487)
     failed = False
@@ -255,6 +260,11 @@ def run(args):
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia,
                             soak=args.soak, follow_up=args.follow_up)
+                    if args.audio:
+                        log = (folder / "player.log").read_text(errors="replace")
+                        check("audio filter graph configured" in log, "没有解码音轨")
+                        row["audio"] = True
+                        row["seek_requests"] = log.count("demuxer seek requested")
                     if args.cpp_baseline and args.hardware and row["decoder"].endswith(":software"):
                         row["stage"] = "decoder"
                         raise RuntimeError("硬解对照中出现软件解码，本轮不可用于硬解比较")
@@ -273,6 +283,7 @@ if __name__ == "__main__":
     parser.add_argument("--cpp-baseline", type=Path, help="每轮先运行此 C++ 基线，再运行 --cpp")
     parser.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
+    parser.add_argument("--audio", action="store_true", help="给逐帧样片加入 PCM 音轨，验证恢复播放")
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
     parser.add_argument("--matched-drag", action="store_true", help="用两秒关键帧间隔，严格核对拖动到第五秒的第 300 帧")
     parser.add_argument("--b-frames", action="store_true", help="在 H.264 样片中加入连续三张 B 帧，包含参考和非参考帧")
@@ -284,6 +295,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.cpp_baseline or args.follow_up) and args.players != ["cpp"]:
         parser.error("版本对照和逐帧测试要求 --players cpp")
+    if args.audio and not args.follow_up:
+        parser.error("音轨对照需要 --follow-up")
     if args.follow_up and (not args.matched_drag or args.soak):
         parser.error("逐帧测试需要 --matched-drag，不能与 --soak 同用")
     if not 0 <= args.soak <= 240:
