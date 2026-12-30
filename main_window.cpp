@@ -1,3 +1,4 @@
+#include <utility>
 #include <QAbstractButton>
 #include <QAction>
 #include <QActionGroup>
@@ -2471,7 +2472,7 @@ void main_window::on_toggle_pause()
         return;
     }
 
-    if (paused_ && audio_needs_seek_)
+    if (paused_ && std::exchange(audio_needs_seek_, false) && !session_->align_paused_audio())
     {
         request_seek(position());
     }

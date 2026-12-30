@@ -88,6 +88,7 @@ class playback_session : public QObject
     void set_deinterlace(bool enabled);
     // 暂停时逐帧前进；后退须跳转到当前画面开始之前。
     void step_forward();
+    [[nodiscard]] bool align_paused_audio() { return !audio_backend_ || audio_backend_->align_paused(position()); }
     // 紧挨当前画面之前的时刻，跳转尚未完成时为空。
     [[nodiscard]] std::optional<double> previous_frame_position() const;
     void seek(double target, std::shared_ptr<seek_preview> preview = {});

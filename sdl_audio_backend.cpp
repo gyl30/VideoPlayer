@@ -217,6 +217,45 @@ void sdl_audio_backend::set_volume(int percent)
     gain_.store(percent <= 0 ? 0.0F : std::max(factor * factor * factor, minimum_gain));
 }
 
+bool sdl_audio_backend::align_paused(double target)
+{
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    const int serial = packet_queue_->serial();
+    for (size_t index = 0; index < pcm_queue_.size(); ++index)
+    {
+        auto &chunk = pcm_queue_[index];
+        if (chunk.serial != serial || chunk.playback_rate != playback_rate_.load())
+        {
+            return false;
+        }
+        const double sample = std::round((target - chunk.pts) * k_output_sample_rate / chunk.playback_rate);
+        if (!(sample >= 0))
+        {
+            return false;
+        }
+        if (sample >= static_cast<double>(chunk.data.size() / k_output_bytes_per_frame))
+        {
+            continue;
+        }
+        const size_t offset = static_cast<size_t>(sample) * k_output_bytes_per_frame;
+        if (offset < chunk.offset)
+        {
+            return false;
+        }
+        chunk.offset = offset;
+        position_ = target;
+        position_serial_ = serial;
+        for (size_t i = 0; i < index; ++i)
+        {
+            queued_pcm_bytes_ -= pcm_queue_.front().data.size();
+            pcm_queue_.pop_front();
+        }
+        pcm_cond_.notify_one();
+        return true;
+    }
+    return false;
+}
+
 void sdl_audio_backend::flush()
 {
     LOG_INFO("sdl audio backend flushing queued audio");

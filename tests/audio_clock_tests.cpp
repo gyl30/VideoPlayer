@@ -151,6 +151,7 @@ class audio_clock_tests : public QObject
     void clock_preserves_serial_floor();
     void unmapped_channels_are_audible();
     void unsupported_format_plays_silence();
+    void resume_from_buffered_sample();
     void gap_keeps_sync();
     void late_audio_keeps_opening();
     void rate_change_is_continuous_data();
@@ -346,6 +347,51 @@ void audio_clock_tests::unsupported_format_plays_silence()
     QVERIFY(opened);
     QVERIFY2(duration > 800 && duration < 1300, qPrintable(QString::number(duration)));
     QVERIFY2(ffmpeg_errors < 10, qPrintable(QString::number(ffmpeg_errors)));
+}
+
+void audio_clock_tests::resume_from_buffered_sample()
+{
+    safe_queue<std::shared_ptr<media_packet>> packets;
+    safe_queue<std::shared_ptr<media_frame>> frames;
+    av_clock clock;
+    sdl_audio_backend audio;
+    QVERIFY(audio.init(&frames, &packets, AVRational{1, k_sample_rate}, &clock));
+    audio.pause(true);
+    clock.pause();
+    for (int i = 0; i < 40; ++i)
+    {
+        auto frame = std::make_shared<media_frame>();
+        AVFrame *raw = frame->raw();
+        raw->format = AV_SAMPLE_FMT_S16;
+        raw->sample_rate = k_sample_rate;
+        raw->nb_samples = 1024;
+        raw->pts = static_cast<int64_t>(i) * raw->nb_samples;
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+        av_channel_layout_default(&raw->ch_layout, 2);
+#else
+        raw->channel_layout = AV_CH_LAYOUT_STEREO;
+        raw->channels = 2;
+#endif
+        QVERIFY(av_frame_get_buffer(raw, 0) >= 0);
+        // 90 毫秒之前为正，之后为负，分界落在一个 PCM 块内部。
+        auto *samples = reinterpret_cast<int16_t *>(raw->data[0]);
+        for (int j = 0; j < raw->nb_samples; ++j)
+        {
+            samples[2 * j] = samples[2 * j + 1] = raw->pts + j < 3969 ? 5000 : -5000;
+        }
+        QVERIFY(frames.push(frame));
+    }
+    QVERIFY(!audio.align_paused(2.0));
+    QTRY_VERIFY(audio.align_paused(0.09));
+    QVERIFY(!audio.align_paused(0.01));
+    clock.set(0.09, packets.serial());
+    clock.resume();
+    audio.pause(false);
+    QTest::qWait(200);
+    audio.close();
+    const auto samples = captured();
+    QVERIFY(std::count_if(samples.begin(), samples.end(), [](int16_t v) { return v < -k_loud; }) > 2048);
+    QVERIFY(std::none_of(samples.begin(), samples.end(), [](int16_t v) { return v > k_loud; }));
 }
 
 void audio_clock_tests::gap_keeps_sync()

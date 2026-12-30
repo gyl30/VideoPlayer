@@ -38,6 +38,7 @@ class sdl_audio_backend
     void set_playback_rate(double rate);
     // 超过 100 时放大，过响的部分平滑压低。
     void set_volume(int percent);
+    [[nodiscard]] bool align_paused(double target);
     void flush();
     void close();
     [[nodiscard]] bool finished();
@@ -95,7 +96,7 @@ class sdl_audio_backend
     std::condition_variable pcm_cond_;
     std::deque<pcm_chunk> pcm_queue_;
     size_t queued_pcm_bytes_ = 0;
-    // 下一个写入设备的采样所对应的媒体时间，仅音频回调使用。
+    // 下一个写入设备的采样所对应的媒体时间，受 pcm_mutex_ 保护。
     double position_ = 0.0;
     int position_serial_ = -1;
     // 以下时间轴与滤镜状态仅处理线程使用。atempo 会滞留采样，输入与输出的媒体时间需分别记录。
