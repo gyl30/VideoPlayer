@@ -200,10 +200,12 @@ def measure_seek(row, player, props, position, win, cpu, follow_up):
         row["stage"] = "resume"
         start = monotonic()
         player.Play()
-        while (frame_id(win) or 0) <= row["drag_frame"] + 1:
+        while (first := frame_id(win) or 0) <= row["drag_frame"] + 1:
             check(monotonic() - start < 3, "恢复播放后画面未推进")
             sleep(.003)
         row["resume_ms"] = round((monotonic() - start) * 1000, 2)
+        row["handoff"] = sample_frames(win, WINDOW, first, 1, 60)
+        check(row["handoff"]["advanced"] >= 54, "恢复播放后一秒内画面推进不足")
         check(props.Get(PLAYER, "PlaybackStatus") == "Playing", "恢复播放后状态不符")
     elif matched:
         sleep(.1)
