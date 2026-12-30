@@ -241,6 +241,14 @@ void update_playlist_item_icon(QTreeWidgetItem *item)
 }
 }    // namespace
 
+struct main_window::pending_open
+{
+    QString playlist_id;
+    QString path;
+    bool allow_resume;
+    playback_resources resources;
+};
+
 main_window::main_window(QWidget *parent, const QString &startup_file) : QMainWindow(parent)
 {
     LOG_INFO("main window initializing");
@@ -2261,6 +2269,7 @@ void main_window::save_and_stop()
         return;
     }
     closed_ = true;
+    cancel_open();
     QSettings settings = open_settings();
     close_session(settings);
     write_playlist_state(settings, false);
@@ -3052,26 +3061,90 @@ void main_window::on_update_ui()
 void main_window::play_playlist_item(const QString &playlist_id, int row, bool allow_resume)
 {
     const playlist_entry *entry = playlist_store_.playlist_by_id(playlist_id);
-    if (entry != nullptr && row >= 0 && row < entry->paths.size() && !start_playlist_item(playlist_id, row, allow_resume))
+    if (entry != nullptr && row >= 0 && row < entry->paths.size() && !start_playlist_item(playlist_id, row, allow_resume ? open_mode::resume : open_mode::manual))
     {
         show_error_message(this, "打开媒体文件失败");
     }
 }
 
-bool main_window::start_playlist_item(const QString &playlist_id, int row, bool allow_resume)
+bool main_window::start_playlist_item(const QString &playlist_id, int row, open_mode mode)
 {
     const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
+    const bool allow_resume = mode == open_mode::resume;
+    // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
+    playlist_store_.set_active_playlist(playlist_id);
+    playlist_store_.set_current_row(playlist_id, row);
+    if (pending_open_)
+    {
+        // 同时最多一个探测线程，等旧请求退出后只打开最后选择的文件。
+        prepared_session_->cancel_probe();
+        pending_open_->playlist_id = playlist_id;
+        pending_open_->path = path;
+        pending_open_->allow_resume = allow_resume;
+        update_playlist_buttons();
+        return true;
+    }
 
     QSettings settings = open_settings();
-    if (session_)
+    if (!prepared_session_ || !prepared_session_->prepared_for(path.toStdString(), hardware_decode_action_->isChecked()))
     {
         prepared_session_ = std::make_unique<playback_session>(path.toStdString());
     }
     playback_resources resources;
     close_session(settings, &resources);
-    // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
-    playlist_store_.set_active_playlist(playlist_id);
-    playlist_store_.set_current_row(playlist_id, row);
+    if (mode != open_mode::automatic && prepared_session_->probing(std::chrono::milliseconds(12)))
+    {
+        pending_open_ = std::make_unique<pending_open>(pending_open{playlist_id, path, allow_resume, std::move(resources)});
+        update_playlist_buttons();
+        poll_open();
+        return true;
+    }
+    return finish_open(playlist_id, row, allow_resume, settings, std::move(resources));
+}
+
+void main_window::cancel_open()
+{
+    if (pending_open_)
+    {
+        prepared_session_->cancel_probe();
+        pending_open_->path.clear();
+        pending_open_->resources = {};
+    }
+}
+
+void main_window::poll_open()
+{
+    if (prepared_session_->probing(std::chrono::milliseconds::zero()))
+    {
+        QTimer::singleShot(16, this, &main_window::poll_open);
+        return;
+    }
+    const auto &request = *pending_open_;
+    const int row = playlist_store_.index_of_path(request.playlist_id, request.path);
+    if (closed_ || request.path.isEmpty() || row < 0 || request.playlist_id != active_playlist_id() ||
+        row != playlist_store_.current_row(request.playlist_id))
+    {
+        pending_open_.reset();
+        prepared_session_.reset();
+        return;
+    }
+    if (!prepared_session_->prepared_for(request.path.toStdString(), hardware_decode_action_->isChecked()))
+    {
+        prepared_session_ = std::make_unique<playback_session>(request.path.toStdString());
+        QTimer::singleShot(16, this, &main_window::poll_open);
+        return;
+    }
+    auto pending = std::move(pending_open_);
+    QSettings settings = open_settings();
+    if (!finish_open(pending->playlist_id, row, pending->allow_resume, settings, std::move(pending->resources)))
+    {
+        show_error_message(this, "打开媒体文件失败");
+    }
+}
+
+bool main_window::finish_open(const QString &playlist_id, int row, bool allow_resume, QSettings &settings, playback_resources resources)
+{
+    const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
     const bool started = start_play(path, settings, std::move(resources));
     if (started)
     {
@@ -3143,7 +3216,7 @@ bool main_window::continue_playback()
             request_seek(0.0);
             return true;
         }
-        if (start_playlist_item(playlist_id, row, false))
+        if (start_playlist_item(playlist_id, row, open_mode::automatic))
         {
             return true;
         }
@@ -3177,6 +3250,7 @@ void main_window::finish_playback()
 
 void main_window::stop_play()
 {
+    cancel_open();
     QSettings settings = open_settings();
     if (close_session(settings))
     {

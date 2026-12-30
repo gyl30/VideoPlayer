@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <algorithm>
+#include <chrono>
 #include <future>
 #include <memory>
 #include <optional>
@@ -71,6 +72,8 @@ class playback_session : public QObject
     explicit playback_session(const std::string &path, std::optional<bool> hardware_decode = std::nullopt);
     ~playback_session() override;
 
+    [[nodiscard]] bool probing(std::chrono::milliseconds budget) const;
+    void cancel_probe();
     [[nodiscard]] bool prepared_for(const std::string &path, bool hardware_decode) const;
 
     bool open(const std::string &path, const playback_options &options, playback_resources resources = {});

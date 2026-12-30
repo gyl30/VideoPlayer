@@ -23,6 +23,8 @@ extern "C"
 namespace
 {
 std::atomic<bool> fail_stream_info{false};
+std::atomic<bool> block_probe{false};
+QSemaphore probe_entered, probe_release;
 std::atomic<int> fail_codec_type{-1};
 std::atomic<int> closed_inputs{0};
 std::atomic<int> seek_calls{0};
@@ -46,6 +48,11 @@ SDL_AudioDeviceID __real_SDL_OpenAudioDevice(const char *, int, const SDL_AudioS
 
 int __wrap_avformat_find_stream_info(AVFormatContext *context, AVDictionary **options)
 {
+    if (block_probe.exchange(false))
+    {
+        probe_entered.release();
+        probe_release.tryAcquire(1, 2000);
+    }
     if (fail_stream_info.load())
     {
         return AVERROR(EIO);
@@ -128,6 +135,7 @@ class player_tests : public QObject
     void adds_many_paths();
     void window_interaction();
 #ifdef TEST_FFMPEG_FAILURES
+    void slow_open_is_superseded();
     void software_decode_budget();
     void init_failure_data();
     void init_failure();
@@ -624,6 +632,32 @@ void player_tests::window_interaction()
 }
 
 #ifdef TEST_FFMPEG_FAILURES
+void player_tests::slow_open_is_superseded()
+{
+    set_playlist({audio_path_, other_audio_path_, video_path_});
+    main_window window;
+    window.execute(player_command::play);
+    QTRY_COMPARE(window.status().path, audio_path_);
+    block_probe.store(true);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    window.execute(player_command::next);
+    QVERIFY(probe_entered.tryAcquire(1, 1000));
+    QVERIFY(elapsed.elapsed() < 1000);
+    window.execute(player_command::next);
+    probe_release.release();
+    QTRY_COMPARE(window.status().path, video_path_);
+
+    block_probe.store(true);
+    window.execute(player_command::previous);
+    QVERIFY(probe_entered.tryAcquire(1, 1000));
+    window.execute(player_command::stop);
+    probe_release.release();
+    QTest::qWait(150);
+    QVERIFY(window.status().path.isEmpty());
+    QCOMPARE(window.status().state, playback_state::stopped);
+}
+
 void player_tests::software_decode_budget()
 {
     const auto check = [](AVCodecID codec, int width, AVPixelFormat format, AVRational rate, int limit)

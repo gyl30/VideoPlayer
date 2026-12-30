@@ -20,6 +20,20 @@ playback_session::playback_session(const std::string &path, std::optional<bool> 
     startup_ = startup_input{path, hardware_decode, std::move(ready)};
 }
 
+bool playback_session::probing(std::chrono::milliseconds budget) const
+{
+    return startup_ && startup_->ready.wait_for(budget) == std::future_status::timeout;
+}
+
+void playback_session::cancel_probe()
+{
+    if (startup_)
+    {
+        demuxer_.stop();
+        startup_->path.clear();
+    }
+}
+
 bool playback_session::prepared_for(const std::string &path, bool hardware_decode) const
 {
     return startup_ && startup_->path == path && (!startup_->hardware_decode || *startup_->hardware_decode == hardware_decode);

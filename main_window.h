@@ -197,7 +197,11 @@ class main_window : public QMainWindow
     void play_opened_media(const QList<QUrl> &urls);
     void play_selected_playlist_item();
     void play_playlist_item(const QString &playlist_id, int row, bool allow_resume = true);
-    bool start_playlist_item(const QString &playlist_id, int row, bool allow_resume);
+    enum class open_mode { manual, resume, automatic };
+    bool start_playlist_item(const QString &playlist_id, int row, open_mode mode);
+    bool finish_open(const QString &playlist_id, int row, bool allow_resume, QSettings &settings, playback_resources resources);
+    void poll_open();
+    void cancel_open();
     bool start_play(const QString &path, const QSettings &settings, playback_resources resources);
     bool close_session(QSettings &settings, playback_resources *next = nullptr);
     void stop_play();
@@ -341,6 +345,8 @@ class main_window : public QMainWindow
     int subtitle_delay_ms_ = 0;
     int audio_delay_ms_ = 0;
 
+    struct pending_open;
+    std::unique_ptr<pending_open> pending_open_;
     std::unique_ptr<playback_session> prepared_session_;
     // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;
