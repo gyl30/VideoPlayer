@@ -153,6 +153,12 @@ class safe_queue
         return max_size_;
     }
 
+    [[nodiscard]] size_t queued_bytes() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return queued_bytes_;
+    }
+
     [[nodiscard]] size_t size() const
     {
         std::lock_guard<std::mutex> lock(mutex_);

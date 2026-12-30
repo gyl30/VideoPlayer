@@ -18,14 +18,7 @@ frame_history::entry snapshot(std::shared_ptr<media_frame> frame, double positio
         copy->set_serial(frame->serial());
         frame = std::move(copy);
     }
-    size_t bytes = 0;
-    for (const auto *buffer : frame->raw()->buf)
-    {
-        if (buffer)
-        {
-            bytes += buffer->size;
-        }
-    }
+    const size_t bytes = video_budget::host_size(frame);
     return {std::move(frame), position, start, bytes};
 }
 
@@ -342,11 +335,12 @@ void video_sync_thread::run()
         if (stepping && paused_ && pending_steps_ > 0)
         {
             --pending_steps_;
+            const auto limit = video_budget::history_limit(frame_queue_->queued_bytes(), current.bytes);
             if (prior.frame)
             {
-                history_.append(std::move(prior));
+                history_.append(std::move(prior), limit);
             }
-            history_.append(std::move(current));
+            history_.append(std::move(current), limit);
         }
         else
         {

@@ -26,6 +26,7 @@ class seek_tests : public QObject
     void initTestCase();
     void navigation_coalesces_until_dispatch();
     void history_evicts_by_bytes();
+    void shared_frame_budget();
     void seek_is_exact_data();
     void seek_is_exact();
     void seek_to_end_finishes_data();
@@ -474,6 +475,23 @@ void seek_tests::history_evicts_by_bytes()
     append(4, video_budget::history_bytes + 1);
     QVERIFY(history.empty());
     QVERIFY(!history.rewound());
+}
+
+void seek_tests::shared_frame_budget()
+{
+    using namespace video_budget;
+    safe_queue<std::shared_ptr<media_frame>> queue(16, host_bytes, host_size);
+    auto frame = std::make_shared<media_frame>();
+    frame->raw()->buf[0] = av_buffer_alloc(4096);
+    QVERIFY(frame->raw()->buf[0]);
+    QVERIFY(queue.push(frame));
+    QCOMPARE(queue.queued_bytes(), size_t{4096});
+    QVERIFY(queue.pop(frame));
+    QCOMPARE(queue.queued_bytes(), size_t{0});
+    QCOMPARE(history_limit(0, host_bytes / 4), host_bytes / 2);
+    QCOMPARE(history_limit(host_bytes - 1024, 4096), size_t{1024});
+    QCOMPARE(history_limit(host_bytes + 1, 4096), size_t{0});
+    QCOMPARE(history_limit(0, 4096), history_bytes);
 }
 
 void seek_tests::rewind_and_resume()

@@ -139,7 +139,7 @@ class playback_session : public QObject
     safe_queue<std::shared_ptr<media_packet>> video_packets_{
         100, 16 * 1024 * 1024, [](const auto &packet) -> size_t { return packet && packet->raw() ? std::max(0, packet->raw()->size) : 0; }};
     safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
-    safe_queue<std::shared_ptr<media_frame>> video_frames_{16};
+    safe_queue<std::shared_ptr<media_frame>> video_frames_{16, video_budget::host_bytes, video_budget::host_size};
     std::shared_ptr<media_frame> pending_video_frame_;
     enum class audio_sync { aligned, video_advanced, reload };
     audio_sync audio_sync_ = audio_sync::aligned;

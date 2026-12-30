@@ -1,16 +1,9 @@
 #ifndef FRAME_HISTORY_H
 #define FRAME_HISTORY_H
 
+#include <algorithm>
 #include <deque>
-#include "media_objects.h"
-
-namespace video_budget
-{
-constexpr size_t host_bytes = 96 * 1024 * 1024;
-// 暂停时仍为正在交付和下一张预读画面各留一份空间。
-constexpr size_t history_bytes = host_bytes * 2 / 3;
-constexpr size_t history_frames = 4;
-}    // namespace video_budget
+#include "video_budget.h"
 
 class frame_history
 {
@@ -33,9 +26,9 @@ class frame_history
         bytes_ = 0;
     }
 
-    void append(entry item)
+    void append(entry item, size_t limit = video_budget::history_bytes)
     {
-        if (!item.frame || !item.bytes || item.bytes > video_budget::history_bytes)
+        if (!item.frame || !item.bytes || item.bytes > limit)
         {
             clear();
             return;
@@ -44,7 +37,7 @@ class frame_history
         {
             clear();
         }
-        while (entries_.size() >= video_budget::history_frames || bytes_ + item.bytes > video_budget::history_bytes)
+        while (entries_.size() >= video_budget::history_frames || bytes_ + item.bytes > limit)
         {
             bytes_ -= entries_.back().bytes;
             entries_.pop_back();

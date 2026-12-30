@@ -1,5 +1,6 @@
 #include "decoder.h"
 #include "seek_preview.h"
+#include "video_budget.h"
 #include "h264_packet.h"
 #include "playback_profile.h"
 #include <algorithm>
@@ -12,8 +13,6 @@ extern "C"
 
 namespace
 {
-constexpr int k_short_queue_size = 2;
-
 int software_threads(const AVCodecParameters &stream, AVRational rate)
 {
     const bool h264 = stream.codec_id == AV_CODEC_ID_H264;
@@ -517,7 +516,7 @@ void decoder::run()
         if (short_queue != limit)
         {
             short_queue = limit;
-            frame_queue_->set_capacity(limit ? std::min<size_t>(k_short_queue_size, host_capacity) : host_capacity);
+            frame_queue_->set_capacity(limit ? std::min<size_t>(video_budget::preview_frames, host_capacity) : host_capacity);
         }
         frame->set_serial(current_serial);
         return frame_queue_->push(frame);
