@@ -182,7 +182,8 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                         single.append(elapsed)
                     sleep(.05)
                     check(frame_id(window) == target, "目标画面出现后又变化")
-                    if index % 2 == 0:
+                    # 步长为一时，额外单步会提前显示下一次要计时的目标。
+                    if index % 2 == 0 and args.stride_frames != 1:
                         # 精确预览和主解码器交接时，单步也必须恰好前进一帧。
                         start = monotonic()
                         sp.run(["xdotool", "key", "period"], check=True, timeout=3)
