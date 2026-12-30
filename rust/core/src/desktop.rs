@@ -31,23 +31,16 @@ impl crate::Player {
 
     pub fn attach_winit_window(&mut self, id: Option<u32>) {
         #[cfg(target_os = "linux")]
-        if self.desktop.window_id == id {
-            return;
-        }
-        self.attach_x11_window(id);
-        #[cfg(target_os = "linux")]
-        if let Some(id) = id {
-            self.watch_winit_buttons(id);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn watch_winit_buttons(&self, window: u32) {
-        if let Some(tracker) = &self.desktop.tracker
-            && let Err(error) = tracker.watch_winit_buttons(window)
+        if let Some(id) = id
+            && self.desktop.window_id != Some(id)
         {
-            eprintln!("无法跟踪 X11 滚轮按键 {error}");
+            self.desktop.window_id = Some(id);
+            self.desktop.tracker = player_x11::WindowTracker::watch(id)
+                .map_err(|e| eprintln!("无法跟踪窗口位置 {e}"))
+                .ok();
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = id;
     }
 
     #[cfg(target_os = "linux")]
@@ -59,47 +52,6 @@ impl crate::Player {
             .tracker
             .as_mut()
             .is_none_or(|tracker| tracker.accept_scroll(up))
-    }
-
-    pub fn attach_x11_window_with_minimum(&mut self, id: u32) {
-        #[cfg(target_os = "linux")]
-        if self.desktop.window_id == Some(id) {
-            return;
-        }
-        self.attach_x11_window(Some(id));
-        #[cfg(target_os = "linux")]
-        if let Some(tracker) = &mut self.desktop.tracker
-            && let Err(error) = tracker.set_minimum_size(
-                player_ui::layout::MIN_WIDTH as u16,
-                player_ui::layout::MIN_HEIGHT as u16,
-            )
-        {
-            eprintln!("设置窗口最小尺寸失败 {error}");
-        }
-    }
-
-    pub fn attach_x11_window(&mut self, id: Option<u32>) {
-        self.attach_x11_window_with_size(id, None);
-    }
-
-    pub fn attach_x11_window_with_size(&mut self, id: Option<u32>, requested: Option<(u16, u16)>) {
-        #[cfg(target_os = "linux")]
-        if let Some(id) = id
-            && self.desktop.window_id != Some(id)
-        {
-            self.desktop.window_id = Some(id);
-            self.desktop.tracker = player_x11::WindowTracker::watch(id)
-                .map(|mut tracker| {
-                    if let Some(size) = requested {
-                        tracker.set_requested_size(size);
-                    }
-                    tracker
-                })
-                .map_err(|e| eprintln!("无法跟踪窗口位置 {e}"))
-                .ok();
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (id, requested);
     }
 
     #[cfg(target_os = "linux")]

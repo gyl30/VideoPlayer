@@ -21,16 +21,10 @@ sizes = themes["THEMES"]
 def capture(screen, peer, folder, name, theme):
     folder.mkdir(parents=True)
     exe = themes["setup"](folder, theme, name)
-    if name == "gpui":
-        os.environ["VK_ICD_FILENAMES"] = "/dev/null"
-    else:
-        os.environ.pop("VK_ICD_FILENAMES", None)
     with child(folder / "player.log", exe) as process:
         def windows():
             check(process.poll() is None, f"{name} 提前退出")
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
-            if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return [screen.create_resource_object("window", int(i)) for i in ids]
 
         win = max(wait(windows), key=lambda w: w.get_geometry().width)
@@ -83,9 +77,8 @@ def compare(name, theme, frames, reference):
 
 
 def run(folder, names, selected):
-    os.environ.update(XDG_RUNTIME_DIR=str(folder), GDK_BACKEND="x11", GSK_RENDERER="cairo",
-                      QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
-                      WEBKIT_DISABLE_DMABUF_RENDERER="1")
+    os.environ.update(XDG_RUNTIME_DIR=str(folder),
+                      QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
     os.environ.pop("WAYLAND_SOCKET", None)
     wm = ["openbox"] if shutil.which("openbox") else [

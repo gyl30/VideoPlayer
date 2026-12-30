@@ -1,6 +1,5 @@
 mod video;
 mod video_gl;
-#[path = "../../winit_input.rs"]
 mod winit_input;
 use player_core::{Action, Control, Player, ui};
 use slint::winit_030::winit;

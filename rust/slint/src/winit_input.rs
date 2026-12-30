@@ -1,4 +1,3 @@
-//! Slint 和 Xilem 的窗口都使用 winit 0.30。
 use super::winit;
 use player_core::{Action, ui::SurfaceEvent};
 use winit::{
@@ -7,13 +6,9 @@ use winit::{
     keyboard::{Key, ModifiersState},
     window::Window,
 };
-#[path = "desktop/caption.rs"]
 mod caption;
-#[path = "desktop/chrome.rs"]
 pub mod chrome;
-#[path = "desktop/drops.rs"]
 mod drops;
-#[path = "desktop/pointer.rs"]
 mod pointer;
 use pointer::Pointer;
 pub use pointer::Viewport;

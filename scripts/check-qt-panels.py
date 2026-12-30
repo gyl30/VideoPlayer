@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检查帮助框拖动和缩放边界，以及各前端的菜单和帮助框操作。"""
+"""检查帮助框拖动和缩放边界，以及 Qt 和 Slint 的菜单和帮助框操作。"""
 import argparse
 import os
 from pathlib import Path
@@ -41,8 +41,6 @@ def verify(name, folder, screen, bus, sample):
 
         def main_window():
             windows = visible("--pid", process.pid)
-            if not windows and name == "makepad":
-                windows = visible("--name", "视频播放器|VideoPlayer")
             return next((win for win in windows if win.get_geometry().width >= 800), None)
 
         win = wait(main_window)
@@ -136,9 +134,8 @@ def verify(name, folder, screen, bus, sample):
 
 
 def run(folder, names):
-    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", GDK_BACKEND="x11",
-                      GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
-                      WEBKIT_DISABLE_DMABUF_RENDERER="1")
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb",
+                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
     for key in ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         (folder / key).mkdir(mode=0o700)
@@ -154,10 +151,6 @@ def run(folder, names):
         screen, bus = display.Display(), dbus.SessionBus()
         failures = []
         for name in ["cpp", *names]:
-            if name == "gpui":
-                os.environ["VK_ICD_FILENAMES"] = "/dev/null"
-            else:
-                os.environ.pop("VK_ICD_FILENAMES", None)
             try:
                 verify(name, folder, screen, bus, sample)
             except Exception as error:

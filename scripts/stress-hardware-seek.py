@@ -156,7 +156,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
     log = folder / "player.log"
     order = random.Random(args.seed)
     with child(log, exe, clip, env=os.environ | env) as app:
-        window = bench["find_window"](screen, app.pid, "cpp", WINDOW)
+        window = bench["find_window"](screen, app.pid, WINDOW)
         wait(lambda: frame_id(window), lambda n: n is not None)
         wait(lambda: bus.name_has_owner(bench["common"]["SERVICE"]))
         obj = bus.get_object(bench["common"]["SERVICE"], "/org/mpris/MediaPlayer2")

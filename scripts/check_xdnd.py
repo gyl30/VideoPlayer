@@ -7,7 +7,7 @@ from Xlib import X, Xatom
 from Xlib.protocol import event
 
 
-def send_drop(screen, win, data, interrupt=False):
+def send_drop(screen, win, data):
     atom = screen.intern_atom
     proxy = win.get_full_property(atom("XdndProxy"), Xatom.WINDOW)
     target = screen.create_resource_object("window", proxy.value[0]) if proxy else win
@@ -35,10 +35,6 @@ def send_drop(screen, win, data, interrupt=False):
                 continue
             msg = screen.next_event()
             if msg.type == X.SelectionRequest and msg.selection == selection:
-                if interrupt:
-                    send("XdndEnter", [version << 24, uri, 0, 0])
-                    send("XdndLeave", [0, 0, 0, 0])
-                    continue
                 accepted = msg.target == uri
                 if accepted:
                     msg.requestor.change_property(msg.property, uri, 8, data)
@@ -71,14 +67,6 @@ def check_drop(name, screen, props, win, clips):
     for path in added:
         copyfile(clips[0], path)
     data = "".join(path.as_uri() + "\r\n" for path in added).encode()
-    if name in ("floem", "makepad", "dioxus"):
-        invalid = b"file://host/video.webm\r\nhttps://host/video.webm\r\n"
-        unsupported = added[0].with_suffix(".txt")
-        unsupported.write_text("test")
-        if send_drop(screen, win, invalid) or send_drop(screen, win, unsupported.as_uri().encode()):
-            raise RuntimeError(f"{name} 错误接受了非本地或不支持的文件")
-        if send_drop(screen, win, data, interrupt=True):
-            raise RuntimeError(f"{name} 错误接受被中断的拖放")
     if not send_drop(screen, win, data):
         raise RuntimeError(f"{name} 报告拖放失败")
     sleep(.4)

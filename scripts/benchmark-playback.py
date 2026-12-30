@@ -25,8 +25,7 @@ def measure(root, exe, clip, fps, bus, screen):
     service = common["SERVICE"] + "_" + exe.name.removeprefix("player-")
     begin = monotonic()
     with child(root / "player.log", exe, clip) as app:
-        title = "视频播放器|VideoPlayer" if exe.name == "player-makepad" else None
-        window = common["window_for"](app.pid, screen, WINDOW, title=title)
+        window = common["window_for"](app.pid, screen, WINDOW)
         wait(window.get_geometry, lambda box: (box.width, box.height) == WINDOW)
         wait(lambda: frame_id(window), lambda value: value is not None)
         startup = monotonic() - begin

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在独立 X11 会话记录 Qt 和指定 Rust 前端的同尺寸窗口，逐像素比较。"""
+"""在独立 X11 会话记录 Qt 和 Slint 的同尺寸窗口，逐像素比较。"""
 import argparse
 import os
 import runpy
@@ -18,10 +18,10 @@ from Xlib.ext import xtest
 common = runpy.run_path(str(Path(__file__).with_name("compare-players.py")))
 child, check, wait = (common[k] for k in ("child", "check", "await_value"))
 service, interface = common["SERVICE"], common["PLAYER"]
-frontends = "gpui gtk4 egui slint iced dioxus tauri makepad floem xilem".split()
+frontends = ["slint"]
 
 
-# 在 1000×650 下用同一组 Qt 坐标验证各前端。
+# 在 1000×650 下用同一组 Qt 坐标验证 Qt 和 Slint。
 def control_x(name, button):
     return {"mute": 30, "volume": 96, "stop": 331, "rate": 669, "playlist": 970}[button]
 
@@ -500,10 +500,6 @@ def capture(folder, name, screen, bus, clips, mode=None):
     target = Path(os.getenv("CARGO_TARGET_DIR", "target"))
     exe = os.getenv("VP_CPP_PLAYER", "build/VideoPlayer") if qt else target / "debug" / f"player-{name}"
     dest = service if qt else service + "_" + name.replace("-", "_")
-    if name == "gpui":
-        os.environ["VK_ICD_FILENAMES"] = "/dev/null"
-    else:
-        os.environ.pop("VK_ICD_FILENAMES", None)
     if mode == "launch" and not qt:
         applications = folder / "XDG_DATA_HOME" / "applications"
         applications.mkdir(exist_ok=True)
@@ -524,8 +520,6 @@ def capture(folder, name, screen, bus, clips, mode=None):
 
         def window():
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
-            if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return max((screen.create_resource_object("window", int(v)) for v in ids),
                        key=lambda w: w.get_geometry().width, default=None)
 
@@ -670,9 +664,8 @@ def run(folder, names, mode=None):
     if mode == "mpris":
         from dbus.mainloop.glib import DBusGMainLoop
         DBusGMainLoop(set_as_default=True)
-    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", GDK_BACKEND="x11",
-                      GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
-                      WEBKIT_DISABLE_DMABUF_RENDERER="1")
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb",
+                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
     for key in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]:
         (folder / key).mkdir(mode=0o700)

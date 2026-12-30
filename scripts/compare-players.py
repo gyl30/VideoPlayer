@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在 Linux 隔离会话中比较 C++、Rust GTK4 的播放位置、实际画面与音频。
+"""在 Linux 隔离会话中比较 C++、Rust Slint 的播放位置、实际画面与音频。
 
 从仓库根目录运行 python3 scripts/compare-players.py。需要 Xvfb、xdotool、
 python3-dbus、python3-xlib、pulseaudio、pulseaudio-utils 和 GStreamer 的
@@ -79,12 +79,10 @@ def check(ok, detail):
         raise RuntimeError(detail)
 
 
-def window_for(pid, screen, size=(1000, 650), *, title=None):
-    match = ["--name", title] if title else ["--pid", str(pid)]
-
+def window_for(pid, screen, size=(1000, 650)):
     def windows():
         result = sp.run(
-            ["xdotool", "search", "--onlyvisible", *match],
+            ["xdotool", "search", "--onlyvisible", "--pid", str(pid)],
             capture_output=True, text=True, check=False,
         )
         return result.stdout.split()
@@ -264,7 +262,8 @@ def compare_hdr(base, players, screen):
                     return [tuple(window.get_image(x, 325, 1, 1, X.ZPixmap, 0xffffff).data[2::-1])
                             for x in (220, 500, 780)]
 
-                values = await_value(patches, lambda rgb: rgb[0] != rgb[1] and min(rgb[2]) > 200)
+                # Slint 调整窗口后会短暂显示旧尺寸的画面，此时两个采样点可能落在同一条上。
+                values = await_value(patches, lambda rgb: len(set(rgb)) == 3 and min(rgb[2]) > 200)
                 print(name, transfer, values, flush=True)
                 check(all(abs(channel - target) <= 3 for triplet, target in zip(values, reference)
                           for channel in triplet), f"{name} {transfer} 灰阶不符，预期 {reference}")
@@ -273,17 +272,18 @@ def compare_hdr(base, players, screen):
 def compare(base):
     socket = base / "pulse"
     os.environ.update(
-        SDL_AUDIODRIVER="pulseaudio", PULSE_SERVER=f"unix:{socket}", GDK_BACKEND="x11",
-        QT_QPA_PLATFORM="xcb", GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
+        SDL_AUDIODRIVER="pulseaudio", PULSE_SERVER=f"unix:{socket}",
+        QT_QPA_PLATFORM="xcb", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
     )
     os.environ.pop("WAYLAND_DISPLAY", None)
     for key in ["XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CACHE_HOME"]:
         path = base / key
         path.mkdir(mode=0o700)
         os.environ[key] = str(path)
+    target = Path(os.getenv("CARGO_TARGET_DIR", "target"))
     players = [
         ("cpp", os.getenv("VP_CPP_PLAYER", "build/VideoPlayer"), SERVICE),
-        ("gtk4", os.getenv("VP_RUST_PLAYER", "target/debug/player-gtk4"), SERVICE + "_gtk4"),
+        ("slint", os.getenv("VP_RUST_PLAYER", target / "debug/player-slint"), SERVICE + "_slint"),
     ]
     if os.getenv("VP_COMPARE_HDR") == "1":
         return compare_hdr(base, players, display.Display())

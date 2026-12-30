@@ -42,16 +42,10 @@ def exercise(folder, screen, bus, theme, name, clip):
     root = folder / theme / name
     root.mkdir(parents=True)
     exe = setup(root, theme, name)
-    if name == "gpui":
-        os.environ["VK_ICD_FILENAMES"] = "/dev/null"
-    else:
-        os.environ.pop("VK_ICD_FILENAMES", None)
     with child(root / "player.log", exe, clip) as process:
         def window():
             check(process.poll() is None, f"{name} 提前退出")
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
-            if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return max((screen.create_resource_object("window", int(v)) for v in ids),
                        key=lambda w: w.get_geometry().width, default=None)
 
@@ -64,6 +58,8 @@ def exercise(folder, screen, bus, theme, name, clip):
         player.Pause()
         wait(status, lambda v: v == "Paused")
         win = wait(window)
+        # 等首次居中完成，避免窗口恢复默认尺寸后点击到错误的标题栏位置。
+        wait(win.get_geometry, lambda box: (box.width, box.height) == (1080, 680))
         xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
         xdo("windowsize", win.id, 1000, 650, "windowmove", win.id, 70, 70)
         xdo("mousemove", 15, 15)
@@ -116,9 +112,8 @@ def exercise(folder, screen, bus, theme, name, clip):
 
 
 def run(folder, names, themes):
-    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", GDK_BACKEND="x11",
-                      GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3",
-                      WEBKIT_DISABLE_DMABUF_RENDERER="1", XDG_RUNTIME_DIR=str(folder))
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb",
+                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3", XDG_RUNTIME_DIR=str(folder))
     os.environ.pop("WAYLAND_DISPLAY", None)
     os.environ.pop("WAYLAND_SOCKET", None)
     clip = folder / ("第01场-春江花月夜-花絮-A长镜头-02-未剪辑片段-B镜头-03-演示文件-" * 2 + "终.webm")

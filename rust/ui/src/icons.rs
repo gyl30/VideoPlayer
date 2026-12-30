@@ -47,7 +47,7 @@ impl Icon {
         self.source
             .replace("#EEF8FF", &format!("#{:06x}", self.color))
     }
-    /// 仅解析编译时嵌入的项目图标。原生前端可缓存为各自的纹理句柄。
+    /// 仅解析编译时嵌入的项目图标。界面可缓存对应的纹理句柄。
     pub fn rgba(self, size: u32) -> Vec<u8> {
         let [_, r, g, b] = self.color.to_be_bytes();
         if let Some(mask) = raster(self.source, size, 1) {

@@ -21,7 +21,7 @@ pub use player::Player;
 pub use presentation::{Overlay, Presentation, Texture, YuvFrame};
 pub use view::TitleBar;
 
-/// 桌面请求只消费一次，由每个框架在其窗口线程执行。
+/// 桌面请求只消费一次，由窗口线程执行。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WindowRequest {
     Raise,

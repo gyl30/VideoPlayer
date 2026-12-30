@@ -21,16 +21,10 @@ xdo, check, child, wait = (ui[k] for k in ("xdo", "check", "child", "wait"))
 def window(folder, screen, name):
     exe = (os.getenv("VP_CPP_PLAYER", "build/VideoPlayer") if name == "cpp" else
            Path(os.getenv("CARGO_TARGET_DIR", "target")) / "debug" / f"player-{name}")
-    if name == "gpui":
-        os.environ["VK_ICD_FILENAMES"] = "/dev/null"
-    else:
-        os.environ.pop("VK_ICD_FILENAMES", None)
     with child(folder / f"{name}.log", exe) as process:
         def windows():
             check(process.poll() is None, f"{name} 提前退出")
             ids = xdo("search", "--onlyvisible", "--pid", process.pid)
-            if not ids and name == "makepad":
-                ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
             return [screen.create_resource_object("window", int(i)) for i in ids]
 
         win = max(wait(windows), key=lambda w: w.get_geometry().width)
@@ -146,8 +140,8 @@ def exercise(folder, screen, name):
 
 
 def run(folder, names, verify):
-    os.environ.update(GDK_BACKEND="x11", GSK_RENDERER="cairo", QT_QPA_PLATFORM="xcb",
-                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3", WEBKIT_DISABLE_DMABUF_RENDERER="1")
+    os.environ.update(QT_QPA_PLATFORM="xcb",
+                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
     for key in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]:
         (folder / key).mkdir(mode=0o700)

@@ -54,7 +54,7 @@ impl Interaction {
     }
 }
 impl Player {
-    /// 没有原生帧时钟的前端用此间隔安排下一次刷新。
+    /// 用此间隔安排下一次刷新。
     pub fn refresh_interval(&self) -> Duration {
         if self
             .session
@@ -163,7 +163,7 @@ impl Player {
             self.interaction.edge_leave = None;
             self.interaction.bar_exit = None;
         } else if self.interaction.controls_hover {
-            // 部分前端先发送控件离开事件，下一个画面事件才带有指针坐标。
+            // 窗口可能先收到控件离开事件，下一个画面事件才带有指针坐标。
             self.interaction.bar_exit = Some(Instant::now());
         }
         self.interaction.controls_hover = over;

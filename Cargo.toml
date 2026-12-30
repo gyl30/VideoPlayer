@@ -1,28 +1,9 @@
 [workspace]
 resolver = "3"
-members = [
-    "rust/accessibility",
-    "rust/core",
-    "rust/ui",
-    "rust/dioxus",
-    "rust/egui",
-    "rust/floem",
-    "rust/gpui",
-    "rust/gtk4",
-    "rust/iced",
-    "rust/makepad",
-    "rust/slint",
-    "rust/tauri",
-    "rust/xilem",
-    "rust/x11",
-]
+members = ["rust/core", "rust/slint", "rust/ui", "rust/x11"]
 
 [profile.dev.package.player-core]
 opt-level = 2
 
 [profile.dev]
 debug = 0
-
-[patch.crates-io]
-floem-winit = { path = "rust/floem/window" }
-copypasta = { path = "rust/xilem/clipboard" }

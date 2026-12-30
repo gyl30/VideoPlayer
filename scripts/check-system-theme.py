@@ -49,10 +49,6 @@ def exercise(root, screen, bus, portal, name, theme):
     folder = root / name
     folder.mkdir()
     exe = titles["setup"](folder, theme, name)
-    if name == "gpui":
-        os.environ["VK_ICD_FILENAMES"] = "/dev/null"
-    else:
-        os.environ.pop("VK_ICD_FILENAMES", None)
     dest = ui["service"] if name == "cpp" else ui["service"] + "_" + name.replace("-", "_")
     context = GLib.MainContext.default()
 
@@ -72,8 +68,6 @@ def exercise(root, screen, bus, portal, name, theme):
                 read_requested()
                 check(process.poll() is None, f"{name} 提前退出")
                 ids = xdo("search", "--onlyvisible", "--pid", process.pid)
-                if not ids and name == "makepad":
-                    ids = xdo("search", "--onlyvisible", "--name", "视频播放器|VideoPlayer")
                 return max((screen.create_resource_object("window", int(i)) for i in ids),
                            key=lambda w: w.get_geometry().width, default=None)
 
@@ -110,9 +104,8 @@ def exercise(root, screen, bus, portal, name, theme):
 
 
 def run(root, names):
-    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", GDK_BACKEND="x11",
-                      GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="2",
-                      WEBKIT_DISABLE_DMABUF_RENDERER="1", XDG_RUNTIME_DIR=str(root))
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb",
+                      LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="2", XDG_RUNTIME_DIR=str(root))
     os.environ.pop("WAYLAND_DISPLAY", None)
     os.environ.pop("WAYLAND_SOCKET", None)
     DBusGMainLoop(set_as_default=True)

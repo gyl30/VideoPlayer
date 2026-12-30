@@ -31,7 +31,7 @@ def run(args):
     with bench["window_manager"](root, nvidia=args.nvidia):
         sleep(.8)
         with child(root / "player.log", args.cpp, *args.files, env=env) as app:
-            win = bench["find_window"](screen, app.pid, "cpp", WINDOW)
+            win = bench["find_window"](screen, app.pid, WINDOW)
             wait(lambda: bus.name_has_owner(service))
             obj = bus.get_object(service, "/org/mpris/MediaPlayer2")
             player = dbus.Interface(obj, PLAYER)

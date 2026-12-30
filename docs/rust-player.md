@@ -1,26 +1,13 @@
-# VideoPlayer 的 Rust 版本
+# VideoPlayer 的 Rust 版（Slint）
 
-在仓库根目录用 Cargo 选择一个窗口框架。以下命令以 GPUI 为例，省略媒体路径可打开空窗口。
+Rust 版使用 Slint、winit 和 GStreamer，支持 FemtoVG/OpenGL 与软件渲染。在仓库根目录运行以下命令，省略媒体路径可打开空窗口。
 
 ```sh
-cargo build --locked -p player-gpui
-cargo run --locked -p player-gpui -- "/路径/视频.mkv"
+cargo build --locked
+cargo run --locked -- "/路径/视频.mkv"
 ```
 
-| 窗口框架 | Cargo 包名和可执行文件名 | 窗口与渲染 |
-| --- | --- | --- |
-| GPUI | `player-gpui` | GPUI 与 gpui_platform |
-| iced | `player-iced` | Tiny Skia |
-| egui | `player-egui` | eframe 与 OpenGL |
-| Slint | `player-slint` | winit、FemtoVG/OpenGL 和软件渲染 |
-| GTK4 | `player-gtk4` | GTK 控件与 GDK 纹理 |
-| Dioxus | `player-dioxus` | Dioxus Desktop 与 WebKitGTK |
-| Tauri | `player-tauri` | Tauri 2 与内嵌 HTML、JS、CSS |
-| Makepad | `player-makepad` | Makepad Widgets |
-| Floem | `player-floem` | Tiny Skia，避免连续视频帧耗尽 Vger 图集 |
-| Xilem | `player-xilem` | Masonry 与 winit |
-
-同一包名可用于 `cargo build -p`、`cargo run -p` 和 `cargo check -p`。单独构建只编译选中目标的依赖。全部构建用 `cargo build --locked --workspace`，产物位于 `target/debug/`。加 `--release` 后产物位于 `target/release/`。首次全量构建涉及多个图形栈，内存有限时可加 `-j 2`。
+工作区只有一个可执行目标 `player-slint`。运行 `cargo build --release --locked` 生成发布版，默认路径为 `target/release/player-slint`。
 
 C++ 版沿用本仓库原有的 Qt、FFmpeg 和 SDL2 依赖。两套构建互相独立。Linux 上的 Rust 前端首次启动可读取 Qt 配置。
 
@@ -34,31 +21,27 @@ cmake --build build --target VideoPlayer
 在 Ubuntu 22.04 x86_64 上验证。使用 rustup 和仓库的 `rust-toolchain.toml` 选择工具链，依赖版本见 `Cargo.lock`。共享内核需要 GStreamer 1.20 或更高版本。以下为 Debian 系发行版的软件包示例。
 
 ```sh
-sudo apt install build-essential pkg-config cmake clang libssl-dev \
+sudo apt install build-essential pkg-config clang \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-x \
   libcairo2-dev libpango1.0-dev fonts-noto-cjk xdg-desktop-portal xdg-desktop-portal-gtk
 ```
 
-原生图形栈和各框架的额外依赖按目标选择。桌面文件选择器需要可用的 D-Bus 会话和文件门户。
+Slint 的窗口和图形依赖如下。桌面文件选择器需要可用的 D-Bus 会话和文件门户。
 
 ```sh
 # X11、Wayland、字体、图形和音频开发包
 sudo apt install libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev \
   libxcb-xfixes0-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev \
-  libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev libvulkan1 libasound2-dev
-# GTK4
-sudo apt install libgtk-4-dev
-# Dioxus 和 Tauri，包含系统 WebKit 子进程
-sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev
+  libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev
 ```
 
 Rust 包不直接依赖 FFmpeg。解码器由系统 GStreamer 插件提供，按需安装 `gstreamer1.0-libav` 可增加格式覆盖。用 `gst-inspect-1.0 playbin`、`gst-inspect-1.0 appsink` 检查播放组件。和 C++ 一样，新配置默认关闭硬件解码。已有配置保留原选择。开启后，下次打开文件会优先尝试可用的硬解插件。按 Ctrl+I 可查看实际解码器。硬件视频解码器报告错误时尝试一次软件解码，恢复暂停状态、进度和已选音轨及字幕。预览与逐帧辅助管道使用软件解码。仅音频播放和逐帧回退查找时间戳时，视频管道可保留解码器输出格式。恢复画面时重新协商显示格式。
 
 ## 操作和数据
 
-命令行接受多个本地路径、文件夹及本地 file URI，可直接播放指定文件。点击**打开媒体**或按 Ctrl+O 可选择文件或文件夹。选择多个文件时播放第一项。双击文件夹可进入目录，点击“打开当前文件夹”会递归导入并显示播放列表。导入文件夹、拖放媒体和从列表菜单添加时保持当前播放。扫描文件夹时跳过隐藏项，按路径去重。Linux 上还没有本前端的配置文件时，播放器会从同一配置目录的 `gyl30/VideoPlayer.conf` 读取 Qt 列表、断点、历史和常用设置。之后各前端单独保存列表、断点、历史、主题和音量，Linux 默认位于 `$XDG_CONFIG_HOME/videoplayer-<框架名>/library.json`，未设置时使用 `~/.config`。第二次启动同一前端会将本地路径转交已运行的实例，等待对方确认接收。单次转发最多 16 MiB，等待处理的路径及其存储开销累计最多 32 MiB。不同前端可以同时运行。
+命令行接受多个本地路径、文件夹及本地 file URI，可直接播放指定文件。点击**打开媒体**或按 Ctrl+O 可选择文件或文件夹。选择多个文件时播放第一项。双击文件夹可进入目录，点击“打开当前文件夹”会递归导入并显示播放列表。导入文件夹、拖放媒体和从列表菜单添加时保持当前播放。扫描文件夹时跳过隐藏项，按路径去重。Linux 上还没有 Slint 版的配置文件时，播放器会从同一配置目录的 `gyl30/VideoPlayer.conf` 读取 Qt 列表、断点、历史和常用设置。之后两版单独保存列表、断点、历史、主题和音量，Slint 的配置在 Linux 上默认位于 `$XDG_CONFIG_HOME/videoplayer-slint/library.json`，未设置时使用 `~/.config`。第二次启动 Slint 版会将本地路径转交已运行的实例，等待对方确认接收。单次转发最多 16 MiB，等待处理的路径及其存储开销累计最多 32 MiB。Qt 和 Slint 可以同时运行。
 
 X11 下首次打开时窗口居中，重启时恢复位置、尺寸和最大化状态。在 Linux 上，拖动标题栏可移动窗口，双击可切换最大化和还原。深色、浅色和 XP 主题的右侧依次为最小化、最大化或还原、关闭。macOS 主题的左侧依次为关闭、最小化、最大化或还原。文件名放不下时每 320 毫秒向左滚动一个字符，放得下时居中静止。全屏时隐藏标题栏。
 
@@ -76,10 +59,10 @@ X11 下首次打开时窗口居中，重启时恢复位置、尺寸和最大化�
 
 ### Linux 桌面入口
 
-把所选的 Rust 可执行文件放到桌面会话的 PATH 后，可从仓库模板生成独立的桌面入口。以下命令使用 GTK4，替换 `player-gtk4` 可切换到其他前端。
+把 `player-slint` 放到桌面会话的 PATH 后，可从仓库模板生成独立的桌面入口。
 
 ```sh
-app=player-gtk4
+app=player-slint
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 mkdir -p "$data/applications"
 sed -e "s/^Name=.*/Name=VideoPlayer ($app)/" -e "s/^Exec=.*/Exec=$app %U/" \
@@ -123,7 +106,7 @@ install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
 | Ctrl+T、左右方括号、Ctrl 加左右方括号 | 显隐字幕、调整字幕延迟、调整声音延迟 |
 | Ctrl+Shift+S、? | 保存 PNG、快捷键说明 |
 
-播放器窗口收到媒体键时直接执行对应操作。连续按「暂停」会保持暂停，停止后按「暂停」不会打开文件。Linux 桌面也可以接管媒体键，通过 MPRIS 控制播放器。egui 和 Makepad 的直接媒体键适配限于 X11。
+播放器窗口收到媒体键时直接执行对应操作。连续按「暂停」会保持暂停，停止后按「暂停」不会打开文件。Linux 桌面也可以接管媒体键，通过 MPRIS 控制播放器。
 
 悬停进度条可查看对应时间、章节和缩略图。快速移动时只等待最新位置的预览，画面尚未就绪时保留时间提示。播放器为当前视频缓存最近生成的 8 张缩略图，每张最大为 208×117 像素。拖动时先预览，松开后跳转。进度条标出章节位置和 A–B 循环区间。进入全屏后默认隐藏底栏。鼠标移到底部操作区时显示，移回画面中央时收起。在底栏上沿外 6 像素内停留时，最多延迟 2 秒收起。鼠标悬停在按钮上、键盘焦点在控件内或正在拖动进度条时，底栏保持可见。
 
@@ -139,12 +122,12 @@ install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
 
 ## 模块和验证
 
-- `rust/ui` 提供共享命令、界面快照、控件分组、布局、快捷键和主题色。按钮复用仓库 `icons/` 中的 SVG，各前端负责创建和更新自己的控件。
+- `rust/ui` 提供共享命令、界面快照、控件分组、布局、快捷键和主题色。按钮复用仓库 `icons/` 中的 SVG，由 Slint 创建和更新控件。
 - `rust/core` 的 `Player` 接收窗口命令，管理媒体会话和列表。`engine` 使用 GStreamer playbin、appsink 和系统音频输出，`preview` 与反向逐帧读取独立于主播放管道。
-- `rust/ui/src/title.rs` 定义标题栏尺寸、按钮、图标和边缘缩放范围。`rust/ui/src/title/gradient.rs` 为原生绘制和 Web 前端提供同一组渐变颜色。`rust/core/src/view/title.rs` 为需要绘制标题图像的前端缓存独立于播放进度的标题栏。
-- `rust/accessibility` 为 iced、Floem、Makepad 提供 Linux AT-SPI 接口。读屏请求交给窗口线程处理，其他前端沿用各自工具包的无障碍支持。
-- `view` 和 `menu` 用 Cairo、Pango 合成画面、预览和菜单。各前端处理窗口、输入、播放控制栏和帧显示。`rust/web` 供两个 WebKit 前端共享。`rust/x11` 为部分窗口补充 X11 操作。
-- Linux 上通过 MPRIS 提供媒体控制，服务名示例为 `org.mpris.MediaPlayer2.VideoPlayer_gpui`。播放视频时向桌面请求阻止息屏。
+- `rust/ui/src/title.rs` 定义标题栏尺寸、按钮、图标和边缘缩放范围。`rust/ui/src/title/gradient.rs` 定义渐变颜色。`rust/core/src/view/title.rs` 缓存独立于播放进度的标题栏。
+- `rust/slint` 负责窗口、输入、播放控制栏和帧显示，使用 Slint 的无障碍接口。`rust/x11` 负责 X11 窗口定位和浮窗操作。
+- `view` 和 `menu` 用 Cairo、Pango 合成画面、预览和菜单。
+- Linux 上通过 MPRIS 提供媒体控制，服务名为 `org.mpris.MediaPlayer2.VideoPlayer_slint`。播放视频时向桌面请求阻止息屏。
 - 桌面控制支持 0.5 到 2 之间的任意倍速。设置为 0 会暂停并保留原倍速。菜单仍提供六个预设，当前为 1.1 倍时，减速切到 1 倍，加速切到 1.25 倍。重启后恢复为 1 倍。
 
 ```sh
@@ -154,26 +137,23 @@ cargo test --locked --workspace
 sudo apt install xvfb xauth openbox xdotool imagemagick dbus-x11 libglib2.0-bin
 cargo build --locked --workspace
 scripts/test-rust-players.sh
-# 也可只验证已编译的部分目标
-scripts/test-rust-players.sh iced egui
 ```
 
-核心测试用 GStreamer 生成媒体并使用模拟音频输出。桌面脚本在独立的 Xvfb 和 D-Bus 会话中启动程序，优先使用 Openbox，缺少时自动使用 Compiz。已有 Compiz 的系统可以省略上面安装命令中的 `openbox`。脚本检查画面颜色、暂停、跳转、恢复、单实例切换文件、停止、将窗口缩至 500×340 时是否保持最小尺寸 680×420，以及全屏切换和退出。Dioxus 与 Tauri 另测停止按钮获取焦点后按 Enter 和空格的行为。日志和截图保存在脚本打印的临时目录。
+核心测试用 GStreamer 生成媒体并使用模拟音频输出。桌面脚本在独立的 Xvfb 和 D-Bus 会话中启动程序，优先使用 Openbox，缺少时自动使用 Compiz。已有 Compiz 的系统可以省略上面安装命令中的 `openbox`。脚本检查画面颜色、暂停、跳转、恢复、单实例切换文件、停止、将窗口缩至 500×340 时是否保持最小尺寸 680×420，以及全屏切换和退出。日志和截图保存在脚本打印的临时目录。
 
 ### 重放随机界面和播放列表操作
 
 Rust 测试覆盖菜单分页、窗口缩放、帮助页、历史记录、批量移除、跨列表复制与移动和随机播放。列表选择测试混合普通单击、Ctrl 单击、Shift 单击和全选，按独立记录的选区检查 Delete 后的剩余文件顺序和落盘结果。C++ 测试覆盖随机播放中的前进、后退、列表增删和模式切换。两版都按实际播放过的文件检查回退目标。
 
-分隔条测试随机选择窗口宽度、列表宽度、按下位置和拖动距离，检查松开鼠标或移出窗口后保存的宽度，以及放宽窗口后恢复的布局。egui 另测分隔条的 7 列和左右各一列，覆盖 680 至 1920 个逻辑像素的窗口宽度。
+分隔条测试随机选择窗口宽度、列表宽度、按下位置和拖动距离，检查松开鼠标或移出窗口后保存的宽度，以及放宽窗口后恢复的布局。
 
 每组默认运行 32 个种子。单独指定 `VP_UI_SEED` 时只跑一个种子，搭配 `VP_UI_CASES` 可从该种子连续运行多组操作。种子控制操作生成，播放器仍会独立洗牌，重放时具体文件名可能不同。
 
 ```sh
-# Rust 共享内核和 egui
+# Rust 播放内核
 VP_UI_SEED=2 cargo test --locked -p player-core fuzz_shuffle_edits
 VP_UI_SEED=16386 cargo test --locked -p player-core fuzz_playlist_delete_selection
 VP_UI_SEED=65536 VP_UI_CASES=1024 cargo test --locked -p player-core fuzz_splitter_drag_and_resize
-cargo test --locked -p player-egui splitter_hits_all_seven_columns_and_neither_neighbor
 VP_UI_CASES=16384 cargo test --locked -p player-core fuzz_
 
 # C++ 播放导航，使用已配置测试的 build 目录
@@ -184,16 +164,16 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 ## 与 C++ 版的对照
 
-[功能矩阵与复测方法](player-parity.md)列出各前端、播放内核和桌面环境的测试范围。
+[功能矩阵与复测方法](player-parity.md)列出两版界面、播放内核和桌面环境的测试范围。
 
-- 窗口模式下播放列表和视频并排显示，全屏时列表从右侧滑入。菜单浮在画面上方。Floem 进入全屏时另开窗口，返回时恢复原窗口和键盘焦点。切换置顶时可能重建窗口。
-- GTK4 和 egui 在等比或拉伸且没有界面叠层时直接缩放视频纹理。Slint 可以直接缩放 I420 和 NV12 纹理，支持全部画幅模式。没有启用纹理显示时使用共享画布。画布宽高恰好是视频的一半且无需绘制叠层时，可直接缩小解码帧并输出 RGBA。HDR 映射到 SDR。
+- 窗口模式下播放列表和视频并排显示，全屏时列表从右侧滑入。菜单浮在画面上方。
+- Slint 可以直接缩放 I420 和 NV12 纹理，支持全部画幅模式。没有启用纹理显示时使用共享画布。画布宽高恰好是视频的一半且无需绘制叠层时，可直接缩小解码帧并输出 RGBA。HDR 映射到 SDR。
 - 后退一帧优先使用局部时间轴上的上一帧。无法建立时间轴时先尝试跳到当前画面起点前 2 毫秒，缺少画面时间戳时才按标称帧率估算。
-- 原生 Wayland 上不支持的置顶请求会回滚并显示提示。Makepad 需要 X11 或 XWayland。X11 下，10 个前端在全屏时按 Alt+F4 都会返回普通窗口，桌面播放器接口的退出命令会关闭应用。输入法、读屏和桌面集成能力随框架而异。
+- 原生 Wayland 上不支持的置顶请求会回滚并显示提示。X11 下全屏时按 Alt+F4 会返回普通窗口，桌面播放器接口的退出命令会关闭应用。
 
 ## 播放刷新
 
-播放时，Rust 版根据视频帧率、倍速和当前操作调整刷新间隔。GTK4 在高帧率播放和拖动进度条时使用窗口帧时钟。窗口最小化后仍会处理桌面控制和播放结束事件。其他前端使用各自的定时器或重绘接口。帧率未知时按 30 fps 估算。实际显示帧率受解码、绘制和桌面合成速度限制。
+播放时，Rust 版根据视频帧率、倍速和当前操作调整刷新间隔。帧率未知时按 30 fps 估算。实际显示帧率受解码、绘制和桌面合成速度限制。
 
 ### Slint 视频纹理
 
@@ -233,15 +213,15 @@ python3 scripts/check-slint-video.py --gl-memory target/release/player-slint
 
 ## 实际窗口的播放基准
 
-在 Linux 仓库根目录运行。需要 Xvfb、Compiz、xdotool、python3-dbus、python3-xlib 和 GStreamer 的 VP8 编码插件。基准脚本使用隔离的 X11 桌面和 D-Bus 会话。以下命令测量 GTK4 发布版。
+在 Linux 仓库根目录运行。需要 Xvfb、Compiz、xdotool、python3-dbus、python3-xlib 和 GStreamer 的 VP8 编码插件。基准脚本使用隔离的 X11 桌面和 D-Bus 会话。以下命令测量 Slint 发布版。
 
 ```sh
-cargo build --release --locked -p player-gtk4
-python3 scripts/benchmark-playback.py --fps 60 target/release/player-gtk4
-python3 scripts/benchmark-playback.py --fps 24 target/release/player-gtk4
+cargo build --release --locked -p player-slint
+python3 scripts/benchmark-playback.py --fps 60 target/release/player-slint
+python3 scripts/benchmark-playback.py --fps 24 target/release/player-slint
 ```
 
-比较两版时，把旧版本的可执行文件放在单独目录中，保留文件名 `player-gtk4`。将两个路径按旧版、新版的顺序传给脚本。每版先预热一次，默认交替测量五轮，每轮输出一行 JSON。脚本在标准错误流打印样片和窗口日志所在的临时目录。
+比较两版时，把旧版本的可执行文件放在单独目录中，保留文件名 `player-slint`。将两个路径按旧版、新版的顺序传给脚本。每版先预热一次，默认交替测量五轮，每轮输出一行 JSON。脚本在标准错误流打印样片和窗口日志所在的临时目录。
 
 - 样片默认为无音轨的 1080p VP8，加 `--height 540` 可改用 960×540 样片。黑白竖条记录帧号。脚本在 1080×680 窗口中采样三秒。`visible_fps` 是每秒观察到的帧号变化次数。`advanced` 是这段时间内源视频推进的帧数。脚本检查推进速度和采样频率，采样间隔内的短暂画面仍可能漏计。
 - `cpu_pct` 统计播放进程的 CPU 时间，单核满载记为 100%。`paused_pct` 测量暂停后两秒内的占用。`rss_mib` 读取播放结束前的进程常驻内存。这些数据不包括桌面合成器。
@@ -253,11 +233,11 @@ python3 scripts/benchmark-playback.py --fps 24 target/release/player-gtk4
 cargo test --locked -p player-core library::tests::save_large_playlist -- --ignored --exact --nocapture
 ```
 
-### 对比全部前端
+### 对比两个播放器
 
-[查看本机横评与四项修复的前后对照](frontend-benchmark.md)。
+[查看历史性能测试与优化记录](frontend-benchmark.md)。
 
-除上面的依赖外，还需要 `python3-psutil`、GStreamer 的 `x264enc` 和 H.264 解码插件。在仓库根目录运行，默认使用 `build/VideoPlayer` 和 `target/release/player-*`。可用 `--cpp`、`--bin-dir` 改路径，用 `--players cpp slint gtk4` 选取子集。
+除上面的依赖外，还需要 `python3-psutil`、GStreamer 的 `x264enc` 和 H.264 解码插件。在仓库根目录运行，默认使用 `build/VideoPlayer` 和 `target/release/player-slint`。可用 `--cpp`、`--bin-dir` 改路径，用 `--players cpp` 或 `--players slint` 单独测试。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -296,10 +276,10 @@ python3 scripts/benchmark-frontends.py --players cpp slint --height 2160 --match
 
 ### NVIDIA 图形渲染
 
-加 `--nvidia` 可在隔离的 Cage 和 Xwayland 会话中使用显卡。另需 Cage、Xwayland、xauth、mcookie、glxinfo 和 nvidia-smi。脚本先检查 GLX 的渲染设备，再检查播放器进程是否持有 NVIDIA 图形上下文。仅有视频解码上下文时，脚本会在 `graphics` 阶段报告失败。使用 tiny-skia 的 iced 仍可用默认脚本测试。
+加 `--nvidia` 可在隔离的 Cage 和 Xwayland 会话中使用显卡。另需 Cage、Xwayland、xauth、mcookie、glxinfo 和 nvidia-smi。脚本先检查 GLX 的渲染设备，再检查播放器进程是否持有 NVIDIA 图形上下文。仅有视频解码上下文时，脚本会在 `graphics` 阶段报告失败。
 
 ```sh
-python3 scripts/benchmark-frontends.py --nvidia --height 2160 --players cpp slint gtk4 egui gpui
+python3 scripts/benchmark-frontends.py --nvidia --height 2160 --players cpp slint
 python3 scripts/benchmark-frontends.py --nvidia --hardware --height 2160 --players cpp slint
 ```
 

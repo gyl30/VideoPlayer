@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn imports_qsettings_once_preserving_library_and_distinct_positions() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("videoplayer-gtk4");
+        let dir = root.path().join("videoplayer-slint");
         let qt = root.path().join("gyl30");
         std::fs::create_dir(&qt).unwrap();
         std::fs::write(
@@ -298,7 +298,7 @@ order=a, b
 "#,
         )
         .unwrap();
-        let dir = root.path().join("videoplayer-gtk4");
+        let dir = root.path().join("videoplayer-slint");
         let mut lib = Library::load(&dir);
         let removed = Path::new("/电影,1% #.webm");
         assert!(!lib.list().files.iter().any(|path| path == removed));

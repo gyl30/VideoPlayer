@@ -21,7 +21,7 @@ from benchmark_drag import measure_drag
 from benchmark_video import (WINDOW, configure_desktop, fixture,
                              frame_id, isolated_session, sample_frames)
 
-PLAYERS = "cpp gpui gtk4 egui slint iced dioxus tauri makepad floem xilem".split()
+PLAYERS = ["cpp", "slint"]
 ROOT = "org.mpris.MediaPlayer2"
 common = runpy.run_path(str(Path(__file__).with_name("compare-players.py")))
 child, wait, check, PLAYER = (common[k] for k in ("child", "await_value", "check", "PLAYER"))
@@ -77,17 +77,15 @@ def info_visible(window):
     return vertical_edges > 100
 
 
-def find_window(screen, pid, name, size):
-    match = ["--name", "视频播放器|VideoPlayer"] if name == "makepad" else ["--pid", str(pid)]
-
+def find_window(screen, pid, size):
     def locate():
-        ids = sp.run(["xdotool", "search", "--onlyvisible", *match], capture_output=True).stdout
+        ids = sp.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True).stdout
         for xid in ids.split():
             window = screen.create_resource_object("window", int(xid))
             try:
                 box = window.get_geometry()
             except BadDrawable:
-                # Floem 退出全屏时，单独的全屏窗口可能刚好在查找后销毁。
+                # 在枚举与查询之间窗口可能已销毁。
                 continue
             if (box.width, box.height) == size:
                 return window
@@ -108,15 +106,13 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
     name = row["name"]
     env = prepare(folder, name, row["hardware"])
     full = (screen.screen().width_in_pixels, screen.screen().height_in_pixels)
-    if name == "gpui" and not nvidia:
-        env["VK_ICD_FILENAMES"] = "/dev/null"
     service = common["SERVICE"] + ("" if name == "cpp" else "_" + name)
     check(not bus.name_has_owner(service), f"{service} 已被占用")
     row["stage"] = "startup"
     sp.run(["xdotool", "mousemove", "1150", "40"], check=True, timeout=3)
     begin = monotonic()
     with child(folder / "player.log", exe, clip, env=os.environ | env) as app:
-        win = find_window(screen, app.pid, name, WINDOW)
+        win = find_window(screen, app.pid, WINDOW)
         wait(lambda: frame_id(win), lambda n: n is not None)
         row["startup_ms"] = round((monotonic() - begin) * 1000)
         wait(lambda: bus.name_has_owner(service))
@@ -137,7 +133,7 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         def fullscreen(enabled):
             props.Set(ROOT, "Fullscreen", dbus.Boolean(enabled))
             wait(lambda: bool(props.Get(ROOT, "Fullscreen")) == enabled)
-            return find_window(screen, app.pid, name, full if enabled else WINDOW)
+            return find_window(screen, app.pid, full if enabled else WINDOW)
 
         state("Playing")
         sp.run(["xdotool", "windowactivate", "--sync", str(win.id)], check=True, timeout=3)
@@ -254,7 +250,7 @@ def window_manager(root, *, nvidia):
 def run(args):
     root = args.isolated
     configure_desktop(root, nvidia=args.nvidia)
-    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb", WEBKIT_DISABLE_DMABUF_RENDERER="1")
+    os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb")
     clip = root / "frames.mkv"
     fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1,
             duration=args.soak + 10, b_frames=args.b_frames)

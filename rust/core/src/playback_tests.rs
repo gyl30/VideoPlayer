@@ -1828,7 +1828,9 @@ fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
     assert_eq!(&info.premultiplied_rgba[..4], &[0, 0, 0, 195]);
     assert!(
         info.premultiplied_rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|rgb| rgb[0] > 220)
     );
     assert!(player.frame().is_none());

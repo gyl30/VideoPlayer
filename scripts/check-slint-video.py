@@ -73,7 +73,7 @@ def capture(args, bus, screen, backend, exe):
         wait(lambda: bus.name_has_owner(SERVICE))
         obj = bus.get_object(SERVICE, "/org/mpris/MediaPlayer2")
         props = dbus.Interface(obj, dbus.PROPERTIES_IFACE)
-        win = bench["find_window"](screen, app.pid, "slint", WINDOW)
+        win = bench["find_window"](screen, app.pid, WINDOW)
         xdo("windowactivate", "--sync", win.id, "windowfocus", win.id)
         wait(lambda: shot(win).getpixel((120, 180)), lambda rgb: rgb[0] > 170 and rgb[2] < 75)
         if args.gl_memory and backend == "femtovg":
@@ -108,7 +108,7 @@ def capture(args, bus, screen, backend, exe):
         for name, size in [("resized", RESIZED), ("fullscreen", full), ("windowed", RESIZED)]:
             if name != "resized":
                 props.Set(bench["ROOT"], "Fullscreen", dbus.Boolean(size == full))
-            win = bench["find_window"](screen, app.pid, "slint", size)
+            win = bench["find_window"](screen, app.pid, size)
             sleep(.3)
             images[name] = shot(win, size)
             if name == "fullscreen":

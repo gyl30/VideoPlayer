@@ -61,8 +61,6 @@ pub struct WindowTracker {
     fullscreen: u32,
     maximized: [u32; 2],
     wheel: WheelButtons,
-    requested_size: Option<(u16, u16)>,
-    minimum: (u16, u16),
     mapped: bool,
     changed: Option<Instant>,
 }
@@ -78,6 +76,9 @@ impl WindowTracker {
                 .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE),
         )?
         .check()?;
+        if let Err(error) = WheelButtons::watch(&conn, id) {
+            eprintln!("无法跟踪 X11 滚轮按键 {error}");
+        }
         Ok(Self {
             state: atom(b"_NET_WM_STATE")?,
             fullscreen: atom(b"_NET_WM_STATE_FULLSCREEN")?,
@@ -89,30 +90,9 @@ impl WindowTracker {
             id,
             root,
             wheel: WheelButtons::default(),
-            requested_size: None,
-            minimum: (0, 0),
             mapped: false,
             changed: None,
         })
-    }
-
-    pub fn set_minimum_size(&mut self, width: u16, height: u16) -> Result<()> {
-        use x11rb::properties::WmSizeHints;
-        let mut hints = WmSizeHints::get_normal_hints(&self.conn, self.id)?
-            .reply()?
-            .unwrap_or_default();
-        self.minimum = (width, height);
-        hints.min_size = Some((width.into(), height.into()));
-        hints.set_normal_hints(&self.conn, self.id)?.check()?;
-        Ok(())
-    }
-
-    pub fn set_requested_size(&mut self, size: (u16, u16)) {
-        self.requested_size = Some(size);
-    }
-
-    pub fn watch_winit_buttons(&self, window: u32) -> Result<()> {
-        WheelButtons::watch(&self.conn, window)
     }
 
     pub fn accept_scroll(&mut self, up: bool) -> bool {
@@ -135,18 +115,6 @@ impl WindowTracker {
 
     fn restore(&self, saved: Option<Placement>) -> Result<Placement> {
         let c = &self.conn;
-        // WebView 启动时窗口可能已经可见，首次居中不能覆盖用户刚调整的尺寸。
-        if saved.is_none()
-            && let Some(requested) = self.requested_size
-        {
-            let current = self.geometry()?;
-            if (current.width, current.height) != requested {
-                return Ok(Placement {
-                    normal: current,
-                    maximized: false,
-                });
-            }
-        }
         let monitors = randr::get_monitors(c, self.root, true)
             .ok()
             .and_then(|cookie| cookie.reply().ok())
@@ -252,17 +220,6 @@ impl WindowTracker {
         } else {
             self.geometry()?
         };
-        if !maximized && (normal.width < self.minimum.0 || normal.height < self.minimum.1) {
-            self.conn
-                .configure_window(
-                    self.id,
-                    &ConfigureWindowAux::new()
-                        .width(u32::from(normal.width.max(self.minimum.0)))
-                        .height(u32::from(normal.height.max(self.minimum.1))),
-                )?
-                .check()?;
-            return Ok(false);
-        }
         let new = Placement { normal, maximized };
         *placement = Some(new);
         if settled || previous.maximized != maximized {

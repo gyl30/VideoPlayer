@@ -1,4 +1,4 @@
-//! 三个前端共用逻辑像素坐标，视频和进度条分别捕获一次按下到释放。
+//! 使用逻辑像素坐标，视频和进度条分别捕获一次按下到释放。
 use player_core::{
     Action, Control, State,
     ui::{SurfaceEvent as Surface, layout, title},

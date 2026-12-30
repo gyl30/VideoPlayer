@@ -36,9 +36,9 @@ def isolated_session(prefix, *, nvidia=False):
 
 def configure_desktop(root, *, nvidia=False):
     os.environ.update(XDG_RUNTIME_DIR=str(root), XDG_CACHE_HOME=str(root / "cache"),
-                      XDG_DATA_HOME=str(root / "data"), GDK_BACKEND="x11")
+                      XDG_DATA_HOME=str(root / "data"))
     if not nvidia:
-        os.environ.update(GSK_RENDERER="cairo", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
+        os.environ.update(LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="3")
     os.environ.pop("WAYLAND_DISPLAY", None)
 
 
