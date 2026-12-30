@@ -607,14 +607,18 @@ static bool understate_reordering(const QString &path)
 void seek_tests::held_cuda_frames_keep_hardware_decode_data()
 {
     QTest::addColumn<int>("b_frames");
-    QTest::newRow("无 B 帧") << 0;
-    QTest::newRow("带 B 帧") << 3;
+    QTest::addColumn<QString>("size");
+    QTest::newRow("无 B 帧") << 0 << "320x192";
+    QTest::newRow("带 B 帧") << 3 << "320x192";
+    QTest::newRow("填充底部") << 0 << "320x180";
+    QTest::newRow("填充右侧和底部") << 3 << "314x180";
 }
 
 // 画面若仍占用解码表面，持有的数量超过表面数后硬解会失败并退回软解。
 void seek_tests::held_cuda_frames_keep_hardware_decode()
 {
     QFETCH(int, b_frames);
+    QFETCH(QString, size);
     if (!media_fixture::has_encoder("libx264"))
     {
         QSKIP("此项需要 FFmpeg 的 libx264 编码器");
@@ -625,7 +629,7 @@ void seek_tests::held_cuda_frames_keep_hardware_decode()
     }
     constexpr int k_frames = 40;
     const QString path = directory_.filePath(QString("cuda%1.mkv").arg(b_frames));
-    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "testsrc2=size=320x192:rate=20", "-frames:v", QString::number(k_frames), "-c:v", "libx264",
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", QString("testsrc2=size=%1:rate=20").arg(size), "-frames:v", QString::number(k_frames), "-c:v", "libx264",
                                "-pix_fmt", "yuv420p", "-refs", "1", "-bf", QString::number(b_frames), "-g", "20", path});
     const auto decode_twice = [&path](bool hardware)
     {

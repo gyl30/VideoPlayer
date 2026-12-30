@@ -93,6 +93,7 @@ class render_tests : public QObject
     void nv12_download_buffers();
     void nv12_display_layout();
     void nv12_screen_and_capture();
+    void cuda_screen_and_capture_data();
     void cuda_screen_and_capture();
     void deinterlace_repairs_moving_parts();
     void deinterlace_leaves_progressive_frame();
@@ -173,7 +174,13 @@ void render_tests::nv12_download_buffers()
         cuda_download_pool pool;
         media_frame frame;
         AVFrame *dst = frame.raw();
-        pool.prepare(dst, surface, 64, 50);
+        pool.prepare(dst, surface, 64, 48);
+        QVERIFY(dst->buf[0]);
+        QCOMPARE(dst->width, 64);
+        QCOMPARE(dst->height, 48);
+        QVERIFY(dst->data[1] >= dst->data[0] + 50 * dst->linesize[0]);
+        av_frame_unref(dst);
+        pool.prepare(dst, surface, 68, 50);
         QVERIFY(dst->buf[0] == nullptr);
         surface.sw_format = AV_PIX_FMT_P010;
         pool.prepare(dst, surface, 66, 50);
@@ -310,8 +317,16 @@ void render_tests::nv12_screen_and_capture()
     }
 }
 
+void render_tests::cuda_screen_and_capture_data()
+{
+    QTest::addColumn<QSize>("visible");
+    QTest::newRow("完整画面") << QSize(320, 192);
+    QTest::newRow("右侧和底部留有填充") << QSize(314, 180);
+}
+
 void render_tests::cuda_screen_and_capture()
 {
+    QFETCH(QSize, visible);
     if (QGuiApplication::platformName() == "offscreen" || !cuda_texture::supported())
     {
         QSKIP("此项需要 CUDA 和 OpenGL 显示环境");
@@ -361,7 +376,14 @@ void render_tests::cuda_screen_and_capture()
         QVERIFY(av_hwframe_get_buffer(pool, gpu->raw(), 0) >= 0);
         QVERIFY(av_hwframe_transfer_data(gpu->raw(), src, 0) >= 0);
         QVERIFY(av_frame_copy_props(gpu->raw(), src) >= 0);
+        gpu->raw()->width = src->width = visible.width();
+        gpu->raw()->height = src->height = visible.height();
         QVERIFY(is_cuda_nv12(gpu->raw()));
+        cuda_frame_pool copies;
+        gpu = copies.copy(gpu->raw());
+        QVERIFY(gpu);
+        QCOMPARE(gpu->raw()->width, visible.width());
+        QCOMPARE(gpu->raw()->height, visible.height());
 
         surface.set_stream_display(angle, {1, 1});
         surface.on_frame_ready(host);

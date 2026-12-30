@@ -10,17 +10,26 @@ extern "C"
 #include <libavutil/imgutils.h>
 }
 
+namespace
+{
+bool fits_nv12(const AVHWFramesContext &surface, int width, int height)
+{
+    return surface.format == AV_PIX_FMT_CUDA && surface.sw_format == AV_PIX_FMT_NV12 &&
+           width > 0 && height > 0 && width <= surface.width && height <= surface.height &&
+           (width | height | surface.width | surface.height) % 2 == 0;
+}
+}    // namespace
+
 bool is_cuda_nv12(const AVFrame *frame)
 {
     if (frame->format != AV_PIX_FMT_CUDA || !frame->hw_frames_ctx || !frame->data[0] || !frame->data[1] ||
-        frame->width <= 0 || frame->height <= 0 || frame->width % 2 || frame->height % 2 ||
+        frame->crop_top || frame->crop_left || frame->crop_bottom || frame->crop_right ||
         frame->linesize[0] < frame->width || frame->linesize[1] < frame->width || deinterlacer::is_interlaced(frame))
     {
         return false;
     }
     const auto *surface = reinterpret_cast<const AVHWFramesContext *>(frame->hw_frames_ctx->data);
-    return surface && surface->format == AV_PIX_FMT_CUDA && surface->sw_format == AV_PIX_FMT_NV12 &&
-           surface->width == frame->width && surface->height == frame->height && surface->device_ref &&
+    return surface && fits_nv12(*surface, frame->width, frame->height) && surface->device_ref &&
            surface->device_ctx && surface->device_ctx->type == AV_HWDEVICE_TYPE_CUDA && surface->device_ctx->hwctx;
 }
 
@@ -125,15 +134,14 @@ void limit_nvdec_surfaces(AVCodecContext *context)
 
 void cuda_download_pool::prepare(AVFrame *dst, const AVHWFramesContext &surface, int width, int height)
 {
-    if (surface.format != AV_PIX_FMT_CUDA || surface.sw_format != AV_PIX_FMT_NV12 || width != surface.width || height != surface.height ||
-        width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0)
+    if (!fits_nv12(surface, width, height))
     {
         reset();
         return;
     }
 
     constexpr int k_alignment = 64;
-    const int bytes = av_image_get_buffer_size(AV_PIX_FMT_NV12, width, height, k_alignment);
+    const int bytes = av_image_get_buffer_size(AV_PIX_FMT_NV12, surface.width, surface.height, k_alignment);
     if (bytes <= 0 || bytes > std::numeric_limits<int>::max() - AV_INPUT_BUFFER_PADDING_SIZE)
     {
         return;
@@ -148,7 +156,7 @@ void cuda_download_pool::prepare(AVFrame *dst, const AVHWFramesContext &surface,
     {
         return;
     }
-    if (av_image_fill_arrays(dst->data, dst->linesize, dst->buf[0]->data, AV_PIX_FMT_NV12, width, height, k_alignment) < 0)
+    if (av_image_fill_arrays(dst->data, dst->linesize, dst->buf[0]->data, AV_PIX_FMT_NV12, surface.width, surface.height, k_alignment) < 0)
     {
         av_frame_unref(dst);
         return;
@@ -209,8 +217,14 @@ std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src)
     const auto *surface = reinterpret_cast<const AVHWFramesContext *>(src->hw_frames_ctx->data);
     auto frame = std::make_shared<media_frame>();
     // 复制与 NVDEC 后处理、纹理上传使用同一条 CUDA 流，按提交顺序执行，无需在此等待。
-    if (!prepare(*surface) || av_hwframe_get_buffer(frames_, frame->raw(), 0) < 0 || av_hwframe_transfer_data(frame->raw(), src, 0) < 0 ||
-        av_frame_copy_props(frame->raw(), src) < 0)
+    if (!prepare(*surface) || av_hwframe_get_buffer(frames_, frame->raw(), 0) < 0)
+    {
+        return nullptr;
+    }
+    // FFmpeg 要求两端分配尺寸相同，可见尺寸也相同。NVDEC 的高度可能包含对齐行。
+    frame->raw()->width = src->width;
+    frame->raw()->height = src->height;
+    if (av_hwframe_transfer_data(frame->raw(), src, 0) < 0 || av_frame_copy_props(frame->raw(), src) < 0)
     {
         return nullptr;
     }
