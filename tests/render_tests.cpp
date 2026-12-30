@@ -323,6 +323,7 @@ void render_tests::cuda_screen_and_capture_data()
     QTest::addColumn<QSize>("visible");
     QTest::newRow("完整画面") << QSize(320, 192);
     QTest::newRow("右侧和底部留有填充") << QSize(314, 180);
+    QTest::newRow("4K 画面") << QSize(3840, 2160);
 }
 
 void render_tests::cuda_screen_and_capture()
@@ -344,8 +345,8 @@ void render_tests::cuda_screen_and_capture()
     auto *frames = reinterpret_cast<AVHWFramesContext *>(pool->data);
     frames->format = AV_PIX_FMT_CUDA;
     frames->sw_format = AV_PIX_FMT_NV12;
-    frames->width = 320;
-    frames->height = 192;
+    frames->width = (visible.width() + 15) & ~15;
+    frames->height = (visible.height() + 15) & ~15;
     QVERIFY(av_hwframe_ctx_init(pool) >= 0);
 
     video_widget surface;
@@ -382,7 +383,7 @@ void render_tests::cuda_screen_and_capture()
         QVERIFY(is_cuda_nv12(gpu->raw()));
         cuda_frame_pool copies;
         cuda_download_pool downloads;
-        if (angle == 0)
+        if (angle == 0 && visible.width() == 3840)
         {
             std::vector<std::shared_ptr<media_frame>> held;
             for (int i = 0; i < 5; ++i)

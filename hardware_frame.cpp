@@ -244,7 +244,15 @@ bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
         reset();
         return false;
     }
-    permits_ = std::make_shared<QSemaphore>(static_cast<int>(count));
+    // 五张是正常播放所需的预留量。额外持有的小画面按字节限量，按需分配。
+    size_t limit = count;
+    if (count == reserved.size() && bytes > 0)
+    {
+        constexpr size_t k_pool_bytes = 64 * 1024 * 1024;
+        const size_t budget = available ? std::min(k_pool_bytes / bytes, 1 + *available / bytes - k_texture_reserve) : k_pool_bytes / bytes;
+        limit = std::max(count, budget);
+    }
+    permits_ = std::make_shared<QSemaphore>(static_cast<int>(limit));
     return true;
 }
 
