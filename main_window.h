@@ -39,6 +39,7 @@ class media_info_overlay;
 class playback_session;
 struct playback_resources;
 class seek_slider;
+class seek_preview;
 class subtitle_overlay;
 class thumbnail_reader;
 class video_widget;
@@ -226,10 +227,12 @@ class main_window : public QMainWindow
     enum class seek_mode
     {
         immediate,
+        slider,
         deferred,
         remote,
         previous_frame
     };
+    [[nodiscard]] bool can_preview(double target) const;
     void request_seek(double target, seek_mode mode = seek_mode::immediate);
     void execute_seek(seek_mode mode);
     void on_seek_finished(bool success, double position);
@@ -305,6 +308,7 @@ class main_window : public QMainWindow
     QTimer *status_timer_ = nullptr;
     QTimer *subtitle_timer_ = nullptr;
     QTimer *loop_timer_ = nullptr;
+    QTimer *drag_preview_timer_ = nullptr;
     QTimer *seek_commit_timer_ = nullptr;
     QTimer *volume_save_timer_ = nullptr;
     QTimer *title_scroll_timer_ = nullptr;
@@ -343,6 +347,12 @@ class main_window : public QMainWindow
     std::unique_ptr<thumbnail_reader> thumbnails_;
     bool paused_ = false;
     double duration_ = 0.0;
+    struct drag_preview
+    {
+        int second;
+        std::shared_ptr<seek_preview> frames;
+    };
+    std::optional<drag_preview> drag_preview_;
     std::optional<double> pending_seek_target_;
     std::optional<double> loop_start_;
     std::optional<double> loop_end_;

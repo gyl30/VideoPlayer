@@ -74,6 +74,7 @@ constexpr int k_progress_save_interval_second = 5;
 constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
 constexpr int k_remote_seek_window_ms = 6;
+constexpr int k_drag_preview_delay_ms = 35;
 constexpr int k_volume_save_delay_ms = 500;
 constexpr int k_subtitle_interval_ms = 40;
 constexpr int k_loop_interval_ms = 20;
@@ -512,7 +513,20 @@ QWidget *main_window::create_seek_row()
             });
     connect(slider_seek_, &QSlider::sliderPressed, this, &main_window::on_slider_pressed);
     connect(slider_seek_, &QSlider::sliderReleased, this, &main_window::on_slider_released);
-    connect(slider_seek_, &QSlider::sliderMoved, this, &main_window::update_time_label);
+    connect(slider_seek_, &QSlider::sliderMoved, this, [this](int seconds)
+            {
+                update_time_label(seconds);
+                drag_preview_timer_->stop();
+                if (drag_preview_)
+                {
+                    thumbnails_->cancel_exact();
+                    drag_preview_.reset();
+                }
+                if (slider_seek_->isSliderDown() && can_preview(seconds))
+                {
+                    drag_preview_timer_->start();
+                }
+            });
     connect(slider_seek_,
             &seek_slider::time_hovered,
             this,
@@ -862,6 +876,15 @@ void main_window::create_timers()
     subtitle_timer_ = create_timer(k_subtitle_interval_ms, false, &main_window::update_subtitle);
     loop_timer_ = create_timer(k_loop_interval_ms, false, &main_window::check_loop);
     title_scroll_timer_ = create_timer(320, false, &main_window::on_title_scroll_tick);
+    drag_preview_timer_ = create_timer(k_drag_preview_delay_ms, true, [this]()
+    {
+        const int target = slider_seek_->sliderPosition();
+        if (slider_seek_->isSliderDown() && can_preview(target))
+        {
+            drag_preview_ = drag_preview{target, std::make_shared<seek_preview>()};
+            thumbnails_->request_exact(target, drag_preview_->frames);
+        }
+    });
     seek_commit_timer_ = create_timer(k_seek_commit_delay_ms,
                                       true,
                                       [this]()
@@ -2853,13 +2876,26 @@ void main_window::go_to_adjacent_chapter(bool forward)
     }
 }
 
+bool main_window::can_preview(double target) const
+{
+    if (!paused_ || !thumbnails_ || audio_only_mode_ || !session_ || !session_->using_hardware_decode() || target == session_->position())
+    {
+        return false;
+    }
+    const auto &media = session_->media();
+    return thumbnail_reader::supports_exact(media.codec_par(media.video_index()));
+}
+
 void main_window::request_seek(double target, seek_mode mode)
 {
-    if (thumbnails_)
+    drag_preview_timer_->stop();
+    target = bounded_seek_target(target);
+    if (thumbnails_ && (mode != seek_mode::slider || !drag_preview_ || drag_preview_->second != target || !can_preview(target)))
     {
+        drag_preview_.reset();
         thumbnails_->cancel_exact();
     }
-    pending_seek_target_ = bounded_seek_target(target);
+    pending_seek_target_ = target;
     update_seek_display(*pending_seek_target_);
     if (mode == seek_mode::remote)
     {
@@ -2882,12 +2918,27 @@ void main_window::request_seek(double target, seek_mode mode)
 void main_window::execute_seek(seek_mode mode)
 {
     const double target = *pending_seek_target_;
-    const auto &media = session_->media();
-    const bool preview = paused_ && thumbnails_ && !audio_only_mode_ && mode != seek_mode::previous_frame && target != session_->position() &&
-                         session_->using_hardware_decode() && thumbnail_reader::supports_exact(media.codec_par(media.video_index()));
-    auto frames = preview ? std::make_shared<seek_preview>() : nullptr;
+    std::shared_ptr<seek_preview> frames;
+    if (mode == seek_mode::slider && drag_preview_)
+    {
+        frames = std::move(drag_preview_->frames);
+        drag_preview_.reset();
+        if (frames->closed())
+        {
+            frames.reset();
+        }
+    }
+    const bool start_preview = !frames && mode != seek_mode::previous_frame && can_preview(target);
+    if (start_preview)
+    {
+        frames = std::make_shared<seek_preview>();
+    }
     session_->seek(target, frames);
-    if (frames && pending_seek_target_)
+    if (frames && !pending_seek_target_)
+    {
+        thumbnails_->cancel_exact();
+    }
+    else if (start_preview)
     {
         thumbnails_->request_exact(target, std::move(frames));
     }
@@ -2955,7 +3006,7 @@ void main_window::on_slider_released()
 {
     if (session_ != nullptr)
     {
-        request_seek(slider_seek_->value());
+        request_seek(slider_seek_->value(), seek_mode::slider);
         update_playback_timers();
     }
 }
@@ -3125,6 +3176,8 @@ bool main_window::close_session(QSettings &settings, playback_resources *next)
     }
 
     update_playback_progress(&settings);
+    drag_preview_timer_->stop();
+    drag_preview_.reset();
     seek_commit_timer_->stop();
     if (next)
     {

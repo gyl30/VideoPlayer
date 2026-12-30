@@ -524,6 +524,23 @@ void decoder::run()
         return frame_queue_->push(frame);
     };
 
+    const auto deliver_preview = [&]()
+    {
+        auto early = preview->take();
+        if (early && (preview_sent ? early->timestamp() > discard_until : early->timestamp() == discard_until))
+        {
+            held_frame.reset();
+            discard_until = early->timestamp();
+            mark_reached(current_serial);
+            if (!preview_sent)
+            {
+                LOG_INFO("presenting seek preview at {}", discard_until);
+            }
+            preview_sent = true;
+            enqueue(early, true);
+        }
+    };
+
     const auto push_held_frame = [&]()
     {
         auto frame = held_frame != nullptr ? output_frame(held_frame) : nullptr;
@@ -577,6 +594,10 @@ void decoder::run()
                 auto flush_frame = media_frame::create_flush();
                 flush_frame->set_serial(current_serial);
                 frame_queue_->push(flush_frame);
+                if (preview && discard_until != AV_NOPTS_VALUE)
+                {
+                    deliver_preview();
+                }
             }
             continue;
         }
@@ -672,19 +693,7 @@ void decoder::run()
 
             if (preview && frame->timestamp() != AV_NOPTS_VALUE && frame->timestamp() < discard_until && frame_queue_ && !frame_queue_->full())
             {
-                auto early = preview->take();
-                if (early && (preview_sent ? early->timestamp() > discard_until : early->timestamp() == discard_until))
-                {
-                    held_frame.reset();
-                    discard_until = early->timestamp();
-                    mark_reached(current_serial);
-                    if (!preview_sent)
-                    {
-                        LOG_INFO("presenting seek preview at {}", discard_until);
-                    }
-                    preview_sent = true;
-                    enqueue(early, true);
-                }
+                deliver_preview();
             }
             if (discard_until != AV_NOPTS_VALUE && precedes_target(*frame, discard_until))
             {

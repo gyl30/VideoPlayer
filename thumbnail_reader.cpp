@@ -107,6 +107,8 @@ void thumbnail_reader::run()
         {
             auto preview = preview_;
             lock.unlock();
+            // 小图已经独立缓存，精确定位期间不再同时保留另一套全尺寸解码缓冲。
+            avcodec_free_context(&codec_);
             read_exact(seconds, *preview);
             continue;
         }
