@@ -70,9 +70,8 @@ bool abort_wakes_waiter(int capacity, bool producer)
     return woke && queue.size() == (producer ? static_cast<size_t>(capacity) : 0);
 }
 
-bool seek_replaces_pending_packets()
+bool seek_replaces_pending_packets(safe_queue<int> &queue)
 {
-    safe_queue<int> queue(1);
     queue.push(1);
     release_wait.store(true);
     entering_wait.store(false);
@@ -210,7 +209,9 @@ int main()
             }
         }
     }
-    if (!seek_replaces_pending_packets() || !abort_during_seek_is_final())
+    safe_queue<int> one_packet(1);
+    safe_queue<int> two_bytes(10, 2, [](const int &value) { return static_cast<size_t>(value); });
+    if (!seek_replaces_pending_packets(one_packet) || !seek_replaces_pending_packets(two_bytes) || !abort_during_seek_is_final())
     {
         std::printf("跳转未丢弃旧包或覆盖了停止状态\n");
         return 1;

@@ -34,6 +34,7 @@ class seek_tests : public QObject
     void paused_seek_read_ahead();
     void paused_seek_reuses_exact_frame_data();
     void paused_seek_reuses_exact_frame();
+    void resume_after_buffered_audio_seek();
     void paused_seek_preserves_nonreference_b_frames();
     void buffered_seek_supersedes_pending_delivery();
     void resume_after_blocked_ui_data();
@@ -416,6 +417,38 @@ void seek_tests::paused_seek_reuses_exact_frame()
     QCOMPARE(serial != before, path == pcm_path_);
     session.set_paused(false);
     QTRY_VERIFY(shown.last() > 5.1);
+}
+
+void seek_tests::resume_after_buffered_audio_seek()
+{
+    playback_session session;
+    QVERIFY(session.open(pcm_path_.toStdString(), {false, 1.0, 100}));
+    session.set_paused(true);
+    const double tick = av_q2d(session.media().time_base(session.media().video_index()));
+    double shown = -1.0;
+    int serial = -1;
+    connect(&session, &playback_session::frame_ready, this, [&](const auto &frame)
+            {
+                shown = frame->timestamp() * tick;
+                serial = frame->serial();
+            });
+
+    session.seek(3.0);
+    QTRY_COMPARE(shown, 3.0);
+    const int original_serial = serial;
+    for (int frame = 31; frame <= 34; ++frame)
+    {
+        QTRY_COMPARE(session.statistics().video.count, size_t{1});
+        const double target = frame / 10.0;
+        session.seek(target);
+        QTRY_VERIFY(qFuzzyCompare(shown, target));
+        QCOMPARE(serial, original_serial);
+    }
+    // 连续命中的距离已超出声音队列，恢复时应重新定位，不能从旧声音继续播。
+    session.set_paused(false);
+    QTRY_VERIFY(shown > 3.5 && session.position() > 3.5);
+    QVERIFY(serial != original_serial);
+    QVERIFY(std::abs(shown - session.position()) < 0.2);
 }
 
 void seek_tests::paused_seek_preserves_nonreference_b_frames()
