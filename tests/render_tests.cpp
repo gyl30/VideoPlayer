@@ -380,7 +380,8 @@ void render_tests::cuda_screen_and_capture()
         gpu->raw()->height = src->height = visible.height();
         QVERIFY(is_cuda_nv12(gpu->raw()));
         cuda_frame_pool copies;
-        gpu = copies.copy(gpu->raw());
+        cuda_download_pool downloads;
+        gpu = copies.copy(gpu->raw(), downloads);
         QVERIFY(gpu);
         QCOMPARE(gpu->raw()->width, visible.width());
         QCOMPARE(gpu->raw()->height, visible.height());

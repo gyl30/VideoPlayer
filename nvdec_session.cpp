@@ -62,6 +62,23 @@ struct nvdec_session::state
     }
 };
 
+std::optional<size_t> nvdec_session::free_bytes(AVBufferRef *device)
+{
+    state context(device);
+    if (context.device == nullptr || cuda_load_functions(&context.cuda, nullptr) < 0)
+    {
+        return std::nullopt;
+    }
+    using memory_info = CUresult(CUDAAPI *)(size_t *, size_t *);
+    const auto query = reinterpret_cast<memory_info>(FFNV_SYM_FUNC(context.cuda->lib, "cuMemGetInfo_v2"));
+    size_t available, total;
+    if (query && context.with_context([&] { return query(&available, &total); }))
+    {
+        return available;
+    }
+    return std::nullopt;
+}
+
 void nvdec_session::open(AVBufferRef *device)
 {
     if (state_ != nullptr)
@@ -83,6 +100,7 @@ struct nvdec_session::state
 };
 
 void nvdec_session::open(AVBufferRef *) {}
+std::optional<size_t> nvdec_session::free_bytes(AVBufferRef *) { return std::nullopt; }
 
 #endif
 

@@ -8,6 +8,8 @@ extern "C"
 #include <libavutil/hwcontext.h>
 }
 
+class QSemaphore;
+
 [[nodiscard]] bool is_cuda_nv12(const AVFrame *frame);
 
 // 只能在 get_format 回调中使用。画面离开解码线程前都会复制，不必按 FFmpeg 的默认数量为外部引用预留解码表面。
@@ -40,15 +42,20 @@ class cuda_frame_pool
     cuda_frame_pool &operator=(const cuda_frame_pool &) = delete;
 
     // src 须满足 is_cuda_nv12，显存不足时返回空。
-    [[nodiscard]] std::shared_ptr<media_frame> copy(const AVFrame *src);
+    [[nodiscard]] std::shared_ptr<media_frame> copy(const AVFrame *src, cuda_download_pool &downloads);
     [[nodiscard]] bool in_use() const { return frames_ != nullptr; }
-    void reset() { av_buffer_unref(&frames_); }
+    void reset()
+    {
+        permits_.reset();
+        av_buffer_unref(&frames_);
+    }
 
    private:
     [[nodiscard]] bool prepare(const AVHWFramesContext &surface);
 
    private:
     AVBufferRef *frames_ = nullptr;
+    std::shared_ptr<QSemaphore> permits_;
 };
 
 #endif

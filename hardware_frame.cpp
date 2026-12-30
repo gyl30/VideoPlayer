@@ -1,5 +1,7 @@
 #include "hardware_frame.h"
 #include "deinterlacer.h"
+#include "nvdec_session.h"
+#include <QSemaphore>
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -54,16 +56,32 @@ AVBufferRef *create_cuda_frames(const AVHWFramesContext &surface)
     return reference;
 }
 
+constexpr size_t k_texture_reserve = 2;
+
 // 窗口随后要创建同尺寸的纹理。试占两张画面的显存并立即归还，其中一张是余量。
 bool has_texture_space(const AVHWFramesContext &surface)
 {
     AVBufferRef *frames = create_cuda_frames(surface);
-    std::array<media_frame, 2> trial;
+    std::array<media_frame, k_texture_reserve> trial;
     const bool ready = frames != nullptr && std::all_of(trial.begin(), trial.end(),
                                                         [frames](media_frame &frame) { return av_hwframe_get_buffer(frames, frame.raw(), 0) >= 0; });
     av_buffer_unref(&frames);
     return ready;
 }
+
+// 缓冲可被同步线程和窗口继续引用，最后一个引用归还显存后才允许解码器取下一张。
+struct cuda_lease
+{
+    std::shared_ptr<QSemaphore> permits;
+    AVBufferRef *buffer;
+
+    static void release(void *opaque, uint8_t *)
+    {
+        std::unique_ptr<cuda_lease> lease(static_cast<cuda_lease *>(opaque));
+        av_buffer_unref(&lease->buffer);
+        lease->permits->release();
+    }
+};
 }    // namespace
 
 #ifndef AV_HWACCEL_FLAG_UNSAFE_OUTPUT
@@ -197,13 +215,30 @@ bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
         reset();
     }
     frames_ = create_cuda_frames(surface);
-    bool ready = frames_ != nullptr;
-    // 队列两张，同步、待交付和正在显示各一张。先备齐，不足时立即归还，以免播放中途占满显存而挤占窗口纹理。
+    // 以首张画面实际占用的字节数估算，包含驱动的行对齐开销。
     std::array<media_frame, 5> reserved;
-    for (auto &frame : reserved)
+    if (!frames_ || av_hwframe_get_buffer(frames_, reserved.front().raw(), 0) < 0)
     {
-        ready = ready && av_hwframe_get_buffer(frames_, frame.raw(), 0) >= 0;
+        reset();
+        return false;
     }
+    const auto available = nvdec_session::free_bytes(surface.device_ref);
+    const size_t bytes = reserved.front().raw()->buf[0]->size;
+    // 正常预留队列两张、同步、待交付和显示各一张。余量小的时候只保留三张，并限制在途数量。
+    size_t count = reserved.size();
+    if (available && bytes > 0 && *available / bytes < count - 1 + k_texture_reserve)
+    {
+        constexpr int k_compact_frames = 3;
+        if (*available / bytes < k_compact_frames - 1 + k_texture_reserve)
+        {
+            reset();
+            return false;
+        }
+        count = k_compact_frames;
+        permits_ = std::make_shared<QSemaphore>(k_compact_frames);
+    }
+    const bool ready = std::all_of(reserved.begin() + 1, reserved.begin() + count,
+                                   [this](media_frame &frame) { return av_hwframe_get_buffer(frames_, frame.raw(), 0) >= 0; });
     if (!ready || !has_texture_space(surface))
     {
         reset();
@@ -212,14 +247,38 @@ bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
     return true;
 }
 
-std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src)
+std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src, cuda_download_pool &downloads)
 {
     const auto *surface = reinterpret_cast<const AVHWFramesContext *>(src->hw_frames_ctx->data);
     auto frame = std::make_shared<media_frame>();
     // 复制与 NVDEC 后处理、纹理上传使用同一条 CUDA 流，按提交顺序执行，无需在此等待。
-    if (!prepare(*surface) || av_hwframe_get_buffer(frames_, frame->raw(), 0) < 0)
+    if (!prepare(*surface))
     {
         return nullptr;
+    }
+    constexpr int k_wait_ms = 35;    // 约两帧 60 Hz 画面的时间
+    if (permits_ && !permits_->tryAcquire(1, k_wait_ms))
+    {
+        // 暂停或窗口阻塞时仅此帧走主存，避免解码器等待 UI 而无法响应跳转。
+        return downloads.download(src);
+    }
+    QSemaphoreReleaser permit(permits_.get());
+    if (av_hwframe_get_buffer(frames_, frame->raw(), 0) < 0)
+    {
+        return nullptr;
+    }
+    if (permits_)
+    {
+        auto &buffer = frame->raw()->buf[0];
+        auto lease = std::make_unique<cuda_lease>(cuda_lease{permits_, buffer});
+        auto *view = av_buffer_create(buffer->data, buffer->size, cuda_lease::release, lease.get(), 0);
+        if (!view)
+        {
+            return nullptr;
+        }
+        buffer = view;
+        lease.release();
+        permit.cancel();
     }
     // FFmpeg 要求两端分配尺寸相同，可见尺寸也相同。NVDEC 的高度可能包含对齐行。
     frame->raw()->width = src->width;

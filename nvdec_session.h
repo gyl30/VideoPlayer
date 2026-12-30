@@ -2,6 +2,7 @@
 #define NVDEC_SESSION_H
 
 #include <memory>
+#include <optional>
 
 struct AVBufferRef;
 
@@ -15,6 +16,7 @@ class nvdec_session
 
     // 已打开时不重复创建。创建失败时跳转仍可用，只是较慢。
     void open(AVBufferRef *device);
+    [[nodiscard]] static std::optional<size_t> free_bytes(AVBufferRef *device);
     void reset();
 
    private:

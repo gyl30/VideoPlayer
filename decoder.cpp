@@ -358,7 +358,7 @@ std::shared_ptr<media_frame> decoder::output_frame(const std::shared_ptr<media_f
     }
     if (cuda_output_.load() && is_cuda_nv12(src))
     {
-        if (auto copied = cuda_frames_.copy(src))
+        if (auto copied = cuda_frames_.copy(src, downloads_))
         {
             return copied;
         }
