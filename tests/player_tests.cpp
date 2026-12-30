@@ -3,6 +3,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QSlider>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QMessageBox>
@@ -26,6 +27,8 @@ std::atomic<int> fail_codec_type{-1};
 std::atomic<int> closed_inputs{0};
 std::atomic<int> seek_calls{0};
 std::atomic<bool> fail_seek{false};
+std::atomic<bool> hold_seek{false};
+QSemaphore seek_entered, seek_release;
 std::atomic<int> read_error{0};
 std::atomic<bool> fail_audio_device{false};
 int audio_changes = -1;
@@ -71,6 +74,11 @@ int __wrap_avcodec_open2(AVCodecContext *context, const AVCodec *codec, AVDictio
 
 int __wrap_avformat_seek_file(AVFormatContext *context, int stream, int64_t min, int64_t target, int64_t max, int flags)
 {
+    if (hold_seek.exchange(false))
+    {
+        seek_entered.release();
+        seek_release.tryAcquire(1, 2000);
+    }
     const int result = fail_seek.load() ? AVERROR(ENOSYS) : __real_avformat_seek_file(context, stream, min, target, max, flags);
     ++seek_calls;
     return result;
@@ -127,6 +135,7 @@ class player_tests : public QObject
     void stale_seek_data();
     void stale_seek();
     void seek_failure();
+    void supersede_blocked_seek();
 #endif
 
    private:
@@ -630,6 +639,39 @@ void player_tests::software_decode_budget()
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {60000, 1001}, 0);
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {0, 1}, 0);
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV444P10LE, {24, 1}, 0);
+}
+
+void player_tests::supersede_blocked_seek()
+{
+    safe_queue<std::shared_ptr<media_packet>> packets;
+    demuxer source;
+    QVERIFY(source.open(audio_path_.toStdString(), nullptr, &packets));
+    QList<double> completed;
+    QSemaphore done;
+    source.set_seek_cb([&](bool success, double position, int)
+                       {
+                           if (success)
+                           {
+                               completed.append(position);
+                           }
+                           done.release();
+                       });
+    hold_seek.store(true);
+    source.seek(0.0);
+    std::thread reader([&]() { source.run(); });
+    const bool entered = seek_entered.tryAcquire(1, 2000);
+    QElapsedTimer timer;
+    timer.start();
+    source.seek(1.0);
+    const qint64 elapsed = timer.elapsed();
+    seek_release.release();
+    const bool finished = done.tryAcquire(1, 2000);
+    source.stop();
+    packets.abort();
+    reader.join();
+    QVERIFY(entered && finished);
+    QVERIFY(elapsed < 1000);
+    QCOMPARE(completed, QList<double>{1.0});
 }
 
 void player_tests::seek_failure()

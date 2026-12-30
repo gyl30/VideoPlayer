@@ -46,7 +46,7 @@ demuxer::~demuxer()
 
 void demuxer::stop()
 {
-    // 先让 FFmpeg 中断持锁的定位，再唤醒片尾等待。
+    // 先中断 FFmpeg 读写，再唤醒片尾等待。
     abort_.store(true);
     const std::lock_guard<std::mutex> lock(seek_mutex_);
     seek_changed_.notify_one();
@@ -317,7 +317,7 @@ int demuxer::seek_to_keyframe(int64_t target)
     {
         const int64_t position = std::max(earliest, target - distance);
         const int ret = seek_file(position);
-        if (abort_.load() || !has_video || (ret < 0 && distance == 0))
+        if (abort_.load() || seek_req_.load() >= 0.0 || !has_video || (ret < 0 && distance == 0))
         {
             return ret;
         }
@@ -332,6 +332,10 @@ int demuxer::seek_to_keyframe(int64_t target)
         limit = position;
     }
 
+    if (abort_.load() || seek_req_.load() >= 0.0)
+    {
+        return AVERROR_EXIT;
+    }
     LOG_WARN("demuxer found no keyframe before {}", target);
     return seek_file(target);
 }
@@ -339,7 +343,7 @@ int demuxer::seek_to_keyframe(int64_t target)
 // 从当前位置读到首个关键帧，读过的包留给 run 继续使用；越过 limit 仍没有则返回 false。
 bool demuxer::probe_keyframe(int64_t target, int64_t limit)
 {
-    while (true)
+    while (!abort_.load() && seek_req_.load() < 0.0)
     {
         auto pkt = std::make_shared<media_packet>();
         if (av_read_frame(fmt_ctx_, pkt->raw()) < 0)
@@ -407,7 +411,14 @@ void demuxer::run()
                 audio_shift_ = audio_delay_.load();
                 // 声音推后时，目标处要听到的是更早的声音，须从那里读起。
                 const auto seek_target = start_time_ + static_cast<int64_t>((target - std::max(audio_shift_, 0.0)) * AV_TIME_BASE);
+                // 只有读取线程访问文件。定位期间允许界面替换目标，旧结果不得恢复新队列。
+                lock.unlock();
                 const int ret = seek_to_keyframe(seek_target);
+                lock.lock();
+                if (seek_req_.load() >= 0.0)
+                {
+                    continue;
+                }
                 if (abort_.load())
                 {
                     break;
