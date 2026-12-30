@@ -73,8 +73,6 @@ constexpr int k_resume_prompt_near_end_margin_second = 30;
 constexpr int k_progress_save_interval_second = 5;
 constexpr int k_progress_save_delay_ms = 400;
 constexpr int k_recent_history_menu_limit = 20;
-constexpr int k_seek_commit_delay_ms = 180;
-constexpr int k_remote_seek_window_ms = 6;
 constexpr int k_drag_preview_delay_ms = 35;
 constexpr int k_volume_save_delay_ms = 500;
 constexpr int k_subtitle_interval_ms = 40;
@@ -517,7 +515,7 @@ QWidget *main_window::create_seek_row()
             {
                 if (session_ && !slider_seek_->isSliderDown())
                 {
-                    request_seek(slider_seek_->sliderPosition(), seek_mode::deferred);
+                    request_seek(slider_seek_->sliderPosition(), seek_mode::navigation);
                 }
             });
     connect(slider_seek_, &QSlider::sliderPressed, this, &main_window::on_slider_pressed);
@@ -894,15 +892,7 @@ void main_window::create_timers()
             thumbnails_->request_exact(target, drag_preview_->frames);
         }
     });
-    seek_commit_timer_ = create_timer(k_seek_commit_delay_ms,
-                                      true,
-                                      [this]()
-                                      {
-                                          if (pending_seek_target_)
-                                          {
-                                              execute_seek(seek_mode::deferred);
-                                          }
-                                      });
+    connect(&seeks_.timer(), &QTimer::timeout, this, &main_window::execute_seek);
     progress_save_timer_ = create_timer(k_progress_save_delay_ms, true, [this]() { update_playback_progress(nullptr, true); });
     volume_save_timer_ = create_timer(k_volume_save_delay_ms, true, [this]() { open_settings().setValue("audio/volume", volume_meter_->value()); });
     playlist_scrollbar_hide_timer_ = create_timer(1200,
@@ -1628,7 +1618,7 @@ void main_window::shift_audio(int milliseconds)
     audio_delay_reset_->setEnabled(delay != 0);
     session_->set_audio_delay(delay / 1000.0);
     // 连续按键合并为一次跳转，跳转后按新的时间重新读取声音。
-    request_seek(position(), seek_mode::deferred);
+    request_seek(position(), seek_mode::audio_delay);
 }
 
 void main_window::show_delay_hint(const QString &name, int milliseconds)
@@ -1918,7 +1908,7 @@ double main_window::position() const
     {
         return 0.0;
     }
-    return pending_seek_target_ ? *pending_seek_target_ : session_->position();
+    return seeks_.target() ? *seeks_.target() : session_->position();
 }
 
 void main_window::execute(player_command command)
@@ -2766,7 +2756,7 @@ void main_window::do_seek_relative(double seconds)
     {
         return;
     }
-    request_seek(position() + seconds, seek_mode::deferred);
+    request_seek(position() + seconds, seek_mode::navigation);
 }
 
 void main_window::show_hint(const QString &text)
@@ -2788,7 +2778,7 @@ void main_window::step_frame(bool forward)
     }
     // 上一次跳转的画面还没出来时忽略，连续按键不会越过没看到的帧。
     const std::optional<double> previous = session_->previous_frame_position();
-    if (pending_seek_target_ || !previous.has_value())
+    if (seeks_.target() || !previous.has_value())
     {
         return;
     }
@@ -2841,7 +2831,7 @@ void main_window::set_loop(std::optional<double> start, std::optional<double> en
 
 void main_window::check_loop()
 {
-    if (!paused_ && !slider_seek_->isSliderDown() && !pending_seek_target_ && session_->position() >= *loop_end_)
+    if (!paused_ && !slider_seek_->isSliderDown() && !seeks_.target() && session_->position() >= *loop_end_)
     {
         request_seek(*loop_start_);
     }
@@ -2917,29 +2907,18 @@ void main_window::request_seek(double target, seek_mode mode)
         drag_preview_.reset();
         thumbnails_->cancel_exact();
     }
-    pending_seek_target_ = target;
-    update_seek_display(*pending_seek_target_);
-    if (mode == seek_mode::remote)
+    const bool immediate = seeks_.submit(target, mode);
+    update_seek_display(target);
+    if (immediate)
     {
-        // 连续的桌面定位共用第一个请求的截止时间，持续输入也能出画。
-        if (!seek_commit_timer_->isActive() || seek_commit_timer_->interval() != k_remote_seek_window_ms)
-        {
-            seek_commit_timer_->start(k_remote_seek_window_ms);
-        }
-        return;
+        execute_seek();
     }
-    if (mode == seek_mode::deferred)
-    {
-        seek_commit_timer_->start(k_seek_commit_delay_ms);
-        return;
-    }
-    seek_commit_timer_->stop();
-    execute_seek(mode);
 }
 
-void main_window::execute_seek(seek_mode mode)
+void main_window::execute_seek()
 {
-    const double target = *pending_seek_target_;
+    const auto mode = seeks_.dispatch();
+    const double target = *seeks_.target();
     std::shared_ptr<seek_preview> frames;
     if (mode == seek_mode::slider && drag_preview_)
     {
@@ -2956,7 +2935,7 @@ void main_window::execute_seek(seek_mode mode)
         frames = std::make_shared<seek_preview>();
     }
     session_->seek(target, frames);
-    if (frames && !pending_seek_target_)
+    if (frames && !seeks_.target())
     {
         thumbnails_->cancel_exact();
     }
@@ -2965,7 +2944,7 @@ void main_window::execute_seek(seek_mode mode)
         thumbnails_->request_exact(target, std::move(frames));
     }
     // 连续定位只保存最后的位置。暂停、切片和退出仍立即写入。
-    if (mode == seek_mode::deferred || frames || start_preview)
+    if (mode == seek_mode::navigation || mode == seek_mode::remote || mode == seek_mode::audio_delay || frames || start_preview)
     {
         progress_save_timer_->start();
     }
@@ -2978,11 +2957,10 @@ void main_window::execute_seek(seek_mode mode)
 void main_window::on_seek_finished(bool success, double position)
 {
     LOG_INFO("UI received seek finish callback time {}", position);
-    if (seek_commit_timer_->isActive())
+    if (!seeks_.complete())
     {
         return;
     }
-    pending_seek_target_.reset();
     if (!success && thumbnails_)
     {
         thumbnails_->cancel_exact();
@@ -3040,7 +3018,7 @@ void main_window::on_slider_released()
 void main_window::on_update_ui()
 {
     // 暂停中逐帧到达结尾时停在最后一帧。
-    if (!pending_seek_target_ && !paused_ && session_->finished())
+    if (!seeks_.target() && !paused_ && session_->finished())
     {
         finish_playback();
         return;
@@ -3269,7 +3247,7 @@ bool main_window::close_session(QSettings &settings, playback_resources *next)
     update_playback_progress(&settings);
     drag_preview_timer_->stop();
     drag_preview_.reset();
-    seek_commit_timer_->stop();
+    seeks_.reset();
     if (next)
     {
         *next = session_->release_resources();
@@ -3284,7 +3262,6 @@ bool main_window::close_session(QSettings &settings, playback_resources *next)
     update_subtitle();
 
     paused_ = false;
-    pending_seek_target_.reset();
     last_saved_progress_second_ = 0;
     current_media_path_.clear();
     current_playback_playlist_id_.clear();

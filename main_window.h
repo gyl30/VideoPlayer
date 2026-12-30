@@ -1,6 +1,7 @@
 #ifndef MAIN_WINDOW_H
 #define MAIN_WINDOW_H
 
+#include "seek_scheduler.h"
 #include <QCursor>
 #include <QList>
 #include <QMainWindow>
@@ -228,17 +229,10 @@ class main_window : public QMainWindow
 
     // 跳转与进度
     void do_seek_relative(double seconds);
-    enum class seek_mode
-    {
-        immediate,
-        slider,
-        deferred,
-        remote,
-        previous_frame
-    };
+    using seek_mode = seek_scheduler::mode;
     [[nodiscard]] bool can_preview(double target) const;
     void request_seek(double target, seek_mode mode = seek_mode::immediate);
-    void execute_seek(seek_mode mode);
+    void execute_seek();
     void on_seek_finished(bool success, double position);
     [[nodiscard]] double bounded_seek_target(double target) const;
     void update_time_label(double position);
@@ -313,7 +307,6 @@ class main_window : public QMainWindow
     QTimer *subtitle_timer_ = nullptr;
     QTimer *loop_timer_ = nullptr;
     QTimer *drag_preview_timer_ = nullptr;
-    QTimer *seek_commit_timer_ = nullptr;
     QTimer *progress_save_timer_ = nullptr;
     QTimer *volume_save_timer_ = nullptr;
     QTimer *title_scroll_timer_ = nullptr;
@@ -360,7 +353,7 @@ class main_window : public QMainWindow
         std::shared_ptr<seek_preview> frames;
     };
     std::optional<drag_preview> drag_preview_;
-    std::optional<double> pending_seek_target_;
+    seek_scheduler seeks_;
     std::optional<double> loop_start_;
     std::optional<double> loop_end_;
     QList<media_chapter> chapters_;
