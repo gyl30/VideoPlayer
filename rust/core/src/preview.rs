@@ -7,12 +7,18 @@ use std::{
     collections::VecDeque,
     path::Path,
     sync::mpsc::{self, Receiver, SyncSender},
+    time::{Duration, Instant},
 };
+
+enum WorkerState {
+    Decoding(u64),
+    IdleSince(Instant),
+}
 
 struct Worker {
     request: SyncSender<u64>,
     result: Receiver<Option<Picture>>,
-    decoding: Option<u64>,
+    state: WorkerState,
 }
 
 impl Worker {
@@ -41,13 +47,14 @@ impl Worker {
         Self {
             request,
             result,
-            decoding: None,
+            state: WorkerState::IdleSince(Instant::now()),
         }
     }
 
     fn request(&mut self, second: u64) {
-        if self.decoding.is_none() && self.request.try_send(second).is_ok() {
-            self.decoding = Some(second);
+        if matches!(self.state, WorkerState::IdleSince(_)) && self.request.try_send(second).is_ok()
+        {
+            self.state = WorkerState::Decoding(second);
         }
     }
 }
@@ -66,9 +73,6 @@ impl Preview {
         self.fraction = None;
         self.backdrop = None;
         self.target = None;
-        if self.worker.as_ref().is_some_and(|w| w.decoding.is_none()) {
-            self.worker = None;
-        }
     }
 
     pub fn image(&self) -> Option<&(u64, Picture)> {
@@ -87,9 +91,17 @@ impl Preview {
     }
 
     pub fn poll(&mut self) -> bool {
-        let missing = self.image().is_none();
         let Some(worker) = &mut self.worker else {
             return false;
+        };
+        let decoded = match worker.state {
+            WorkerState::Decoding(second) => second,
+            WorkerState::IdleSince(start) => {
+                if start.elapsed() >= Duration::from_millis(500) {
+                    self.worker = None;
+                }
+                return false;
+            }
         };
         let image = match worker.result.try_recv() {
             Ok(image) => image,
@@ -99,18 +111,17 @@ impl Preview {
                 return false;
             }
         };
-        let decoded = worker.decoding.take();
+        worker.state = WorkerState::IdleSince(Instant::now());
         let Some(second) = self.target else {
-            self.worker = None;
             return false;
         };
-        if decoded == Some(second) {
+        if decoded == second {
             if let Some(image) = image {
                 self.cache.push_front((second, image));
                 self.cache.truncate(8);
                 return true;
             }
-        } else if missing {
+        } else if !self.cache.iter().any(|(t, _)| *t == second) {
             worker.request(second);
         }
         false

@@ -292,6 +292,34 @@ fn paused_preview_preserves_the_current_video_and_redraws_overlays() {
     assert!(p.preview.backdrop.is_none());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn stationary_hover_keeps_the_thumbnail_but_releases_the_preview_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().canonicalize().unwrap().join("hover.webm");
+    fixture(&video, RED);
+    let handles = || {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| entry.path().read_link().ok())
+            .filter(|path| *path == video)
+            .count()
+    };
+    let mut p = Player::create("hover", tmp.path().into(), vec![video.clone()]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 >= 7.9);
+    p.dispatch(Action::Pause);
+    let baseline = handles();
+    assert!(baseline > 0);
+    p.dispatch(Action::Hover(0.25));
+    wait_for(&mut p, |p| p.preview.image().is_some());
+    wait_for(&mut p, |_| handles() == baseline);
+    assert_eq!(p.preview.image().unwrap().0, 2);
+    p.dispatch(Action::Hover(0.75));
+    wait_for(&mut p, |p| p.preview.image().is_some_and(|(t, _)| *t == 6));
+    assert!(p.state().paused);
+}
+
 #[test]
 fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     let tmp = tempfile::tempdir().unwrap();
