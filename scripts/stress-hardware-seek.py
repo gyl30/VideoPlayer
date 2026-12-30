@@ -175,7 +175,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         state("Paused")
         track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
         row.update(seeks=0, targets=[], latencies_ms=[], wrong=[], steps=0, resumes=0, first_fault=None)
-        step_ms, resume_ms, peaks = [], [], []
+        step_ms, resume_ms, first_ms, peaks = [], [], [], []
         single, bursts, submit = [], [], []
 
         def seek(target):
@@ -224,9 +224,17 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                     if index % 20 == 0:
                         start = monotonic()
                         player.Play()
-                        while (frame_id(window) or 0) <= target + 6:
+                        previous = target + (args.stride_frames != 1)
+                        initial = previous
+                        while previous <= target + 6:
+                            value = frame_id(window)
+                            check(value is not None and value >= previous, f"续播时帧号回退或消失 {previous} → {value}")
+                            if previous == initial and value > initial:
+                                first_ms.append(round((monotonic() - start) * 1000, 2))
+                            previous = value
                             check(monotonic() - start < 3, "恢复播放后画面未推进")
-                            sleep(.003)
+                            if previous <= target + 6:
+                                sleep(.003)
                         resume_ms.append(round((monotonic() - start) * 1000, 2))
                         row["resumes"] += 1
                         player.Pause()
@@ -243,6 +251,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         row["burst_ms"] = summarize(bursts) if bursts else None
         row["burst_submit_ms"] = summarize(submit) if submit else None
         row["step_ms"] = summarize(step_ms) if step_ms else None
+        row["first_advance_ms"] = summarize(first_ms) if first_ms else None
         row["resume_ms"] = summarize(resume_ms) if resume_ms else None
         row["seek_peak_mib"] = max(peaks)
         row["seek_peak_trend_mib"] = [max(peaks[i:i + 10]) for i in range(0, len(peaks), 10)]
@@ -277,8 +286,15 @@ def run(args):
     clips = {}
     for kind in args.clips:
         clips[kind] = root / f"{kind}.mkv"
+        duration = 21 if args.keys else 10
         fixture(clips[kind], FPS, 2160, h264=True, key_seconds=args.key_seconds,
-                duration=21 if args.keys else 10, b_frames=kind == "bframes")
+                duration=duration, b_frames=kind == "bframes")
+        if args.audio:
+            muxed = root / f"{kind}-audio.mkv"
+            sp.run(["ffmpeg", "-v", "error", "-i", clips[kind], "-f", "lavfi", "-i",
+                    f"sine=duration={duration}:sample_rate=44100", "-c:v", "copy", "-c:a", "pcm_s16le", muxed],
+                   check=True, timeout=30)
+            clips[kind] = muxed
     bus, screen, memory = dbus.SessionBus(), display.Display(), GraphicsMemory()
     passed = True
     with bench["window_manager"](root, nvidia=not args.xvfb):
@@ -290,7 +306,7 @@ def run(args):
                     folder = root / f"{trial}-{kind}-{number}"
                     folder.mkdir(mode=0o700)
                     row = dict(player=str(exe), clip=kind, trial=trial, seed=args.seed,
-                               key_seconds=args.key_seconds, stride_frames=args.stride_frames, passed=False)
+                               key_seconds=args.key_seconds, stride_frames=args.stride_frames, audio=args.audio, passed=False)
                     try:
                         with limited_memory(args.free_mib) as row["free_mib"]:
                             measure(row, folder, exe, clips[kind], bus, screen, memory, args)
@@ -308,6 +324,7 @@ if __name__ == "__main__":
     parser.add_argument("--key-seconds", type=int, choices=(1, 2), default=2, help="样片的关键帧间隔，单位为秒")
     parser.add_argument("--stride-frames", type=int, default=0, help="连续向前定位的帧间隔，0 表示随机定位")
     parser.add_argument("--keys", action="store_true", help="先测快进快退和双向逐帧，样片延长至 21 秒")
+    parser.add_argument("--audio", action="store_true", help="给帧号样片封装 PCM 音轨，覆盖有声续播")
     parser.add_argument("--profile", action="store_true", help="记录解码追赶、精确预览、显存等待和纹理上传耗时")
     parser.add_argument("--seeks", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=1, help="对照轮数，偶数轮反转播放器顺序")
