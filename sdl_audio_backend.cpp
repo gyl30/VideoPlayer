@@ -256,10 +256,11 @@ bool sdl_audio_backend::align_paused(double target)
     return false;
 }
 
-void sdl_audio_backend::flush()
+void sdl_audio_backend::discard_stale_audio()
 {
-    LOG_INFO("sdl audio backend flushing queued audio");
-    clear_pcm_queue();
+    std::lock_guard<std::mutex> lock(pcm_mutex_);
+    drop_stale_chunks();
+    pcm_cond_.notify_all();
 }
 
 void sdl_audio_backend::close()
@@ -607,11 +608,7 @@ void sdl_audio_backend::queue_pcm(const AVFrame *frame, int serial)
 
         std::unique_lock<std::mutex> lock(pcm_mutex_);
         const auto stale = [this, serial]() { return stop_.load() || serial != packet_queue_->serial(); };
-        // 序列号变化不会通知本条件变量，暂停中跳转时又没有回调取走数据，故定时复查。
-        while (!pcm_cond_.wait_for(
-            lock, std::chrono::milliseconds(10), [&]() { return stale() || queued_pcm_bytes_ + chunk.data.size() <= k_max_pcm_queue_bytes; }))
-        {
-        }
+        pcm_cond_.wait(lock, [&]() { return stale() || queued_pcm_bytes_ + chunk.data.size() <= k_max_pcm_queue_bytes; });
         if (stale())
         {
             return;

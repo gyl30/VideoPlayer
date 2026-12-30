@@ -414,11 +414,11 @@ void playback_session::seek(double target, std::shared_ptr<seek_preview> preview
         emit seek_finished(true, target);
         return;
     }
+    demuxer_.seek(target, std::move(preview));
     if (audio_backend_ != nullptr)
     {
-        audio_backend_->flush();
+        audio_backend_->discard_stale_audio();
     }
-    demuxer_.seek(target, std::move(preview));
     pending_seek_serial_ = video_packets_.serial();
     // 停在目标处，由跳转后最先输出的音频或画面重新驱动。
     clock_.set(target, -1);

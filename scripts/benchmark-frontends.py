@@ -35,11 +35,28 @@ def cpu_seconds(process):
     return total
 
 
-def stationary(cpu):
+def voluntary_switches(process):
+    # Linux 进程的统计只反映主线程，音频线程号在退出刷盘后从日志读取。
+    counts = {}
+    for thread in process.threads():
+        try:
+            counts[thread.id] = psutil.Process(thread.id).num_ctx_switches().voluntary
+        except psutil.NoSuchProcess:
+            pass
+    return counts
+
+
+def stationary(cpu, process=None):
     sleep(.3)
+    if process is not None:
+        before = voluntary_switches(process)
     initial, start = cpu(), monotonic()
     sleep(1)
-    return round(100 * (cpu() - initial) / (monotonic() - start), 1)
+    used = round(100 * (cpu() - initial) / (monotonic() - start), 1)
+    if process is not None:
+        after = voluntary_switches(process)
+        return used, {t: after[t] - before[t] for t in before.keys() & after.keys()}
+    return used, {}
 
 
 def playback(window, size, cpu, seconds=1.3, duration=10):
@@ -156,16 +173,22 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         if name != "cpp":
             row["decoder"] = detect(folder, name)
         if not soak:
-            measure_seek(row, player, props, position, win, cpu, follow_up)
+            switches = measure_seek(row, player, props, position, win, cpu, follow_up, process)
         row["stage"] = "idle"
         player.Stop()
         state("Stopped")
-        row["idle_pct"] = stationary(cpu)
+        row["idle_pct"], _ = stationary(cpu)
         row["stage"] = "quit"
         dbus.Interface(obj, ROOT).Quit()
         check(app.wait(timeout=5) == 0, "退出失败")
     if name == "cpp":
         row["decoder"] = detect(folder, name)
+    if row.get("audio"):
+        log = (folder / "player.log").read_text(errors="replace")
+        check("audio filter graph configured" in log, "没有解码音轨")
+        row["seek_requests"] = log.count("demuxer seek requested")
+        worker = next(line for line in log.splitlines() if "sdl audio backend process loop started" in line)
+        row["paused_audio_switches"] = switches[int(worker.split()[2])]
     for stage in ("window", "full"):
         row["stage"] = stage
         check(row[stage]["advanced"] > 0, f"{stage} 帧号未推进")
@@ -174,7 +197,7 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
     del row["stage"]
 
 
-def measure_seek(row, player, props, position, win, cpu, follow_up):
+def measure_seek(row, player, props, position, win, cpu, follow_up, process):
     row["stage"] = "seek"
     sleep(.2)
     track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
@@ -182,7 +205,7 @@ def measure_seek(row, player, props, position, win, cpu, follow_up):
     player.SetPosition(track, 7_000_000)
     wait_frame(win, 420, start)
     row["seek_ms"] = round((monotonic() - start) * 1000)
-    row["paused_pct"] = stationary(cpu)
+    row["paused_pct"], switches = stationary(cpu, process if row.get("audio") else None)
     check(frame_id(win) == 420 and abs(position() - 7_000_000) < 100_000, "暂停位置不符")
     row["stage"] = "drag"
     matched = row.get("matched_drag", False)
@@ -212,6 +235,7 @@ def measure_seek(row, player, props, position, win, cpu, follow_up):
         check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "拖动后未保持暂停")
         check(frame_id(win) == row["drag_frame"] and abs(position() - row["drag_target_us"]) < 1_000,
               "拖动后画面或位置未稳定在目标帧")
+    return switches
 
 
 def wait_frame(win, target, start):
@@ -253,6 +277,8 @@ def run(args):
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
                            matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames)
+                if args.audio:
+                    row["audio"] = True
                 if args.cpp_baseline:
                     row["variant"] = "baseline" if j == 0 else "candidate"
                 if args.soak:
@@ -260,11 +286,6 @@ def run(args):
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia,
                             soak=args.soak, follow_up=args.follow_up)
-                    if args.audio:
-                        log = (folder / "player.log").read_text(errors="replace")
-                        check("audio filter graph configured" in log, "没有解码音轨")
-                        row["audio"] = True
-                        row["seek_requests"] = log.count("demuxer seek requested")
                     if args.cpp_baseline and args.hardware and row["decoder"].endswith(":software"):
                         row["stage"] = "decoder"
                         raise RuntimeError("硬解对照中出现软件解码，本轮不可用于硬解比较")

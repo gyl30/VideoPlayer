@@ -39,7 +39,8 @@ class sdl_audio_backend
     // 超过 100 时放大，过响的部分平滑压低。
     void set_volume(int percent);
     [[nodiscard]] bool align_paused(double target);
-    void flush();
+    // 在解复用器更新包序号后调用，暂停时也要唤醒等待空间的处理线程。
+    void discard_stale_audio();
     void close();
     [[nodiscard]] bool finished();
 
