@@ -152,9 +152,17 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         def seek(target):
             player.SetPosition(track, target * 1_000_000 // FPS)
 
+        # 包含单步和恢复播放，避免把出画后主解码器的追赶漏掉。
+        cpu_start = bench["cpu_seconds"](process)
+        # 末尾两秒留给恢复播放。固定步长从随机起点循环，随机模式每十次连发五个目标。
+        limit = FRAMES - 2 * FPS
+        if args.stride_frames:
+            origin = order.randrange(limit)
         for index in range(1, args.seeks + 1):
-            # 末尾两秒留给恢复播放，每十次有一次连发五个目标，只认最后一个。
-            targets = [order.randrange(FRAMES - 2 * FPS) for _ in range(5 if index % 10 == 0 else 1)]
+            if args.stride_frames:
+                targets = [(origin + (index - 1) * args.stride_frames) % limit]
+            else:
+                targets = [order.randrange(limit) for _ in range(5 if index % 10 == 0 else 1)]
             target = targets[-1]
             row["targets"].append(target)
             # 超时也保留该目标的位置，防止后续耗时和帧号错位。
@@ -213,6 +221,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             row["settled"] = dict(ms=args.settle_ms, threads=process.num_threads(),
                                   rss_mib=round(process.memory_info().rss / 2**20, 1),
                                   vram_mib=memory.used_mib(app.pid))
+        row["sequence_cpu_ms"] = round((bench["cpu_seconds"](process) - cpu_start) * 1000)
         dbus.Interface(obj, bench["ROOT"]).Quit()
         check(app.wait(timeout=5) == 0, "退出失败")
     row["faults"] = faults(log)
@@ -235,17 +244,19 @@ def run(args):
     clips = {}
     for kind in args.clips:
         clips[kind] = root / f"{kind}.mkv"
-        fixture(clips[kind], FPS, 2160, h264=True, key_seconds=2, b_frames=kind == "bframes")
+        fixture(clips[kind], FPS, 2160, h264=True, key_seconds=args.key_seconds, b_frames=kind == "bframes")
     bus, screen, memory = dbus.SessionBus(), display.Display(), GraphicsMemory()
     passed = True
     with bench["window_manager"](root, nvidia=not args.xvfb):
         sleep(.8)
         for trial in range(1, args.rounds + 1):
+            players = args.players if trial % 2 else args.players[::-1]
             for kind in args.clips:
-                for number, exe in enumerate(args.players):
+                for number, exe in enumerate(players):
                     folder = root / f"{trial}-{kind}-{number}"
                     folder.mkdir(mode=0o700)
-                    row = dict(player=str(exe), clip=kind, trial=trial, seed=args.seed, passed=False)
+                    row = dict(player=str(exe), clip=kind, trial=trial, seed=args.seed,
+                               key_seconds=args.key_seconds, stride_frames=args.stride_frames, passed=False)
                     try:
                         with limited_memory(args.free_mib) as row["free_mib"]:
                             measure(row, folder, exe, clips[kind], bus, screen, memory, args)
@@ -260,9 +271,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("players", type=Path, nargs="+", help="要对照的 VideoPlayer，每轮依次运行")
     parser.add_argument("--clips", choices=("plain", "bframes"), nargs="+", default=["plain", "bframes"])
+    parser.add_argument("--key-seconds", type=int, choices=(1, 2), default=2, help="样片的关键帧间隔，单位为秒")
+    parser.add_argument("--stride-frames", type=int, default=0, help="连续向前定位的帧间隔，0 表示随机定位")
     parser.add_argument("--profile", action="store_true", help="记录解码追赶、精确预览、显存等待和纹理上传耗时")
     parser.add_argument("--seeks", type=int, default=100)
-    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--rounds", type=int, default=1, help="对照轮数，偶数轮反转播放器顺序")
     parser.add_argument("--play", type=float, default=1.3, help="定位前连续播放并采样的秒数")
     parser.add_argument("--settle-ms", type=int, default=0, help="定位结束后保持暂停，等待指定毫秒数再测驻留内存、显存和线程")
     parser.add_argument("--free-mib", type=int, default=0, help="每次启动前占用显存，只留下指定的空闲量，0 表示不限制")
@@ -271,6 +284,8 @@ if __name__ == "__main__":
                         help="当前用户不能打开 DRM 设备时改用 Xvfb，播放器启动命令须自行接入 NVIDIA OpenGL")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not 0 <= args.stride_frames < FRAMES - 2 * FPS:
+        parser.error("步长必须非负且小于可定位的帧数")
     if args.settle_ms < 0:
         parser.error("暂停等待毫秒数不能为负数")
     if args.seeks < 1 or args.rounds < 1 or args.free_mib < 0 or not 0 < args.play <= 7:
