@@ -22,6 +22,8 @@ constexpr double k_max_overlap_seconds = 1.0;
 // 界面以 int 秒表示时间，更大的值只会来自损坏的文件。
 constexpr double k_max_media_seconds = std::numeric_limits<int>::max();
 
+class seek_preview;
+
 class media_packet
 {
    public:
@@ -36,15 +38,18 @@ class media_packet
         avcodec_parameters_free(&codec_par_);
     }
 
-    static std::shared_ptr<media_packet> create_flush(std::optional<double> seek_target = std::nullopt, double audio_shift = 0.0)
+    static std::shared_ptr<media_packet> create_flush(std::optional<double> seek_target = std::nullopt, double audio_shift = 0.0,
+                                                       std::shared_ptr<seek_preview> preview = {})
     {
         auto pkt = std::make_shared<media_packet>();
         pkt->flush_ = true;
         pkt->seek_target_ = seek_target;
         pkt->audio_shift_ = audio_shift;
+        pkt->preview_ = std::move(preview);
         return pkt;
     }
 
+    [[nodiscard]] std::shared_ptr<seek_preview> take_preview() { return std::move(preview_); }
     [[nodiscard]] bool flush() const { return flush_; }
     [[nodiscard]] std::optional<double> seek_target() const { return seek_target_; }
     // 声音包的时间戳已推后的秒数。
@@ -68,6 +73,7 @@ class media_packet
     [[nodiscard]] int serial() const { return serial_; }
 
    private:
+    std::shared_ptr<seek_preview> preview_;
     bool flush_ = false;
     std::optional<double> seek_target_;
     double audio_shift_ = 0.0;

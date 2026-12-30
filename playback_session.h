@@ -90,7 +90,7 @@ class playback_session : public QObject
     void step_forward();
     // 紧挨当前画面之前的时刻，跳转尚未完成时为空。
     [[nodiscard]] std::optional<double> previous_frame_position() const;
-    void seek(double target);
+    void seek(double target, std::shared_ptr<seek_preview> preview = {});
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
     void select_audio(int stream_index) { demuxer_.select_audio(stream_index); }
     // 声音相对画面推后的秒数，负数为提前，同样在跳转后生效。

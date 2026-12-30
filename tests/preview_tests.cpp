@@ -187,35 +187,57 @@ void preview_tests::exact_frame_and_cancellation()
                                "3",
                                clip});
     thumbnail_reader reader({clip.toStdString(), 0, 0, {0, 1}}, {200, 200});
-    QList<std::shared_ptr<media_frame>> frames;
-    connect(&reader, &thumbnail_reader::exact_ready, &reader, [&](auto frame) { frames.append(frame); });
-    reader.request_exact(0.5);
-    reader.request_exact(1.25);
-    QTRY_COMPARE(frames.size(), 1);
-    QCOMPARE(frames.first()->timestamp(), 1250);
-    const AVFrame *frame = frames.first()->raw();
-    QCOMPARE(frame->width, 3840);
-    QVERIFY(frame->data[0][0] > 220);
+    const auto request = [&](double seconds)
+    {
+        auto frames = std::make_shared<seek_preview>();
+        reader.request_exact(seconds, frames);
+        return frames;
+    };
+    const auto superseded = request(0.5);
+    auto frames = request(1.25);
+    const auto next = [&]()
+    {
+        std::shared_ptr<media_frame> picture;
+        QDeadlineTimer deadline(3000);
+        while (!(picture = frames->take()) && !deadline.hasExpired())
+        {
+            QTest::qWait(5);
+        }
+        return picture;
+    };
+    auto picture = next();
+    QVERIFY(picture);
+    QCOMPARE(picture->timestamp(), 1250);
+    QCOMPARE(picture->raw()->width, 3840);
+    QVERIFY(picture->raw()->data[0][0] > 220);
+    QVERIFY(!superseded->take());
 
-    frames.clear();
-    reader.request_exact(1.75);
-    QTRY_COMPARE(frames.size(), 1);
-    QCOMPARE(frames.first()->timestamp(), 1750);
-    QVERIFY(frames.first()->raw()->data[0][0] > 220);
+    frames = request(0.5);
+    for (int pts = 500; pts <= 1750; pts += 250)
+    {
+        picture = next();
+        QVERIFY(picture);
+        QCOMPARE(picture->timestamp(), pts);
+        const int luma = picture->raw()->data[0][0];
+        QVERIFY(pts < 1000 ? luma < 30 : luma > 220);
+    }
+    frames = request(1.75);
+    picture = next();
+    QVERIFY(picture);
+    QCOMPARE(picture->timestamp(), 1750);
+    QVERIFY(picture->raw()->data[0][0] > 220);
 
-    frames.clear();
-    reader.request_exact(0.5);
+    frames = request(0.5);
     QTest::qSleep(250);
     reader.cancel_exact();
-    QTest::qWait(150);
-    QVERIFY(frames.isEmpty());
-    reader.request_exact(1.125);
+    QVERIFY(!frames->take());
+    frames = request(1.125);
     QTest::qWait(250);
-    QVERIFY(frames.isEmpty());
+    QVERIFY(!frames->take());
 
     QSignalSpy ready(&reader, &thumbnail_reader::ready);
     reader.request(1.25);
-    reader.request_exact(1.25);
+    frames = request(1.25);
     reader.cancel_exact();
     QTRY_COMPARE(ready.size(), 1);
     QVERIFY(ready.first().first().value<QImage>().pixelColor(50, 50).red() < 30);

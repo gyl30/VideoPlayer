@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include "video_scaler.h"
+#include "seek_preview.h"
 
 extern "C"
 {
@@ -39,12 +40,11 @@ class thumbnail_reader : public QObject
     // 来不及处理的旧请求会被新请求取代，首次请求时才打开文件。
     void request(double seconds);
     [[nodiscard]] static bool supports_exact(const AVCodecParameters *par);
-    void request_exact(double seconds);
+    void request_exact(double seconds, std::shared_ptr<seek_preview> preview);
     void cancel_exact();
 
    signals:
     void ready(const QImage &image);
-    void exact_ready(std::shared_ptr<media_frame> frame);
 
    private:
     struct request_slot
@@ -57,7 +57,7 @@ class thumbnail_reader : public QObject
     [[nodiscard]] bool superseded() const { return stopped_.load() || processing_ != active_->serial.load(); }
     [[nodiscard]] bool open();
     [[nodiscard]] QImage read(double seconds);
-    [[nodiscard]] std::shared_ptr<media_frame> read_exact(double seconds);
+    void read_exact(double seconds, seek_preview &preview);
     [[nodiscard]] bool read_keyframe(AVPacket *packet) const;
     [[nodiscard]] QImage decode(const AVPacket *packet);
     [[nodiscard]] QImage render(const AVFrame *frame);
@@ -70,6 +70,7 @@ class thumbnail_reader : public QObject
     std::condition_variable condition_;
     request_slot thumbnail_;
     request_slot exact_;
+    std::shared_ptr<seek_preview> preview_;
     std::atomic<bool> stopped_{false};
     // 以下仅后台线程使用。
     request_slot *active_ = nullptr;

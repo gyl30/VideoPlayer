@@ -215,11 +215,12 @@ AVRational demuxer::sample_aspect_ratio(int stream_index) const
     return fmt_ctx_->streams[stream_index]->sample_aspect_ratio;
 }
 
-void demuxer::seek(double seconds)
+void demuxer::seek(double seconds, std::shared_ptr<seek_preview> preview)
 {
     std::lock_guard<std::mutex> lock(seek_mutex_);
     LOG_INFO("demuxer seek requested to {}", seconds);
     eof_reached_.store(false);
+    preview_ = std::move(preview);
     seek_req_.store(seconds);
     seek_changed_.notify_one();
     for (auto *queue : {video_queue_, audio_queue_})
@@ -429,7 +430,8 @@ void demuxer::run()
                     {
                         continue;
                     }
-                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt, audio_shift_);
+                    auto pkt = media_packet::create_flush(ret >= 0 ? std::optional<double>(target) : std::nullopt, audio_shift_,
+                                                          queue == video_queue_ && ret >= 0 ? std::move(preview_) : nullptr);
                     pkt->set_serial(queue->serial());
                     // 连续跳转会清掉尚未处理的清空包，所以换过流之后每次都附带解码参数。
                     if (queue == audio_queue_ && audio_switched_ && !pkt->set_stream(stream(audio_index_)))

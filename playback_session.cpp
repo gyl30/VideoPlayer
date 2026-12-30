@@ -405,7 +405,7 @@ std::optional<double> playback_session::previous_frame_position() const
     return std::max(0.0, *start - margin);
 }
 
-void playback_session::seek(double target)
+void playback_session::seek(double target, std::shared_ptr<seek_preview> preview)
 {
     buffered_target_ = audio_backend_ == nullptr && sync_thread_ != nullptr ? sync_thread_->try_seek_buffered(target) : std::nullopt;
     if (buffered_target_)
@@ -418,7 +418,7 @@ void playback_session::seek(double target)
     {
         audio_backend_->flush();
     }
-    demuxer_.seek(target);
+    demuxer_.seek(target, std::move(preview));
     pending_seek_serial_ = video_packets_.serial();
     // 停在目标处，由跳转后最先输出的音频或画面重新驱动。
     clock_.set(target, -1);

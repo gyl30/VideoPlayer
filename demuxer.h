@@ -31,7 +31,7 @@ class demuxer
    public:
     bool open(const std::string &url, safe_queue<std::shared_ptr<media_packet>> *v_q, 
               safe_queue<std::shared_ptr<media_packet>> *a_q);
-    void seek(double seconds);
+    void seek(double seconds, std::shared_ptr<seek_preview> preview = {});
 
     void stop();
     void run();
@@ -93,6 +93,7 @@ class demuxer
     std::deque<std::shared_ptr<media_packet>> probed_packets_;
     std::atomic<double> seek_req_{-1.0};
     std::mutex seek_mutex_;
+    std::shared_ptr<seek_preview> preview_;
     std::condition_variable seek_changed_;
 
     std::atomic<bool> abort_{false};

@@ -28,6 +28,7 @@ thumbnail_reader::~thumbnail_reader()
         const std::lock_guard<std::mutex> lock(mutex_);
         stopped_.store(true);
     }
+    cancel_exact();
     condition_.notify_all();
     if (thread_.joinable())
     {
@@ -39,11 +40,24 @@ thumbnail_reader::~thumbnail_reader()
 
 void thumbnail_reader::request(double seconds) { submit(thumbnail_, seconds); }
 
-void thumbnail_reader::request_exact(double seconds) { submit(exact_, seconds); }
+void thumbnail_reader::request_exact(double seconds, std::shared_ptr<seek_preview> preview)
+{
+    cancel_exact();
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        preview_ = std::move(preview);
+    }
+    submit(exact_, seconds);
+}
 
 void thumbnail_reader::cancel_exact()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
+    if (preview_)
+    {
+        preview_->close();
+        preview_.reset();
+    }
     exact_.pending.reset();
     ++exact_.serial;
     condition_.notify_one();
@@ -82,29 +96,24 @@ void thumbnail_reader::run()
         const double seconds = *active_->pending;
         active_->pending.reset();
         processing_ = active_->serial.load();
-        const bool exact = active_ == &exact_;
-        lock.unlock();
-
-        const auto frame = exact ? read_exact(seconds) : nullptr;
-        const QImage image = exact ? QImage{} : read(seconds);
-        if ((frame || !image.isNull()) && !superseded())
+        if (active_ == &exact_)
         {
-            QMetaObject::invokeMethod(this,
-                                      [this, slot = active_, request = processing_, image, frame]()
-                                      {
-                                          if (request != slot->serial.load())
-                                          {
-                                              return;
-                                          }
-                                          if (frame)
-                                          {
-                                              emit exact_ready(frame);
-                                          }
-                                          else
-                                          {
-                                              emit ready(image);
-                                          }
-                                      });
+            auto preview = preview_;
+            lock.unlock();
+            read_exact(seconds, *preview);
+            continue;
+        }
+        lock.unlock();
+        const QImage image = read(seconds);
+        if (!image.isNull() && !superseded())
+        {
+            QMetaObject::invokeMethod(this, [this, request = processing_, image]()
+            {
+                if (request == thumbnail_.serial.load())
+                {
+                    emit ready(image);
+                }
+            });
         }
     }
 }
@@ -115,19 +124,19 @@ bool thumbnail_reader::supports_exact(const AVCodecParameters *par)
            par->height > 0 && par->height <= 2160 && par->width * par->height >= 3840 * 2160;
 }
 
-std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
+void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
 {
     const AVStream *stream = format_->streams[source_.stream_index];
     const auto *par = stream->codecpar;
     if (!supports_exact(par) || !(seconds >= 0.0 && seconds <= k_max_media_seconds))
     {
-        return {};
+        return;
     }
     const int64_t offset = format_->start_time == AV_NOPTS_VALUE ? 0 : av_rescale_q(format_->start_time, AV_TIME_BASE_Q, stream->time_base);
     const int64_t target = av_rescale_q(static_cast<int64_t>(seconds * AV_TIME_BASE), AV_TIME_BASE_Q, stream->time_base);
     if (target < 0 || offset > INT64_MAX - target || av_seek_frame(format_, source_.stream_index, offset + target, AVSEEK_FLAG_BACKWARD) < 0)
     {
-        return {};
+        return;
     }
 
     const int64_t target_pts = offset + target;
@@ -135,7 +144,7 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
     DEFER(avcodec_free_context(&decoder););
     if (!decoder || avcodec_parameters_to_context(decoder, par) < 0)
     {
-        return {};
+        return;
     }
     decoder->thread_count = k_decoder_threads;
     decoder->max_pixels = 4096 * 2304;
@@ -145,45 +154,45 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
     media_frame frame;
     AVPacket *packet = input.raw();
     AVFrame *raw = frame.raw();
-    constexpr int k_max_video_packets = 120;
+    constexpr int k_max_preroll_packets = 128;
+    constexpr int k_max_preview_packets = 180;
     int video_packets = 0;
-    bool drain = false;
-    for (int count = 0; raw && packet && count < k_max_skipped_packets && !superseded(); ++count)
+    int64_t last = AV_NOPTS_VALUE;
+    for (int count = 0; raw && packet && count < k_max_skipped_packets && !superseded() && !preview.closed(); ++count)
     {
         av_packet_unref(packet);
-        const int result = drain ? AVERROR_EOF : av_read_frame(format_, packet);
+        const int result = av_read_frame(format_, packet);
         if (result >= 0)
         {
             if (packet->stream_index != source_.stream_index || (video_packets == 0 && !(packet->flags & AV_PKT_FLAG_KEY)))
             {
                 continue;
             }
-            if (++video_packets > k_max_video_packets || (packet->flags & AV_PKT_FLAG_CORRUPT))
+            if (++video_packets > (last == AV_NOPTS_VALUE ? k_max_preroll_packets : k_max_preview_packets) || (packet->flags & AV_PKT_FLAG_CORRUPT))
             {
-                return {};
+                return;
             }
             if (video_packets == 1 && !distant_keyframe(stream, packet->pts, target_pts))
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (condition_.wait_for(lock, std::chrono::milliseconds(60), [this] { return superseded(); }))
                 {
-                    return {};
+                    return;
                 }
             }
             if (video_packets == 1 && avcodec_open2(decoder, codec_->codec, nullptr) < 0)
             {
-                return {};
+                return;
             }
-            drain = packet->pts == target_pts;
-            decoder->skip_frame = drain || packet->pts == AV_NOPTS_VALUE ? AVDISCARD_DEFAULT : AVDISCARD_NONREF;
+            decoder->skip_frame = packet->pts != AV_NOPTS_VALUE && packet->pts < target_pts ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
         }
         else if (result != AVERROR_EOF || video_packets == 0)
         {
-            return {};
+            return;
         }
         if (avcodec_send_packet(decoder, result == AVERROR_EOF ? nullptr : packet) < 0)
         {
-            return {};
+            return;
         }
         while (!superseded())
         {
@@ -192,19 +201,27 @@ std::shared_ptr<media_frame> thumbnail_reader::read_exact(double seconds)
             {
                 break;
             }
-            if (status < 0 || raw->pts == AV_NOPTS_VALUE || raw->pts > target_pts || raw->decode_error_flags != 0 ||
+            if (status < 0 || raw->pts == AV_NOPTS_VALUE || raw->decode_error_flags != 0 ||
                 (raw->flags & AV_FRAME_FLAG_CORRUPT) || raw->format != AV_PIX_FMT_YUV420P || deinterlacer::is_interlaced(raw))
             {
-                return {};
+                return;
             }
-            if (raw->pts == target_pts)
+            if (last == AV_NOPTS_VALUE && raw->pts < target_pts)
             {
-                frame.set_timestamp(target);
-                return scaler_.to_display_frame(raw);
+                continue;
+            }
+            if ((last == AV_NOPTS_VALUE && raw->pts != target_pts) || raw->pts <= last)
+            {
+                return;
+            }
+            last = raw->pts;
+            frame.set_timestamp(av_sat_sub64(last, offset));
+            if (!preview.publish(scaler_.to_display_frame(raw)))
+            {
+                return;
             }
         }
     }
-    return {};
 }
 
 bool thumbnail_reader::open()

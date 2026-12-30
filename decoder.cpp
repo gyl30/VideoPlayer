@@ -1,4 +1,5 @@
 #include "decoder.h"
+#include "seek_preview.h"
 #include "h264_packet.h"
 #include "log.h"
 #include <algorithm>
@@ -470,6 +471,8 @@ void decoder::run()
     int current_serial = 0;
     int64_t discard_until = AV_NOPTS_VALUE;
     int64_t latest_preroll_pts = AV_NOPTS_VALUE;
+    std::shared_ptr<seek_preview> preview;
+    bool preview_sent = false;
     // 目标之前的最后一帧视频：它在目标时刻仍在显示，片尾之后也只有它可用。
     std::shared_ptr<media_frame> held_frame;
 
@@ -522,6 +525,8 @@ void decoder::run()
             {
                 begin_flush();
             }
+            preview = pkt->take_preview();
+            preview_sent = false;
             discard_until = discard_target(pkt->seek_target());
             latest_preroll_pts = AV_NOPTS_VALUE;
             audio_shift_ = discard_until != AV_NOPTS_VALUE ? static_cast<int64_t>(pkt->audio_shift() / av_q2d(time_base_)) : 0;
@@ -630,10 +635,26 @@ void decoder::run()
                 continue;
             }
 
+            if (preview && frame->timestamp() != AV_NOPTS_VALUE && frame->timestamp() < discard_until && frame_queue_ && !frame_queue_->full())
+            {
+                auto early = preview->take();
+                if (early && (preview_sent ? early->timestamp() > discard_until : early->timestamp() == discard_until))
+                {
+                    held_frame.reset();
+                    discard_until = early->timestamp();
+                    reached_serial_.store(current_serial);
+                    if (!preview_sent)
+                    {
+                        LOG_INFO("presenting seek preview at {}", discard_until);
+                    }
+                    preview_sent = true;
+                    enqueue(early);
+                }
+            }
             if (discard_until != AV_NOPTS_VALUE && precedes_target(*frame, discard_until))
             {
                 frame_emitted_for_packet = true;
-                if (video_decoder_)
+                if (video_decoder_ && !preview_sent)
                 {
                     held_frame = frame;
                 }
@@ -642,14 +663,24 @@ void decoder::run()
 
             if (discard_until != AV_NOPTS_VALUE)
             {
+                if (preview)
+                {
+                    preview->close();
+                    preview.reset();
+                }
                 reached_serial_.store(current_serial);
                 wait_for_video(current_serial);
-                if (frame->timestamp() == discard_until)
+                const bool exact = frame->timestamp() == discard_until;
+                if (exact)
                 {
                     held_frame.reset();
                 }
                 push_held_frame();
                 discard_until = AV_NOPTS_VALUE;
+                if (preview_sent && exact)
+                {
+                    continue;
+                }
             }
 
             if (using_hw_decode_ && frame->raw()->format == hw_pix_fmt_)
