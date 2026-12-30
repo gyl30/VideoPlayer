@@ -3,6 +3,7 @@ use gst::{ElementFactory, ElementFactoryType as Type, glib::ValueArray, prelude:
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Decode {
     PreferHardware,
+    Ffmpeg,
     Software,
     Preview,
     Timeline,

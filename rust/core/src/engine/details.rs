@@ -143,6 +143,12 @@ impl Session {
         else {
             return;
         };
+        self.details.set_color(&info);
+    }
+}
+
+impl Details {
+    pub(super) fn set_color(&mut self, info: &gst_video::VideoInfo) {
         let color = info.colorimetry();
         let matrix = match color.matrix() {
             gst_video::VideoColorMatrix::Bt709 => "BT.709",
@@ -159,7 +165,7 @@ impl Session {
             gst_video::VideoFormat::I420 => "yuv420p".to_owned(),
             format => format.to_str().to_ascii_lowercase(),
         };
-        self.details.color = [matrix, range, &pixel]
+        self.color = [matrix, range, &pixel]
             .into_iter()
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>()

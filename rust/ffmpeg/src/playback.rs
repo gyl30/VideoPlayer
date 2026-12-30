@@ -17,6 +17,7 @@ pub struct Playback {
     pub video: Video,
     pub audio: Option<Audio>,
     pub duration: u64,
+    pub container: String,
 }
 
 impl Playback {
@@ -45,9 +46,17 @@ impl Playback {
         } else {
             None
         };
+        let format = source.input.format();
+        let container = match format.name() {
+            "matroska,webm" => "Matroska",
+            "mov,mp4,m4a,3gp,3g2,mj2" => "QuickTime",
+            name => name,
+        }
+        .to_owned();
         let video = Video::open(source)?;
         Ok(Self {
             video,
+            container,
             audio,
             duration: duration as u64 * 1000,
         })

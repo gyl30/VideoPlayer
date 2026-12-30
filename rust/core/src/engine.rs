@@ -2,6 +2,7 @@ mod audio;
 mod capture;
 mod decoder;
 mod details;
+mod ffmpeg;
 #[cfg(feature = "gl-memory")]
 pub(crate) mod gl;
 mod overlay;
@@ -173,6 +174,7 @@ impl Picture {
 
 #[derive(Default)]
 pub struct Options {
+    pub ffmpeg: bool,
     #[cfg(feature = "gl-memory")]
     pub gl: Option<gl::GlShare>,
     pub audio_only: bool,
@@ -194,6 +196,7 @@ struct Tracks {
 }
 
 pub struct Session {
+    route: ffmpeg::Route,
     pipeline: gst::Element,
     bus: gst::Bus,
     sink: gst_app::AppSink,
@@ -324,6 +327,8 @@ impl Session {
             Decode::Preview
         } else if lib.hardware {
             Decode::PreferHardware
+        } else if opts.ffmpeg && sub.is_none() {
+            Decode::Ffmpeg
         } else {
             Decode::Software
         };
@@ -393,7 +398,13 @@ impl Session {
             audio::Gain::attach(&pipeline)
         };
         let bus = pipeline.bus().context("缺少消息总线")?;
+        let route = if decode == Decode::Ffmpeg {
+            ffmpeg::Route::probe(&path)
+        } else {
+            ffmpeg::Route::System
+        };
         let mut s = Self {
+            route,
             pipeline,
             bus,
             sink,
@@ -436,6 +447,7 @@ impl Session {
     ) -> Result<()> {
         let suburi = track.as_ref().map(|s| uri(s.path())).transpose()?;
         let media = uri(&self.path)?;
+        self.route = ffmpeg::Route::System;
         // playbin 在下次装载媒体时读取 suburi。先清空旧管道消息，再恢复同一会话。
         self.pipeline.set_state(gst::State::Null)?;
         self.pipeline.set_property("uri", media);
@@ -452,10 +464,11 @@ impl Session {
     }
 
     pub fn retry_software(&mut self, lib: &Library, opts: &Options) -> Result<bool> {
-        if self.decode != Decode::PreferHardware {
+        if self.decode != Decode::PreferHardware && !self.using_ffmpeg() {
             return Ok(false);
         }
         let tracks = self.ready.then(|| self.requested_tracks());
+        self.route.cancel();
         self.pipeline.set_state(gst::State::Null)?;
         *self = Self::start(
             self.path.clone(),
@@ -493,6 +506,10 @@ impl Session {
         if !paused {
             self.timeline.cancel();
         }
+        if self.route.opening() {
+            self.paused = paused;
+            return Ok(());
+        }
         self.pipeline.set_state(if paused {
             gst::State::Paused
         } else {
@@ -524,15 +541,26 @@ impl Session {
     pub fn seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.timeline.cancel();
         let t = self.bounded_target(target);
-        let ns = ClockTime::from_nseconds((t * 1e9) as u64);
-        self.pipeline.seek(
+        // 容器时长以微秒提供，拖动后的分数可能恰落在半微秒处。
+        // 定位事件和两条读取器统一使用同一个舍入后的时间。
+        let ns = if self.using_ffmpeg() {
+            ClockTime::from_useconds((t * 1e6).round() as u64)
+        } else {
+            ClockTime::from_nseconds((t * 1e9) as u64)
+        };
+        let event = gst::event::Seek::new(
             speed,
             gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
             gst::SeekType::Set,
             ns,
             gst::SeekType::None,
             ClockTime::NONE,
-        )?;
+        );
+        if self.using_ffmpeg() {
+            ffmpeg::seek(&self.pipeline, event)?;
+        } else {
+            ensure!(self.pipeline.send_event(event), "无法跳转到指定位置");
+        }
         self.shown_start = None;
         self.position = t;
         Ok(())
@@ -628,7 +656,16 @@ impl Session {
         }
         self.apply_tracks();
     }
+    pub fn using_ffmpeg(&self) -> bool {
+        self.route.playing()
+    }
     pub fn poll(&mut self) -> Option<Event> {
+        if let Err(e) = self.prepare_input() {
+            return Some(Event::Error {
+                message: e.to_string(),
+                hardware: false,
+            });
+        }
         if let Some(t) = self.timeline.poll()
             && let Err(e) = self.request_seek(t, self.step_speed)
         {
@@ -672,7 +709,11 @@ impl Session {
                     }
                 }
                 MessageView::AsyncDone(..) if !self.ready => {
-                    self.decoder_details();
+                    if !self.using_ffmpeg() {
+                        self.decoder_details();
+                    } else if std::env::var_os("VP_VIDEO_TRACE").is_some() {
+                        eprintln!("FFmpeg playback {}", self.details.video);
+                    }
                     self.audio_details(self.selected("audio"));
                     self.ready = true;
                     self.update_position();
@@ -790,6 +831,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.route.cancel();
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }

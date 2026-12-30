@@ -91,7 +91,8 @@ impl Player {
         )
     }
 
-    fn from_args(id: &'static str, opts: Options) -> Self {
+    fn from_args(id: &'static str, mut opts: Options) -> Self {
+        opts.ffmpeg = std::env::var("VP_PLAYBACK").as_deref() == Ok("ffmpeg");
         let dir = directories::ProjectDirs::from("org", "gyl30", &format!("VideoPlayer-{id}"))
             .expect("无法确定配置目录")
             .config_dir()
@@ -569,14 +570,19 @@ impl Player {
                 message: e,
                 hardware,
             } => {
-                if hardware {
+                if hardware || s.using_ffmpeg() {
+                    eprintln!("解码器回退 {e}");
                     let restore = s.ready.then_some(s.position);
                     match s.retry_software(&self.lib, &self.opts) {
                         Ok(true) => {
                             if let Some(position) = restore {
                                 self.start_at = StartFrom::Restore(position);
                             }
-                            self.toast("硬件解码失败，正在改用软件解码");
+                            self.toast(if hardware {
+                                "硬件解码失败，正在改用软件解码"
+                            } else {
+                                "FFmpeg 播放失败，正在改用系统管道"
+                            });
                             return;
                         }
                         Err(error) => eprintln!("软件解码重试失败  {error}"),

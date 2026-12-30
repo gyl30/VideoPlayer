@@ -1987,3 +1987,126 @@ fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
     player.stop();
     assert!(held.planes()[1].data[0] < 110 && held.planes()[2].data[0] > 220);
 }
+
+#[test]
+fn ffmpeg_playback_seeks_both_streams_and_retries_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("同步.webm");
+    fixture(
+        &path,
+        "webmmux name=m ! filesink name=file \
+        videotestsrc num-buffers=120 pattern=blink ! video/x-raw,format=I420,width=160,height=90,framerate=10/1 ! vp8enc deadline=1 keyframe-max-dist=10 ! queue ! m. \
+        audiotestsrc num-buffers=120 samplesperbuffer=4800 ! audio/x-raw,rate=48000,channels=1 ! vorbisenc ! queue ! m.",
+    );
+    let mut p = Player::with_options(
+        "ffmpeg",
+        dir.path().into(),
+        vec![path],
+        Options {
+            ffmpeg: true,
+            yuv: true,
+            ..Default::default()
+        },
+    );
+    p.dispatch(Action::Pause);
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .is_some_and(|s| s.ready && s.picture.is_some())
+    });
+    let s = p.session.as_ref().unwrap();
+    assert!(s.using_ffmpeg() && s.paused);
+    assert_eq!(s.audio_count(), 1);
+    assert_eq!(s.details.rate, Some(48000));
+    assert_eq!(s.details.video, "VP8");
+    assert_eq!(s.details.container, "Matroska");
+    assert_eq!(s.details.decoder, "FFmpeg 软件解码");
+    assert!(s.details.color.ends_with("yuv420p"));
+    assert!(p.take_yuv_frame().is_some());
+    for (t, white) in [
+        (3.15, true),
+        (4.25, false),
+        (0.25, false),
+        (0.999999, true),
+        (1., false),
+    ] {
+        p.seek(t);
+        wait_for(&mut p, |p| {
+            p.session.as_ref().unwrap().shown_start.is_some()
+        });
+        let s = p.session.as_ref().unwrap();
+        assert!(s.using_ffmpeg() && s.paused);
+        assert!(
+            (s.position - t).abs() < 0.002,
+            "目标 {t}，实际 {}",
+            s.position
+        );
+        assert_eq!(s.picture.as_ref().unwrap().bgra[0] > 128, white, "定位 {t}");
+    }
+    p.dispatch(Action::Step(true));
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| t > 1.05)
+    });
+    p.dispatch(Action::Step(false));
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .unwrap()
+            .shown_start
+            .is_some_and(|t| (t - 1.).abs() < 0.002)
+    });
+    p.event(Event::Error {
+        message: "测试解码失败".into(),
+        hardware: false,
+    });
+    wait_for(&mut p, |p| {
+        p.session.as_ref().is_some_and(|s| {
+            s.ready && s.picture.is_some() && s.paused && (s.position - 1.).abs() < 0.01
+        })
+    });
+    let s = p.session.as_mut().unwrap();
+    assert!(!s.using_ffmpeg());
+    assert!(!s.retry_software(&p.lib, &p.opts).unwrap());
+}
+
+#[test]
+fn ffmpeg_route_preserves_chapters_and_external_subtitles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("chapter.mkv");
+    fixture(&file, &RED.replace("webmmux", "matroskamux name=chapters"));
+    let next = tmp.path().join("simple.webm");
+    fixture(&next, RED);
+    let mut p = Player::with_options(
+        "ffmpeg_chapters",
+        tmp.path().into(),
+        vec![file, next],
+        Options {
+            ffmpeg: true,
+            ..Default::default()
+        },
+    );
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .is_some_and(|s| s.ready && !s.chapters.is_empty())
+    });
+    assert!(!p.session.as_ref().unwrap().using_ffmpeg());
+    p.dispatch(Action::Next);
+    wait_for(&mut p, |p| {
+        p.session
+            .as_ref()
+            .is_some_and(|s| s.ready && s.picture.is_some())
+    });
+    assert!(p.session.as_ref().unwrap().using_ffmpeg());
+    let sub = tmp.path().join("external.srt");
+    std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:04,000\nTest\n\n").unwrap();
+    p.reload(Some(sub));
+    wait_for(&mut p, |p| {
+        p.session.as_ref().is_some_and(|s| s.ready && s.has_text())
+    });
+    assert!(!p.session.as_ref().unwrap().using_ffmpeg());
+}
