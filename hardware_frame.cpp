@@ -5,13 +5,7 @@
 #include <QSemaphore>
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <memory>
-
-extern "C"
-{
-#include <libavutil/imgutils.h>
-}
 
 namespace
 {
@@ -159,25 +153,8 @@ void cuda_download_pool::prepare(AVFrame *dst, const AVHWFramesContext &surface,
         return;
     }
 
-    constexpr int k_alignment = 64;
-    const int bytes = av_image_get_buffer_size(AV_PIX_FMT_NV12, surface.width, surface.height, k_alignment);
-    if (bytes <= 0 || bytes > std::numeric_limits<int>::max() - AV_INPUT_BUFFER_PADDING_SIZE)
+    if (!buffers_.acquire(dst, AV_PIX_FMT_NV12, surface.width, surface.height))
     {
-        return;
-    }
-    if (pool_ == nullptr || bytes_ != bytes)
-    {
-        reset();
-        pool_ = av_buffer_pool_init(bytes + AV_INPUT_BUFFER_PADDING_SIZE, nullptr);
-        bytes_ = bytes;
-    }
-    if (pool_ == nullptr || (dst->buf[0] = av_buffer_pool_get(pool_)) == nullptr)
-    {
-        return;
-    }
-    if (av_image_fill_arrays(dst->data, dst->linesize, dst->buf[0]->data, AV_PIX_FMT_NV12, surface.width, surface.height, k_alignment) < 0)
-    {
-        av_frame_unref(dst);
         return;
     }
     dst->format = AV_PIX_FMT_NV12;

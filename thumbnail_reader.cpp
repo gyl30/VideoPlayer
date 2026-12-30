@@ -16,6 +16,30 @@ constexpr auto k_decoder_idle = std::chrono::milliseconds(400);
 // 没有索引的文件可能落在离关键帧很远处，不值得为小图一直读下去。
 constexpr int k_max_skipped_packets = 2000;
 
+int get_preview_buffer(AVCodecContext *context, AVFrame *frame, int flags)
+{
+    int width = frame->width;
+    int height = frame->height;
+    if (frame->format != AV_PIX_FMT_YUV420P || width <= 0 || height <= 0 || width > 4096 || height > 2304)
+    {
+        return avcodec_default_get_buffer2(context, frame, flags);
+    }
+
+    int alignment[AV_NUM_DATA_POINTERS]{};
+    avcodec_align_dimensions2(context, &width, &height, alignment);
+    for (int plane = 0; plane < 3; ++plane)
+    {
+        if (alignment[plane] > 0 && image_buffer_pool::alignment % alignment[plane])
+        {
+            return avcodec_default_get_buffer2(context, frame, flags);
+        }
+    }
+    // 4:2:0 的色度行宽减半后也要对齐，保持亮度步长恰为色度的两倍。
+    width = FFALIGN(width, 2 * image_buffer_pool::alignment);
+    auto &buffers = *static_cast<image_buffer_pool *>(context->opaque);
+    return buffers.acquire(frame, AV_PIX_FMT_YUV420P, width, height) ? 0 : AVERROR(ENOMEM);
+}
+
 bool can_continue(AVStream *stream, int64_t previous, int64_t target)
 {
     if (previous == AV_NOPTS_VALUE || target <= previous)
@@ -45,7 +69,7 @@ thumbnail_reader::~thumbnail_reader()
     {
         thread_.join();
     }
-    avcodec_free_context(&codec_);
+    release_decoder();
     avformat_close_input(&format_);
 }
 
@@ -94,6 +118,13 @@ void thumbnail_reader::submit(request_slot &slot, double seconds, std::shared_pt
     }
 }
 
+void thumbnail_reader::release_decoder()
+{
+    avcodec_free_context(&codec_);
+    exact_buffers_.reset();
+    exact_pts_ = AV_NOPTS_VALUE;
+}
+
 void thumbnail_reader::run()
 {
     if (!open())
@@ -108,8 +139,7 @@ void thumbnail_reader::run()
         if (codec_ && !condition_.wait_for(lock, k_decoder_idle, requested))
         {
             lock.unlock();
-            avcodec_free_context(&codec_);
-            exact_pts_ = AV_NOPTS_VALUE;
+            release_decoder();
             continue;
         }
         condition_.wait(lock, requested);
@@ -129,15 +159,14 @@ void thumbnail_reader::run()
             preview->resume();
             if (exact_pts_ == AV_NOPTS_VALUE)
             {
-                avcodec_free_context(&codec_);
+                release_decoder();
             }
             continue;
         }
         lock.unlock();
         if (exact_pts_ != AV_NOPTS_VALUE)
         {
-            avcodec_free_context(&codec_);
-            exact_pts_ = AV_NOPTS_VALUE;
+            release_decoder();
         }
         const QImage image = read(seconds);
         if (!image.isNull() && !superseded())
@@ -180,6 +209,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
     if (!resume)
     {
         preview.resume();
+        // 随机跳转只丢弃旧的参考关系，保留已归还的画面缓冲。
         avcodec_free_context(&codec_);
         if (av_seek_frame(format_, source_.stream_index, target_pts, AVSEEK_FLAG_BACKWARD) < 0)
         {
@@ -194,6 +224,17 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
         codec_->thread_count = k_decoder_threads;
         codec_->max_pixels = 4096 * 2304;
         codec_->err_recognition = AV_EF_EXPLODE;
+        if (codec->capabilities & AV_CODEC_CAP_DR1)
+        {
+            codec_->opaque = &exact_buffers_;
+            codec_->get_buffer2 = get_preview_buffer;
+#if FF_API_THREAD_SAFE_CALLBACKS
+            QT_WARNING_PUSH
+            QT_WARNING_DISABLE_DEPRECATED
+            codec_->thread_safe_callbacks = 1;
+            QT_WARNING_POP
+#endif
+        }
     }
 
     media_packet input;

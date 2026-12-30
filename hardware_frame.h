@@ -1,6 +1,7 @@
 #ifndef HARDWARE_FRAME_H
 #define HARDWARE_FRAME_H
 
+#include "image_buffer_pool.h"
 #include "media_objects.h"
 
 extern "C"
@@ -18,18 +19,12 @@ void limit_nvdec_surfaces(AVCodecContext *context);
 class cuda_download_pool
 {
    public:
-    cuda_download_pool() = default;
-    ~cuda_download_pool() { reset(); }
-    cuda_download_pool(const cuda_download_pool &) = delete;
-    cuda_download_pool &operator=(const cuda_download_pool &) = delete;
-
     [[nodiscard]] std::shared_ptr<media_frame> download(const AVFrame *src);
-    void reset() { av_buffer_pool_uninit(&pool_); }
+    void reset() { buffers_.reset(); }
     void prepare(AVFrame *dst, const AVHWFramesContext &surface, int width, int height);
 
    private:
-    AVBufferPool *pool_ = nullptr;
-    int bytes_ = 0;
+    image_buffer_pool buffers_;
 };
 
 // 解码器输出的画面占用解码表面，并让跳转前的旧解码器无法释放。复制到单独的显存后两者可立即归还。

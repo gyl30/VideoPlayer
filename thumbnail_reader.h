@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include "image_buffer_pool.h"
 #include "video_scaler.h"
 #include "seek_preview.h"
 
@@ -54,6 +55,7 @@ class thumbnail_reader : public QObject
     };
     void submit(request_slot &slot, double seconds, std::shared_ptr<seek_preview> preview = {});
     void run();
+    void release_decoder();
     [[nodiscard]] bool superseded() const { return stopped_.load() || processing_ != active_->serial.load(); }
     [[nodiscard]] bool open();
     [[nodiscard]] QImage read(double seconds);
@@ -80,6 +82,7 @@ class thumbnail_reader : public QObject
     AVCodecContext *codec_ = nullptr;
     // 有效时 codec_ 和文件读头都停在同一次精确预览的解码序列中。
     int64_t exact_pts_ = AV_NOPTS_VALUE;
+    image_buffer_pool exact_buffers_;
     video_scaler scaler_;
     // 不同目标时间可以落在同一关键帧，图片只按实际占用计费一次。
     QCache<int64_t, int64_t> keyframes_{4096};
