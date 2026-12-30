@@ -504,7 +504,6 @@ void decoder::run()
     int64_t discard_until = AV_NOPTS_VALUE;
     int64_t latest_preroll_pts = AV_NOPTS_VALUE;
     std::shared_ptr<seek_preview> preview;
-    bool preview_sent = false;
     playback_profile preroll_timer;
     // 目标之前的最后一帧视频：它在目标时刻仍在显示，片尾之后也只有它可用。
     std::shared_ptr<media_frame> held_frame;
@@ -524,21 +523,20 @@ void decoder::run()
         return frame_queue_->push(frame);
     };
 
-    const auto deliver_preview = [&]()
+    const auto close_preview = [&]()
     {
-        auto early = preview->take();
-        if (early && (preview_sent ? early->timestamp() > discard_until : early->timestamp() == discard_until))
+        if (!preview)
+        {
+            return false;
+        }
+        preview->close();
+        const bool sent = preview->sent();
+        preview.reset();
+        if (sent)
         {
             held_frame.reset();
-            discard_until = early->timestamp();
-            mark_reached(current_serial);
-            if (!preview_sent)
-            {
-                LOG_INFO("presenting seek preview at {}", discard_until);
-            }
-            preview_sent = true;
-            enqueue(early, true);
         }
+        return sent;
     };
 
     const auto push_held_frame = [&]()
@@ -577,8 +575,8 @@ void decoder::run()
                 begin_flush();
             }
             preroll_timer = playback_profile{};
+            close_preview();
             preview = pkt->take_preview();
-            preview_sent = false;
             discard_until = discard_target(pkt->seek_target());
             latest_preroll_pts = AV_NOPTS_VALUE;
             audio_shift_ = discard_until != AV_NOPTS_VALUE ? static_cast<int64_t>(pkt->audio_shift() / av_q2d(time_base_)) : 0;
@@ -596,7 +594,22 @@ void decoder::run()
                 frame_queue_->push(flush_frame);
                 if (preview && discard_until != AV_NOPTS_VALUE)
                 {
-                    deliver_preview();
+                    preview->on_first(discard_until, [this, serial = current_serial](std::shared_ptr<media_frame> first)
+                    {
+                        if (packet_queue_->serial() != serial || aborted_.load())
+                        {
+                            return false;
+                        }
+                        first->set_serial(serial);
+                        // 暂停队列可能还留着刷新标记，仅首帧允许跟在标记后，无需等待硬解输出。
+                        if (!frame_queue_->push(first, true))
+                        {
+                            return false;
+                        }
+                        mark_reached(serial);
+                        LOG_INFO("presenting seek preview at {}", first->timestamp());
+                        return true;
+                    });
                 }
             }
             continue;
@@ -691,14 +704,18 @@ void decoder::run()
                 continue;
             }
 
-            if (preview && frame->timestamp() != AV_NOPTS_VALUE && frame->timestamp() < discard_until && frame_queue_ && !frame_queue_->full())
+            if (preview && preview->sent() && frame->timestamp() != AV_NOPTS_VALUE && frame->timestamp() < discard_until && !frame_queue_->full())
             {
-                deliver_preview();
+                if (auto next = preview->take(); next && next->timestamp() > discard_until)
+                {
+                    discard_until = next->timestamp();
+                    enqueue(next, true);
+                }
             }
             if (discard_until != AV_NOPTS_VALUE && precedes_target(*frame, discard_until))
             {
                 frame_emitted_for_packet = true;
-                if (video_decoder_ && !preview_sent)
+                if (video_decoder_ && (!preview || !preview->sent()))
                 {
                     held_frame = frame;
                 }
@@ -711,11 +728,7 @@ void decoder::run()
                 {
                     preroll_timer.record("video_catchup");
                 }
-                if (preview)
-                {
-                    preview->close();
-                    preview.reset();
-                }
+                const bool preview_sent = close_preview();
                 mark_reached(current_serial);
                 wait_for_video(current_serial);
                 const bool exact = frame->timestamp() == discard_until;
@@ -772,6 +785,7 @@ void decoder::run()
 
         if (raw_pkt == nullptr && !aborted_.load() && current_serial == packet_queue_->serial())
         {
+            close_preview();
             LOG_INFO("decoder finished draining, waiting for next command name {}", name_);
             if (discard_until != AV_NOPTS_VALUE)
             {
@@ -789,6 +803,7 @@ void decoder::run()
     }
 
 end_loop:
+    close_preview();
     LOG_INFO("decoder loop ending name {}", name_);
     if (frame_queue_ != nullptr)
     {

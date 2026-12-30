@@ -24,6 +24,7 @@ class preview_tests : public QObject
     void queued_preview_is_superseded();
     void thumbnail_after_idle();
     void exact_frame_and_cancellation();
+    void first_frame_handoff();
     void exact_seeks_change_direction();
     void unreadable_file_is_silent();
     void same_second_follows_mouse();
@@ -174,6 +175,53 @@ void preview_tests::thumbnail_after_idle()
     reader.request(15.0);
     QTRY_COMPARE(ready.size(), 3);
     QVERIFY(ready[2].first().value<QImage>().pixelColor(50, 50).blue() > 200);
+}
+
+void preview_tests::first_frame_handoff()
+{
+    auto frame = [](int64_t pts)
+    {
+        auto result = std::make_shared<media_frame>();
+        result->set_timestamp(pts);
+        return result;
+    };
+    QList<qint64> shown;
+    auto present = [&](const std::shared_ptr<media_frame> &picture)
+    {
+        shown.append(picture->timestamp());
+        return true;
+    };
+    for (bool prepared : {true, false})
+    {
+        seek_preview preview;
+        shown.clear();
+        if (prepared)
+        {
+            QVERIFY(preview.publish(frame(20)));
+            QVERIFY(shown.isEmpty());
+        }
+        preview.on_first(20, present);
+        if (!prepared)
+        {
+            QVERIFY(preview.publish(frame(20)));
+        }
+        QVERIFY(preview.publish(frame(21)));
+        QCOMPARE(shown, QList<qint64>{20});
+        auto next = preview.take();
+        QVERIFY(next);
+        QCOMPARE(next->timestamp(), 21);
+        preview.close();
+        QVERIFY(!preview.publish(frame(22)));
+    }
+    shown.clear();
+    seek_preview cancelled;
+    cancelled.on_first(20, present);
+    cancelled.close();
+    QVERIFY(!cancelled.publish(frame(20)));
+    seek_preview wrong;
+    wrong.on_first(20, present);
+    QVERIFY(!wrong.publish(frame(19)));
+    QVERIFY(shown.isEmpty());
 }
 
 void preview_tests::exact_frame_and_cancellation()
