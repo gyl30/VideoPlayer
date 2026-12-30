@@ -1,6 +1,8 @@
 #ifndef DECODER_H
 #define DECODER_H
 
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <atomic>
 #include <optional>
@@ -48,6 +50,7 @@ class decoder
     [[nodiscard]] bool precedes_target(media_frame &frame, int64_t target);
     [[nodiscard]] int64_t bridge_time_break(int64_t timestamp, int64_t target);
     [[nodiscard]] std::shared_ptr<media_frame> output_frame(const std::shared_ptr<media_frame> &frame);
+    void mark_reached(int serial);
     void wait_for_video(int serial) const;
 
    private:
@@ -77,7 +80,9 @@ class decoder
     int64_t discarded_end_ = AV_NOPTS_VALUE;
     int64_t break_offset_ = 0;
     const decoder *video_ = nullptr;
-    std::atomic<int> reached_serial_{0};
+    mutable std::mutex target_mutex_;
+    mutable std::condition_variable target_changed_;
+    int reached_serial_ = 0;
     bool video_decoder_ = false;
     // 显卡不支持这种编码或显存不足，须改用软件解码。
     bool hw_rejected_ = false;

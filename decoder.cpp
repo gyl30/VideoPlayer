@@ -3,7 +3,6 @@
 #include "h264_packet.h"
 #include "log.h"
 #include <algorithm>
-#include <thread>
 #include <chrono>
 
 extern "C"
@@ -67,7 +66,12 @@ decoder::~decoder()
     }
 }
 
-void decoder::stop() { aborted_.store(true); }
+void decoder::stop()
+{
+    std::lock_guard<std::mutex> lock(target_mutex_);
+    aborted_.store(true);
+    target_changed_.notify_one();
+}
 
 AVPixelFormat decoder::get_hw_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts)
 {
@@ -440,20 +444,32 @@ bool decoder::is_stale(const AVFrame *frame, int serial) const
 #endif
 }
 
+void decoder::mark_reached(int serial)
+{
+    if (video_decoder_)
+    {
+        std::lock_guard<std::mutex> lock(target_mutex_);
+        reached_serial_ = serial;
+        target_changed_.notify_one();
+    }
+}
+
 void decoder::wait_for_video(int serial) const
 {
     if (video_ == nullptr)
     {
         return;
     }
-    while (!aborted_.load() && packet_queue_->serial() == serial && video_->reached_serial_.load() != serial)
+    std::unique_lock<std::mutex> lock(video_->target_mutex_);
+    while (!aborted_.load() && !video_->aborted_.load() && packet_queue_->serial() == serial && video_->reached_serial_ != serial)
     {
         // 音频包积压到上限会堵住解复用，此时视频若仍缺包就到不了目标，只能先放行音频。
         if (packet_queue_->size() >= k_max_audio_backlog && video_->packet_queue_->empty())
         {
             return;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        // 正常由视频出画或停止唤醒。仅换序号和队列积压需要超时复查。
+        video_->target_changed_.wait_for(lock, std::chrono::milliseconds(20));
     }
 }
 
@@ -535,7 +551,7 @@ void decoder::run()
             break_offset_ = 0;
             if (discard_until == AV_NOPTS_VALUE)
             {
-                reached_serial_.store(current_serial);
+                mark_reached(current_serial);
             }
             if (frame_queue_ != nullptr)
             {
@@ -643,7 +659,7 @@ void decoder::run()
                 {
                     held_frame.reset();
                     discard_until = early->timestamp();
-                    reached_serial_.store(current_serial);
+                    mark_reached(current_serial);
                     if (!preview_sent)
                     {
                         LOG_INFO("presenting seek preview at {}", discard_until);
@@ -669,7 +685,7 @@ void decoder::run()
                     preview->close();
                     preview.reset();
                 }
-                reached_serial_.store(current_serial);
+                mark_reached(current_serial);
                 wait_for_video(current_serial);
                 const bool exact = frame->timestamp() == discard_until;
                 if (exact)
@@ -728,7 +744,7 @@ void decoder::run()
             LOG_INFO("decoder finished draining, waiting for next command name {}", name_);
             if (discard_until != AV_NOPTS_VALUE)
             {
-                reached_serial_.store(current_serial);
+                mark_reached(current_serial);
                 push_held_frame();
                 discard_until = AV_NOPTS_VALUE;
             }

@@ -372,11 +372,15 @@ bool demuxer::probe_keyframe(int64_t target, int64_t limit)
 
 bool demuxer::push_audio(const std::shared_ptr<media_packet> &pkt)
 {
+    if (video_queue_ == nullptr || video_index_ < 0)
+    {
+        return audio_queue_->push(pkt);
+    }
     // 多线程解码要攒够若干帧才输出，低帧率时这些帧横跨十几秒；
     // 若此时堵在已满的音频队列上，视频等不到后续包，画面会一直落后。
     while (audio_queue_->full() && !abort_.load() && seek_req_.load() < 0.0)
     {
-        if (video_queue_ != nullptr && video_index_ >= 0 && video_queue_->empty() && audio_queue_->size() < k_max_audio_backlog)
+        if (video_queue_->empty() && audio_queue_->size() < k_max_audio_backlog)
         {
             return audio_queue_->push(pkt, true);
         }
