@@ -210,6 +210,7 @@ def measure_seek(row, player, props, position, win, cpu, follow_up, process):
     row["stage"] = "drag"
     matched = row.get("matched_drag", False)
     row.update(measure_drag(win, position, cpu, matched=matched))
+    row["drag_rss_mib"] = round(process.memory_info().rss / 2**20, 1)
     if follow_up:
         check(abs(position() - row["drag_target_us"]) < 1_000, "拖动后位置不符")
         row["stage"] = "step"

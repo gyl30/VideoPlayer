@@ -145,8 +145,8 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         player.Pause()
         state("Paused")
         track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
-        row.update(seeks=0, targets=[], wrong=[], steps=0, resumes=0, first_fault=None)
-        latency, step_ms, resume_ms, peaks = [], [], [], []
+        row.update(seeks=0, targets=[], latencies_ms=[], wrong=[], steps=0, resumes=0, first_fault=None)
+        step_ms, resume_ms, peaks = [], [], []
         single, bursts, submit = [], [], []
 
         def seek(target):
@@ -157,6 +157,8 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             targets = [order.randrange(FRAMES - 2 * FPS) for _ in range(5 if index % 10 == 0 else 1)]
             target = targets[-1]
             row["targets"].append(target)
+            # 超时也保留该目标的位置，防止后续耗时和帧号错位。
+            row["latencies_ms"].append(None)
             with memory.peak(app.pid) as peak:
                 start = monotonic()
                 for each in targets:
@@ -164,7 +166,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                 sent = monotonic()
                 try:
                     elapsed = await_frame(window, target, start)
-                    latency.append(elapsed)
+                    row["latencies_ms"][-1] = elapsed
                     if len(targets) > 1:
                         bursts.append(elapsed)
                         submit.append(round((sent - start) * 1000, 2))
@@ -194,6 +196,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             row["seeks"] = index
             if row["first_fault"] is None and any(faults(log).values()):
                 row["first_fault"] = index
+        latency = [ms for ms in row["latencies_ms"] if ms is not None]
         row["latency_ms"] = summarize(latency) if latency else None
         row["single_ms"] = summarize(single) if single else None
         row["burst_ms"] = summarize(bursts) if bursts else None
@@ -212,7 +215,6 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                                   vram_mib=memory.used_mib(app.pid))
         dbus.Interface(obj, bench["ROOT"]).Quit()
         check(app.wait(timeout=5) == 0, "退出失败")
-        row["latencies_ms"] = latency
     row["faults"] = faults(log)
     events = log.read_text(errors="replace")
     if args.profile:
