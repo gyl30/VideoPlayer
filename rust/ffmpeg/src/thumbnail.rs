@@ -50,7 +50,7 @@ impl ThumbnailReader {
             .and_then(|t| t.checked_mul(1_000_000))
             .ok_or(Error::InvalidData)?;
         self.source.seek(micros)?;
-        let packet = self.source.keyframe()?;
+        let packet = self.source.packet(true)?;
         let pts = packet.pts();
         if let Some((last, image)) = &self.last
             && Some(*last) == pts
@@ -181,7 +181,9 @@ mod tests {
             assert!(
                 image
                     .bgra
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|p| p[3] == 255 && p[..3].iter().all(|v| v.abs_diff(level) <= 2))
             );
         }

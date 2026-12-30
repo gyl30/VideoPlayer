@@ -167,6 +167,42 @@ fn paused_h264_scrub_preserves_the_frame_before_a_keyframe() {
 }
 
 #[test]
+fn reverse_step_does_not_skip_a_frame_at_rounded_matroska_boundaries() {
+    gst::init().unwrap();
+    if gst::ElementFactory::find("x264enc").is_none()
+        || gst::ElementFactory::find("avdec_h264").is_none()
+    {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("step.mkv");
+    fixture(
+        &path,
+        "videotestsrc num-buffers=120 pattern=blink ! video/x-raw,format=I420,width=160,height=90,framerate=60/1 ! \
+        x264enc speed-preset=ultrafast threads=1 key-int-max=120 option-string=scenecut=0 bframes=3 b-adapt=false ! matroskamux ! filesink name=file",
+    );
+    let mut p = Player::create("step", tmp.path().to_owned(), vec![path]);
+    wait_for(&mut p, |p| p.has_video() && p.times().1 > 1.9);
+    p.dispatch(Action::Pause);
+    p.seek(1.);
+    for n in (57..=60).rev() {
+        if n != 60 {
+            p.dispatch(Action::Step(false));
+        }
+        wait_for(&mut p, |p| {
+            p.session
+                .as_ref()
+                .unwrap()
+                .shown_start
+                .is_some_and(|t| (t * 60.).round() == n as f64)
+        });
+        let picture = p.session.as_ref().unwrap().picture.as_ref().unwrap();
+        assert_eq!(picture.bgra[0] > 128, n % 2 == 1, "第 {n} 帧颜色不符");
+        assert!(p.state().paused);
+    }
+}
+
+#[test]
 fn controls_and_lists_persist() {
     let tmp = tempfile::tempdir().unwrap();
     let mut p = Player::create("test_lists", tmp.path().to_owned(), vec![]);
@@ -620,6 +656,11 @@ fn steps_across_variable_frame_intervals() {
         &RED.replace("15/1", "10/1 ! identity name=vfr")
             .replace("pattern=red", "pattern=blink"),
     );
+    let times = player_ffmpeg::frame_times(&path, 2.9, 4.90001, Default::default()).unwrap();
+    let tail = &times[times.len() - 4..];
+    for (actual, expected) in tail.iter().zip([4.5, 4.8, 4.9, 5.2]) {
+        assert!((actual - expected).abs() < 0.000_01);
+    }
     let mut p = Player::create("test_vfr", dir.path().to_owned(), vec![path]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 9.);
     p.dispatch(Action::Toggle);

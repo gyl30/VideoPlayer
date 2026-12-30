@@ -1,7 +1,9 @@
 //! 本地媒体读取。文件、解复用器、解码器和缩放器都由读取线程持有。
 mod thumbnail;
+mod timeline;
 
 pub use thumbnail::{Thumbnail, ThumbnailReader};
+pub use timeline::frame_times;
 
 use ffmpeg_next::{
     self as av, Dictionary, Error, Packet, Rational, Rescale, codec, ffi,
@@ -113,7 +115,7 @@ impl Source {
         Ok(())
     }
 
-    fn keyframe(&mut self) -> Result<Packet> {
+    fn packet(&mut self, key_only: bool) -> Result<Packet> {
         // 损坏的索引或过远的关键帧不应长时间占用预览线程。
         for _ in 0..2000 {
             if self.cancelled.load(Ordering::Relaxed) {
@@ -121,7 +123,7 @@ impl Source {
             }
             let mut packet = Packet::empty();
             packet.read(&mut self.input)?;
-            if packet.stream() == self.index && packet.is_key() {
+            if packet.stream() == self.index && (!key_only || packet.is_key()) {
                 if packet.is_corrupt() {
                     return Err(Error::InvalidData);
                 }
