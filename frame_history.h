@@ -63,6 +63,20 @@ class frame_history
         return &entries_[offset_];
     }
 
+    [[nodiscard]] const entry *seek(int64_t pts, int serial)
+    {
+        for (size_t i = 0; i < entries_.size(); ++i)
+        {
+            const auto &item = entries_[i];
+            if (item.frame->serial() == serial && item.frame->timestamp() == pts && item.start == item.position)
+            {
+                offset_ = i;
+                return &item;
+            }
+        }
+        return nullptr;
+    }
+
    private:
     std::deque<entry> entries_;
     size_t bytes_ = 0;

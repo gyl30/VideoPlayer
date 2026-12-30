@@ -445,6 +445,7 @@ bool playback_session::replay_previous()
     {
         if (auto frame = sync_thread_->replay_step(false))
         {
+            buffered_target_.reset();
             queue_latest_video_frame(std::move(frame));
             return true;
         }

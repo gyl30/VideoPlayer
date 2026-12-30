@@ -452,6 +452,18 @@ void seek_tests::rewind_and_resume()
     session.step_forward();
     QTRY_VERIFY(qFuzzyCompare(shown, 3.3));
     QCOMPARE(serial, original);
+    session.seek(3.5);
+    QTRY_VERIFY(qFuzzyCompare(shown, 3.5));
+    QCOMPARE(serial, original);
+    session.seek(3.3);
+    QTRY_VERIFY(qFuzzyCompare(shown, 3.3));
+    QCOMPARE(serial, original);
+    session.seek(3.5);
+    QVERIFY(session.replay_previous());
+    QTRY_VERIFY(qFuzzyCompare(shown, 3.4));
+    QVERIFY(session.replay_previous());
+    QTRY_VERIFY(qFuzzyCompare(shown, 3.3));
+    QCOMPARE(serial, original);
     session.set_paused(false);
     QTRY_VERIFY(serial != original && shown > 3.3);
     QVERIFY(std::abs(session.position() - shown) < 0.2);

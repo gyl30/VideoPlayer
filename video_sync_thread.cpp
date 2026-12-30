@@ -113,15 +113,31 @@ std::optional<double> video_sync_thread::shown_frame_start() const
 
 std::optional<int64_t> video_sync_thread::try_seek_buffered(double target)
 {
-    const std::lock_guard<std::mutex> lock(control_);
+    std::unique_lock<std::mutex> lock(control_);
     const int serial = packet_queue_->serial();
-    if (!paused_ || pending_steps_ != 0 || pending_seek_pts_ != AV_NOPTS_VALUE || shown_serial_ != serial || target <= clock_->get())
+    if (!paused_ || pending_steps_ != 0 || pending_seek_pts_ != AV_NOPTS_VALUE || shown_serial_ != serial)
+    {
+        return std::nullopt;
+    }
+    // 续播时会重新定位到当前时钟，让主解码器和音频跟上回退后的画面。
+    const double current = clock_->get();
+    if (target == current)
     {
         return std::nullopt;
     }
     const int64_t pts = av_rescale_q(static_cast<int64_t>(target * AV_TIME_BASE), AV_TIME_BASE_Q, time_base_);
-    if (!frame_queue_->any_of([serial, pts](const auto &frame)
-                              { return frame != nullptr && frame->serial() == serial && frame->timestamp() == pts; }))
+    if (const auto *item = history_.seek(pts, serial))
+    {
+        clock_->set(target, serial);
+        shown_start_ = item->start;
+        auto frame = item->frame;
+        lock.unlock();
+        output_frames_.fetch_add(1, std::memory_order_relaxed);
+        emit frame_ready(std::move(frame));
+        return pts;
+    }
+    if (target < current || !frame_queue_->any_of([serial, pts](const auto &frame)
+                                                  { return frame != nullptr && frame->serial() == serial && frame->timestamp() == pts; }))
     {
         return std::nullopt;
     }
@@ -250,7 +266,6 @@ void video_sync_thread::run()
                 }
                 if (pending_steps_ > 0)
                 {
-                    --pending_steps_;
                     stepping = true;
                     clock_->set(pts, frame->serial());
                     preview_frame = true;
@@ -324,8 +339,9 @@ void video_sync_thread::run()
         {
             continue;
         }
-        if (stepping && paused_)
+        if (stepping && paused_ && pending_steps_ > 0)
         {
+            --pending_steps_;
             if (prior.frame)
             {
                 history_.append(std::move(prior));
