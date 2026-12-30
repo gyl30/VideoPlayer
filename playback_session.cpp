@@ -531,7 +531,7 @@ void playback_session::cancel_preparation()
     }
 }
 
-void playback_session::seek(double target, seek_mode mode)
+playback_session::seek_mode playback_session::seek(double target, seek_mode mode)
 {
     buffered_target_ = sync_thread_ && audio_sync_ != audio_sync::reload ? sync_thread_->try_seek_buffered(target) : std::nullopt;
     if (buffered_target_)
@@ -540,7 +540,7 @@ void playback_session::seek(double target, seek_mode mode)
         audio_sync_ = audio_backend_ ? audio_sync::video_advanced : audio_sync::aligned;
         pending_seek_serial_.reset();
         emit seek_finished(true, target);
-        return;
+        return seek_mode::direct;
     }
     browsing_.reset();
     const double distance = target - position();
@@ -572,7 +572,7 @@ void playback_session::seek(double target, seek_mode mode)
     demuxer_.seek(target, preview);
     if (start)
     {
-        preview_reader_->request_exact(target, std::move(preview));
+        preview_reader_->request_exact(target, preview);
     }
     if (audio_backend_ != nullptr)
     {
@@ -592,4 +592,5 @@ void playback_session::seek(double target, seek_mode mode)
     };
     discard_old_frames(video_frames_, video_packets_.serial());
     discard_old_frames(audio_frames_, audio_packets_.serial());
+    return preview ? seek_mode::browse : seek_mode::direct;
 }

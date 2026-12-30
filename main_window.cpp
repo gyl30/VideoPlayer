@@ -2902,9 +2902,9 @@ void main_window::execute_seek()
     const auto mode = seeks_.dispatch();
     const double target = *seeks_.target();
     const bool browse = paused_ && !audio_only_mode_ && mode != seek_mode::previous_frame;
-    session_->seek(target, browse ? playback_session::seek_mode::browse : playback_session::seek_mode::direct);
+    const auto route = session_->seek(target, browse ? playback_session::seek_mode::browse : playback_session::seek_mode::direct);
     // 连续定位只保存最后的位置。暂停、切片和退出仍立即写入。
-    if (mode == seek_mode::navigation || mode == seek_mode::remote || mode == seek_mode::audio_delay || browse)
+    if (mode == seek_mode::navigation || mode == seek_mode::remote || mode == seek_mode::audio_delay || route == playback_session::seek_mode::browse)
     {
         progress_save_timer_->start();
     }

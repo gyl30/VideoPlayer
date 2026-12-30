@@ -106,7 +106,7 @@ class playback_session : public QObject
     enum class seek_mode { direct, browse };
     void prepare_preview(double target);
     void cancel_preparation();
-    void seek(double target, seek_mode mode = seek_mode::direct);
+    seek_mode seek(double target, seek_mode mode = seek_mode::direct);
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
     void select_audio(int stream_index)
     {
