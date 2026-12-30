@@ -224,6 +224,7 @@ class main_window : public QMainWindow
     {
         immediate,
         deferred,
+        remote,
         previous_frame
     };
     void request_seek(double target, seek_mode mode = seek_mode::immediate);

@@ -69,6 +69,7 @@ class desktop_tests : public QObject
     void controls_playback();
     void changes_settings();
     void seeks();
+    void consecutive_seeks();
     void opens_files();
 
    private:
@@ -344,6 +345,19 @@ void desktop_tests::seeks()
 
     player("Seek", {qlonglong{600000000}});
     QCOMPARE(QFileInfo(window_->status().path).fileName(), "sound.wav");
+}
+
+void desktop_tests::consecutive_seeks()
+{
+    player("Play");
+    player("Pause");
+    listener_->seeks.clear();
+    window_->seek_to(12);
+    window_->seek_to(23);
+    window_->seek_to(15);
+    QCOMPARE(window_->position(), 15.0);
+    QTRY_COMPARE(listener_->seeks, QList<qlonglong>{15000000});
+    QCOMPARE(property("PlaybackStatus").toString(), "Paused");
 }
 
 void desktop_tests::opens_files()

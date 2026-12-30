@@ -73,6 +73,7 @@ constexpr int k_resume_prompt_near_end_margin_second = 30;
 constexpr int k_progress_save_interval_second = 5;
 constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
+constexpr int k_remote_seek_window_ms = 6;
 constexpr int k_volume_save_delay_ms = 500;
 constexpr int k_subtitle_interval_ms = 40;
 constexpr int k_loop_interval_ms = 20;
@@ -1932,7 +1933,7 @@ void main_window::seek_to(double seconds)
 {
     if (session_ != nullptr)
     {
-        request_seek(seconds);
+        request_seek(seconds, seek_mode::remote);
     }
 }
 
@@ -2848,9 +2849,18 @@ void main_window::request_seek(double target, seek_mode mode)
     }
     pending_seek_target_ = bounded_seek_target(target);
     update_seek_display(pending_seek_target_);
+    if (mode == seek_mode::remote)
+    {
+        // 连续的桌面定位共用第一个请求的截止时间，持续输入也能出画。
+        if (!seek_commit_timer_->isActive() || seek_commit_timer_->interval() != k_remote_seek_window_ms)
+        {
+            seek_commit_timer_->start(k_remote_seek_window_ms);
+        }
+        return;
+    }
     if (mode == seek_mode::deferred)
     {
-        seek_commit_timer_->start();
+        seek_commit_timer_->start(k_seek_commit_delay_ms);
         return;
     }
     seek_commit_timer_->stop();
