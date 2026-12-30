@@ -245,7 +245,7 @@ main_window::main_window(QWidget *parent, const QString &startup_file) : QMainWi
     progress_writer_.setMaxThreadCount(1);
     if (!startup_file.isEmpty())
     {
-        startup_session_ = std::make_unique<playback_session>(normalize_media_path(startup_file).toStdString(),
+        prepared_session_ = std::make_unique<playback_session>(normalize_media_path(startup_file).toStdString(),
                                                                open_settings().value(k_hardware_decode_key, false).toBool());
     }
     setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
@@ -2995,6 +2995,10 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, bool 
     const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
 
     QSettings settings = open_settings();
+    if (session_)
+    {
+        prepared_session_ = std::make_unique<playback_session>(path.toStdString());
+    }
     playback_resources resources;
     close_session(settings, &resources);
     // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
@@ -3156,7 +3160,7 @@ bool main_window::start_play(const QString &path, const QSettings &settings, pla
 {
     const auto file = path.toStdString();
     const bool hardware = hardware_decode_action_->isChecked();
-    auto session = std::move(startup_session_);
+    auto session = std::move(prepared_session_);
     if (!session || !session->prepared_for(file, hardware))
     {
         session = std::make_unique<playback_session>();

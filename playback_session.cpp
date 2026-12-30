@@ -10,15 +10,19 @@ extern "C"
 #include <libavutil/imgutils.h>
 }
 
-playback_session::playback_session(const std::string &path, bool hardware_decode)
+playback_session::playback_session(const std::string &path, std::optional<bool> hardware_decode)
 {
-    auto ready = std::async(std::launch::async | std::launch::deferred, &playback_session::open_input, this, path, hardware_decode, nullptr);
+    auto ready = std::async(std::launch::async | std::launch::deferred,
+                            [this, path, hardware_decode]()
+                            {
+                                return open_input(path) && (!hardware_decode || !has_video() || open_video(*hardware_decode, nullptr));
+                            });
     startup_ = startup_input{path, hardware_decode, std::move(ready)};
 }
 
 bool playback_session::prepared_for(const std::string &path, bool hardware_decode) const
 {
-    return startup_ && startup_->path == path && startup_->hardware_decode == hardware_decode;
+    return startup_ && startup_->path == path && (!startup_->hardware_decode || *startup_->hardware_decode == hardware_decode);
 }
 
 playback_session::~playback_session()
@@ -72,7 +76,7 @@ void playback_session::stop_threads()
     LOG_INFO("playback session stopped");
 }
 
-bool playback_session::open_input(const std::string &path, bool hardware_decode, nvdec_session *previous)
+bool playback_session::open_input(const std::string &path)
 {
     LOG_INFO("playback session opening {}", path);
     if (!demuxer_.open(path, &video_packets_, &audio_packets_))
@@ -80,11 +84,12 @@ bool playback_session::open_input(const std::string &path, bool hardware_decode,
         LOG_ERROR("failed to open demuxer");
         return false;
     }
-    return !has_video() || open_video(hardware_decode, previous);
+    return true;
 }
 
 bool playback_session::open(const std::string &path, const playback_options &options, playback_resources resources)
 {
+    bool decoder_prepared = false;
     if (startup_)
     {
         if (!prepared_for(path, options.hardware_decode))
@@ -92,12 +97,17 @@ bool playback_session::open(const std::string &path, const playback_options &opt
             return false;
         }
         auto input = std::exchange(startup_, std::nullopt);
+        decoder_prepared = input->hardware_decode.has_value();
         if (!input->ready.get())
         {
             return false;
         }
     }
-    else if (!open_input(path, options.hardware_decode, &resources.video))
+    else if (!open_input(path))
+    {
+        return false;
+    }
+    if (!decoder_prepared && has_video() && !open_video(options.hardware_decode, &resources.video))
     {
         return false;
     }

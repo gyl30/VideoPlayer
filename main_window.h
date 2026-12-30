@@ -336,7 +336,7 @@ class main_window : public QMainWindow
     int subtitle_delay_ms_ = 0;
     int audio_delay_ms_ = 0;
 
-    std::unique_ptr<playback_session> startup_session_;
+    std::unique_ptr<playback_session> prepared_session_;
     // 为空表示没有在播放。
     std::unique_ptr<playback_session> session_;
     // 有画面且时长已知时才有。

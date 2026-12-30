@@ -67,7 +67,8 @@ class playback_session : public QObject
 
    public:
     playback_session() = default;
-    playback_session(const std::string &path, bool hardware_decode);
+    // 切片时只探测输入，等上一部影片交回设备后再开解码器。冷启动可直接指定解码方式。
+    explicit playback_session(const std::string &path, std::optional<bool> hardware_decode = std::nullopt);
     ~playback_session() override;
 
     [[nodiscard]] bool prepared_for(const std::string &path, bool hardware_decode) const;
@@ -117,7 +118,7 @@ class playback_session : public QObject
 
    private:
     void stop_threads();
-    bool open_input(const std::string &path, bool hardware_decode, nvdec_session *previous);
+    bool open_input(const std::string &path);
     bool open_video(bool hardware_decode, nvdec_session *previous);
     bool open_audio(const playback_options &options, std::unique_ptr<sdl_audio_backend> output);
     [[nodiscard]] QList<audio_track> playable_audio_tracks() const;
@@ -154,7 +155,7 @@ class playback_session : public QObject
     struct startup_input
     {
         std::string path;
-        bool hardware_decode;
+        std::optional<bool> hardware_decode;
         std::future<bool> ready;
     };
     std::optional<startup_input> startup_;

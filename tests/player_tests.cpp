@@ -335,6 +335,14 @@ void player_tests::startup_input()
     QVERIFY(frames.wait(2000));
     QVERIFY(!prepared.prepared_for(path, false));
 
+    playback_session next(path);
+    QVERIFY(next.prepared_for(path, true));
+    QVERIFY(next.prepared_for(path, false));
+    QVERIFY(!next.open(audio_path_.toStdString(), {}));
+    QSignalSpy next_frames(&next, &playback_session::frame_ready);
+    QVERIFY(next.open(path, {}, prepared.release_resources()));
+    QVERIFY(next_frames.wait(2000));
+
     playback_session missing(path + ".missing", false);
     QVERIFY(!missing.open(path + ".missing", {}));
     playback_session cancelled(path, false);
