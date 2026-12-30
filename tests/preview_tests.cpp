@@ -22,6 +22,7 @@ class preview_tests : public QObject
     void follows_stream_shape();
     void latest_request_wins();
     void queued_preview_is_superseded();
+    void thumbnail_after_idle();
     void exact_frame_and_cancellation();
     void unreadable_file_is_silent();
     void same_second_follows_mouse();
@@ -156,6 +157,22 @@ void preview_tests::queued_preview_is_superseded()
     QTRY_VERIFY(!colors.isEmpty());
     QCOMPARE(colors.size(), 1);
     QVERIFY(colors.first().blue() > 200);
+}
+
+void preview_tests::thumbnail_after_idle()
+{
+    thumbnail_reader reader({path("color.mkv").toStdString(), 0, 0, {0, 1}}, {200, 200});
+    QSignalSpy ready(&reader, &thumbnail_reader::ready);
+    reader.request(2.0);
+    QTRY_COMPARE(ready.size(), 1);
+    QTest::qWait(5200);
+    // 先访问缓存，再请求一张需要重新解码的小图。
+    reader.request(2.0);
+    QTRY_COMPARE(ready.size(), 2);
+    QCOMPARE(ready[0].first().value<QImage>(), ready[1].first().value<QImage>());
+    reader.request(15.0);
+    QTRY_COMPARE(ready.size(), 3);
+    QVERIFY(ready[2].first().value<QImage>().pixelColor(50, 50).blue() > 200);
 }
 
 void preview_tests::exact_frame_and_cancellation()

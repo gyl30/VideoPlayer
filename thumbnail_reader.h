@@ -52,13 +52,14 @@ class thumbnail_reader : public QObject
         std::optional<double> pending;
         std::atomic<quint64> serial{0};
     };
-    void submit(request_slot &slot, double seconds);
+    void submit(request_slot &slot, double seconds, std::shared_ptr<seek_preview> preview = {});
     void run();
     [[nodiscard]] bool superseded() const { return stopped_.load() || processing_ != active_->serial.load(); }
     [[nodiscard]] bool open();
     [[nodiscard]] QImage read(double seconds);
     void read_exact(double seconds, seek_preview &preview);
     [[nodiscard]] bool read_keyframe(AVPacket *packet) const;
+    [[nodiscard]] bool prepare_thumbnail_decoder();
     [[nodiscard]] QImage decode(const AVPacket *packet);
     [[nodiscard]] QImage render(const AVFrame *frame);
 

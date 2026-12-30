@@ -1,5 +1,6 @@
 #include <QTransform>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include "deinterlacer.h"
 #include "frame_image.h"
@@ -34,12 +35,10 @@ void thumbnail_reader::request(double seconds) { submit(thumbnail_, seconds); }
 
 void thumbnail_reader::request_exact(double seconds, std::shared_ptr<seek_preview> preview)
 {
-    cancel_exact();
+    if (preview)
     {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        preview_ = std::move(preview);
+        submit(exact_, seconds, std::move(preview));
     }
-    submit(exact_, seconds);
 }
 
 void thumbnail_reader::cancel_exact()
@@ -55,10 +54,18 @@ void thumbnail_reader::cancel_exact()
     condition_.notify_one();
 }
 
-void thumbnail_reader::submit(request_slot &slot, double seconds)
+void thumbnail_reader::submit(request_slot &slot, double seconds, std::shared_ptr<seek_preview> preview)
 {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (preview)
+        {
+            if (preview_)
+            {
+                preview_->close();
+            }
+            preview_ = std::move(preview);
+        }
         slot.pending = seconds;
         ++slot.serial;
     }
@@ -79,7 +86,15 @@ void thumbnail_reader::run()
     while (true)
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        condition_.wait(lock, [this]() { return stopped_.load() || thumbnail_.pending || exact_.pending; });
+        const auto requested = [this]() { return stopped_.load() || thumbnail_.pending || exact_.pending; };
+        // 小图已独立缓存。鼠标离开进度条后释放全尺寸解码缓冲和工作线程。
+        if (codec_ && !condition_.wait_for(lock, std::chrono::seconds(5), requested))
+        {
+            lock.unlock();
+            avcodec_free_context(&codec_);
+            continue;
+        }
+        condition_.wait(lock, requested);
         if (stopped_.load())
         {
             return;
@@ -132,7 +147,8 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
     }
 
     const int64_t target_pts = offset + target;
-    AVCodecContext *decoder = avcodec_alloc_context3(codec_->codec);
+    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
+    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : nullptr;
     DEFER(avcodec_free_context(&decoder););
     if (!decoder || avcodec_parameters_to_context(decoder, par) < 0)
     {
@@ -164,7 +180,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             {
                 return;
             }
-            if (video_packets == 1 && avcodec_open2(decoder, codec_->codec, nullptr) < 0)
+            if (video_packets == 1 && avcodec_open2(decoder, codec, nullptr) < 0)
             {
                 return;
             }
@@ -227,18 +243,33 @@ bool thumbnail_reader::open()
         format_->streams[index]->discard = index == source_.stream_index ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
     }
 
+    return true;
+}
+
+bool thumbnail_reader::prepare_thumbnail_decoder()
+{
+    if (codec_)
+    {
+        return true;
+    }
     const AVCodecParameters *parameters = format_->streams[source_.stream_index]->codecpar;
     const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
     codec_ = codec != nullptr ? avcodec_alloc_context3(codec) : nullptr;
     if (codec_ == nullptr || avcodec_parameters_to_context(codec_, parameters) < 0)
     {
+        avcodec_free_context(&codec_);
         return false;
     }
     // 每次只解一帧，按帧并行没有意义，按片并行才能加快。
     codec_->thread_type = FF_THREAD_SLICE;
     codec_->thread_count = k_decoder_threads;
     codec_->skip_loop_filter = AVDISCARD_ALL;
-    return avcodec_open2(codec_, codec, nullptr) >= 0;
+    if (avcodec_open2(codec_, codec, nullptr) < 0)
+    {
+        avcodec_free_context(&codec_);
+        return false;
+    }
+    return true;
 }
 
 QImage thumbnail_reader::read(double seconds)
@@ -292,6 +323,10 @@ bool thumbnail_reader::read_keyframe(AVPacket *packet) const
 
 QImage thumbnail_reader::decode(const AVPacket *packet)
 {
+    if (!prepare_thumbnail_decoder())
+    {
+        return {};
+    }
     AVFrame *frame = av_frame_alloc();
     DEFER(av_frame_free(&frame); avcodec_flush_buffers(codec_););
     // 随即排空，解码器不必等到后面的帧才输出。
