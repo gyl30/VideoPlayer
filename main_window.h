@@ -240,7 +240,7 @@ class main_window : public QMainWindow
     void update_time_label(double position);
     void update_seek_display(double position);
     void save_current_playback_progress();
-    void update_playback_progress(QSettings *immediate);
+    void update_playback_progress(QSettings *immediate, bool after_seek = false);
     void restore_playback_progress(bool allow_resume);
     void show_recent_history_menu();
     void play_history_item(const playback_history_item &item);
@@ -310,6 +310,7 @@ class main_window : public QMainWindow
     QTimer *loop_timer_ = nullptr;
     QTimer *drag_preview_timer_ = nullptr;
     QTimer *seek_commit_timer_ = nullptr;
+    QTimer *progress_save_timer_ = nullptr;
     QTimer *volume_save_timer_ = nullptr;
     QTimer *title_scroll_timer_ = nullptr;
     QTimer *playlist_scrollbar_hide_timer_ = nullptr;

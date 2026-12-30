@@ -71,6 +71,7 @@ constexpr int k_resize_border_width = 8;
 constexpr int k_resume_prompt_minimum_second = 10;
 constexpr int k_resume_prompt_near_end_margin_second = 30;
 constexpr int k_progress_save_interval_second = 5;
+constexpr int k_progress_save_delay_ms = 400;
 constexpr int k_recent_history_menu_limit = 20;
 constexpr int k_seek_commit_delay_ms = 180;
 constexpr int k_remote_seek_window_ms = 6;
@@ -894,7 +895,7 @@ void main_window::create_timers()
                                               execute_seek(seek_mode::deferred);
                                           }
                                       });
-    // 拖动音量时会连续变化，停下后只写一次配置。
+    progress_save_timer_ = create_timer(k_progress_save_delay_ms, true, [this]() { update_playback_progress(nullptr, true); });
     volume_save_timer_ = create_timer(k_volume_save_delay_ms, true, [this]() { open_settings().setValue("audio/volume", volume_meter_->value()); });
     playlist_scrollbar_hide_timer_ = create_timer(1200,
                                                   true,
@@ -2307,8 +2308,16 @@ void main_window::save_current_playback_progress()
     update_playback_progress(&settings);
 }
 
-void main_window::update_playback_progress(QSettings *immediate)
+void main_window::update_playback_progress(QSettings *immediate, bool after_seek)
 {
+    if (immediate)
+    {
+        progress_save_timer_->stop();
+    }
+    else if (progress_save_timer_->isActive())
+    {
+        return;
+    }
     if (session_ == nullptr || current_media_path_.isEmpty())
     {
         return;
@@ -2323,7 +2332,7 @@ void main_window::update_playback_progress(QSettings *immediate)
     }
     keep_saved_progress_ = false;
 
-    if (!immediate && std::abs(current_second - last_saved_progress_second_) < k_progress_save_interval_second)
+    if (!immediate && !after_seek && std::abs(current_second - last_saved_progress_second_) < k_progress_save_interval_second)
     {
         return;
     }
@@ -2343,6 +2352,10 @@ void main_window::update_playback_progress(QSettings *immediate)
                                             save(settings);
                                         }))
     {
+        if (after_seek)
+        {
+            progress_save_timer_->start();
+        }
         return;
     }
     last_saved_progress_second_ = current_second;
@@ -2942,8 +2955,12 @@ void main_window::execute_seek(seek_mode mode)
     {
         thumbnails_->request_exact(target, std::move(frames));
     }
-    // 恢复到上次位置时无需重写同一个值。
-    if (static_cast<int>(target) != last_saved_progress_second_)
+    // 连续定位只保存最后的位置。暂停、切片和退出仍立即写入。
+    if (mode == seek_mode::deferred || frames || start_preview)
+    {
+        progress_save_timer_->start();
+    }
+    else if (static_cast<int>(target) != last_saved_progress_second_)
     {
         save_current_playback_progress();
     }

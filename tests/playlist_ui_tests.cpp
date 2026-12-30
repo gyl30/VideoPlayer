@@ -53,6 +53,7 @@ class playlist_ui_tests : public QObject
     void starting_reveals_playing_item();
     void progress_is_saved_sparingly();
     void pausing_saves_progress();
+    void repeated_remote_seeks_keep_last_position();
     void drag_hover_does_not_scan();
     void drop_adds_directory_contents();
     void open_selected_files();
@@ -554,6 +555,33 @@ void playlist_ui_tests::pausing_saves_progress()
     // 暂停时的小幅跳转也要保存，之后不会再有定时保存。
     seek_to(31);
     QCOMPARE(saved_second(), 31);
+}
+
+void playlist_ui_tests::repeated_remote_seeks_keep_last_position()
+{
+    const QString id = set_playlist({long_path_});
+    open_window();
+    play_selected();
+    trigger("on_toggle_pause");
+    const auto saved = [&]()
+    {
+        return QSettings("gyl30", "VideoPlayer")
+            .value(QString("playback/by_playlist/%1/positions/%2").arg(id, QString::fromLatin1(QUrl::toPercentEncoding(long_path_))))
+            .toInt();
+    };
+    QSignalSpy committed(window_.get(), &main_window::seeked);
+    for (int target : {24, 39, 17})
+    {
+        committed.clear();
+        window_->seek_to(target);
+        QVERIFY(committed.wait(2000));
+    }
+    QTRY_COMPARE(saved(), 17);
+    committed.clear();
+    window_->seek_to(32);
+    QVERIFY(committed.wait(2000));
+    trigger("on_stop_pressed");
+    QCOMPARE(saved(), 32);
 }
 
 void playlist_ui_tests::drag_hover_does_not_scan()
