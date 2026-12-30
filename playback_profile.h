@@ -21,13 +21,13 @@ class playback_profile
         }
     }
 
-   private:
     static bool enabled()
     {
         static const bool active = std::getenv("VIDEOPLAYER_PROFILE") != nullptr;
         return active;
     }
 
+   private:
     clock::time_point start_;
 };
 

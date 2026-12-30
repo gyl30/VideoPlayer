@@ -203,6 +203,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
     constexpr int k_max_preroll_packets = 128;
     constexpr int k_max_preview_packets = 180;
     int video_packets = 0;
+    int preroll_frames = 0;
     int64_t last = AV_NOPTS_VALUE;
     for (int count = 0; raw && packet && count < k_max_skipped_packets && !superseded() && !preview.closed(); ++count)
     {
@@ -246,6 +247,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             }
             if (last == AV_NOPTS_VALUE && raw->pts < target_pts)
             {
+                ++preroll_frames;
                 continue;
             }
             if ((last == AV_NOPTS_VALUE && raw->pts != target_pts) || raw->pts <= last)
@@ -255,6 +257,10 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             if (last == AV_NOPTS_VALUE)
             {
                 timer.record("exact_decode");
+                if (playback_profile::enabled())
+                {
+                    LOG_INFO("preview preroll packets={} frames={} continued={}", video_packets, preroll_frames, resume);
+                }
                 if (resume)
                 {
                     timer.record("exact_continue");

@@ -256,6 +256,11 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         row["seek_peak_mib"] = max(peaks)
         row["seek_peak_trend_mib"] = [max(peaks[i:i + 10]) for i in range(0, len(peaks), 10)]
         row["rss_mib"] = round(process.memory_info().rss / 2**20, 1)
+        if args.profile:
+            status = Path(f"/proc/{app.pid}/status").read_text()
+            peak = re.search(r"^VmHWM:\s+(\d+) kB", status, re.MULTILINE)
+            if peak:
+                row["peak_rss_mib"] = round(int(peak[1]) / 1024, 1)
         if args.settle_ms:
             row["threads"] = process.num_threads()
             sleep(args.settle_ms / 1000)
@@ -274,6 +279,11 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             stages.setdefault(stage, []).append(int(micros))
         row["profile_us"] = {stage: dict(count=len(times), **summarize(times)) for stage, times in stages.items()}
         row["preview_hits"] = events.count("presenting seek preview")
+        row["preroll"] = [
+            dict(packets=int(packets), frames=int(frames), continued=continued == "true")
+            for packets, frames, continued in re.findall(
+                r"preview preroll packets=(\d+) frames=(\d+) continued=(true|false)", events)
+        ]
     row["demux_seeks"] = events.count("demuxer performing seek")
     row["direct"] = "CUDA OpenGL texture upload enabled" in events
     row["passed"] = not row["wrong"] and not any(row["faults"].values()) and row["direct"]
