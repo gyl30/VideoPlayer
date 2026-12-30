@@ -16,6 +16,12 @@ cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --target VideoPlayer
 ```
 
+## 单独验证 FFmpeg 模块
+
+`cargo test --locked -p player-ffmpeg` 只需要 Rust、C 工具链、libclang 和 FFmpeg 开发库。用 pkg-config 发现系统库，或把 `FFMPEG_DIR` 设为包含 `include` 和 `lib` 的安装目录。测试与运行时动态库需要和头文件匹配。Windows 可使用 MSYS2 MINGW64 环境和 Rust 的 `x86_64-pc-windows-gnu` 目标。
+
+安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧的 MP4，检查中文路径、往返定位、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint 和 GStreamer。
+
 ## Linux 开发环境
 
 在 Ubuntu 22.04 x86_64 上验证。使用 rustup 和仓库的 `rust-toolchain.toml` 选择工具链，依赖版本见 `Cargo.lock`。共享内核需要 GStreamer 1.20 或更高版本。以下为 Debian 系发行版的软件包示例。
@@ -126,7 +132,7 @@ install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
 ## 模块和验证
 
 - `rust/ui` 提供共享命令、界面快照、控件分组、布局、快捷键和主题色。按钮复用仓库 `icons/` 中的 SVG，由 Slint 创建和更新控件。
-- `rust/ffmpeg` 独立于窗口和 GStreamer。进度条预览从本地文件定位到前一个关键帧，解码后直接缩到 208×117 以内。连续选中同一个关键帧时复用上一张缩略图。多视频轨、带旋转矩阵、隔行、PQ、HLG 或解码失败时，当前预览线程改用 GStreamer。设置 `VP_PREVIEW_TRACE=1` 可查看实际出图路径和请求秒数。
+- `rust/ffmpeg` 独立于窗口和 GStreamer。进度条预览从本地文件定位到前一个关键帧，解码后直接缩到 208×117 以内。连续选中同一个关键帧时复用上一张缩略图。多视频轨、带旋转矩阵、隔行、PQ、HLG 或解码失败时，当前预览线程改用 GStreamer。设置 `VP_PREVIEW_TRACE=1` 可查看实际出图路径和请求秒数。向后逐帧时 FFmpeg 从关键帧开始解码，按实际显示时间构建局部时间轴。切换文件或重新定位会取消旧请求。遇到不支持的文件或不完整的时间轴时改用 GStreamer。
 - `rust/core` 的 `Player` 接收窗口命令，管理媒体会话和列表。`engine` 使用 GStreamer playbin、appsink 和系统音频输出，`preview` 与反向逐帧读取独立于主播放管道。
 - `rust/ui/src/title.rs` 定义标题栏尺寸、按钮、图标和边缘缩放范围。`rust/ui/src/title/gradient.rs` 定义渐变颜色。`rust/core/src/view/title.rs` 缓存独立于播放进度的标题栏。
 - `rust/slint` 负责窗口、输入、播放控制栏和帧显示，使用 Slint 的无障碍接口。`rust/x11` 负责 X11 窗口定位和浮窗操作。

@@ -1,0 +1,62 @@
+name: Rust FFmpeg
+
+on:
+  push:
+    branches: [main]
+    paths: &media-paths
+      - rust/ffmpeg/**
+      - scripts/test-rust-ffmpeg.sh
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/rust-ffmpeg.yml
+  pull_request:
+    paths: *media-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  media:
+    name: FFmpeg / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev ffmpeg \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install pkg-config ffmpeg
+          echo "FFMPEG_DIR=$(brew --prefix ffmpeg)" >> "$GITHUB_ENV"
+      - name: Test on Unix
+        if: runner.os != 'Windows'
+        run: bash scripts/test-rust-ffmpeg.sh
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-clang
+            mingw-w64-x86_64-ffmpeg
+      - name: Test on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          export FFMPEG_DIR="$(cygpath -w /mingw64)"
+          export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
+          bash scripts/test-rust-ffmpeg.sh --target x86_64-pc-windows-gnu

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# 在没有 GStreamer 和图形桌面的环境中验证本地文件、关键帧定位和片尾排空。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export VP_FFMPEG_TEST_VIDEO="$tmp/本地 视频.mp4"
+ffmpeg -loglevel error -f lavfi -i color=red:s=160x90:r=10:d=1 \
+    -f lavfi -i color=blue:s=160x90:r=10:d=2 \
+    -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' \
+    -r 10 -c:v mpeg4 -g 10 -bf 2 -force_key_frames 1,2 "$VP_FFMPEG_TEST_VIDEO"
+if [[ ${MSYSTEM:-} == MINGW64 ]]; then
+    VP_FFMPEG_TEST_VIDEO=$(cygpath -w "$VP_FFMPEG_TEST_VIDEO")
+fi
+cargo test --locked -p player-ffmpeg "$@" -- --include-ignored
