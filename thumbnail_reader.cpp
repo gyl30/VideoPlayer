@@ -87,9 +87,8 @@ void thumbnail_reader::run()
     {
         std::unique_lock<std::mutex> lock(mutex_);
         const auto requested = [this]() { return stopped_.load() || thumbnail_.pending || exact_.pending; };
-        // 精确预览保留多帧解码缓冲，只在连续定位期间复用。
-        const auto idle = mode_ == decoder_mode::exact ? std::chrono::milliseconds(500) : std::chrono::seconds(5);
-        if (codec_ && !condition_.wait_for(lock, idle, requested))
+        // 小图已独立缓存。鼠标离开进度条后释放全尺寸解码缓冲和工作线程。
+        if (codec_ && !condition_.wait_for(lock, std::chrono::seconds(5), requested))
         {
             lock.unlock();
             avcodec_free_context(&codec_);
@@ -148,6 +147,17 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
     }
 
     const int64_t target_pts = offset + target;
+    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
+    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : nullptr;
+    DEFER(avcodec_free_context(&decoder););
+    if (!decoder || avcodec_parameters_to_context(decoder, par) < 0)
+    {
+        return;
+    }
+    decoder->thread_count = k_decoder_threads;
+    decoder->max_pixels = 4096 * 2304;
+    decoder->err_recognition = AV_EF_EXPLODE;
+
     media_packet input;
     media_frame frame;
     AVPacket *packet = input.raw();
@@ -170,23 +180,23 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             {
                 return;
             }
-            if (video_packets == 1 && !prepare_decoder(decoder_mode::exact))
+            if (video_packets == 1 && avcodec_open2(decoder, codec, nullptr) < 0)
             {
                 return;
             }
-            codec_->skip_frame = packet->pts != AV_NOPTS_VALUE && packet->pts < target_pts ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+            decoder->skip_frame = packet->pts != AV_NOPTS_VALUE && packet->pts < target_pts ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
         }
         else if (result != AVERROR_EOF || video_packets == 0)
         {
             return;
         }
-        if (avcodec_send_packet(codec_, result == AVERROR_EOF ? nullptr : packet) < 0)
+        if (avcodec_send_packet(decoder, result == AVERROR_EOF ? nullptr : packet) < 0)
         {
             return;
         }
         while (!superseded())
         {
-            const int status = avcodec_receive_frame(codec_, raw);
+            const int status = avcodec_receive_frame(decoder, raw);
             if (status == AVERROR(EAGAIN))
             {
                 break;
@@ -236,15 +246,12 @@ bool thumbnail_reader::open()
     return true;
 }
 
-bool thumbnail_reader::prepare_decoder(decoder_mode mode)
+bool thumbnail_reader::prepare_thumbnail_decoder()
 {
-    if (codec_ && mode_ == mode)
+    if (codec_)
     {
-        avcodec_flush_buffers(codec_);
         return true;
     }
-    avcodec_free_context(&codec_);
-    mode_ = mode;
     const AVCodecParameters *parameters = format_->streams[source_.stream_index]->codecpar;
     const AVCodec *codec = avcodec_find_decoder(parameters->codec_id);
     codec_ = codec != nullptr ? avcodec_alloc_context3(codec) : nullptr;
@@ -253,17 +260,10 @@ bool thumbnail_reader::prepare_decoder(decoder_mode mode)
         avcodec_free_context(&codec_);
         return false;
     }
+    // 每次只解一帧，按帧并行没有意义，按片并行才能加快。
+    codec_->thread_type = FF_THREAD_SLICE;
     codec_->thread_count = k_decoder_threads;
-    if (mode == decoder_mode::exact)
-    {
-        codec_->max_pixels = 4096 * 2304;
-        codec_->err_recognition = AV_EF_EXPLODE;
-    }
-    else
-    {
-        codec_->thread_type = FF_THREAD_SLICE;
-        codec_->skip_loop_filter = AVDISCARD_ALL;
-    }
+    codec_->skip_loop_filter = AVDISCARD_ALL;
     if (avcodec_open2(codec_, codec, nullptr) < 0)
     {
         avcodec_free_context(&codec_);
@@ -323,12 +323,12 @@ bool thumbnail_reader::read_keyframe(AVPacket *packet) const
 
 QImage thumbnail_reader::decode(const AVPacket *packet)
 {
-    if (!prepare_decoder(decoder_mode::thumbnail))
+    if (!prepare_thumbnail_decoder())
     {
         return {};
     }
     AVFrame *frame = av_frame_alloc();
-    DEFER(av_frame_free(&frame););
+    DEFER(av_frame_free(&frame); avcodec_flush_buffers(codec_););
     // 随即排空，解码器不必等到后面的帧才输出。
     if (frame == nullptr || avcodec_send_packet(codec_, packet) < 0 || avcodec_send_packet(codec_, nullptr) < 0 ||
         avcodec_receive_frame(codec_, frame) < 0)
