@@ -152,6 +152,7 @@ class playback_session : public QObject
     };
     std::unique_ptr<thumbnail_reader> preview_reader_;
     std::optional<prepared_picture> prepared_picture_;
+    std::shared_ptr<seek_preview> browsing_;
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
     av_clock clock_;
     demuxer demuxer_;

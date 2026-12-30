@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QSlider>
 #include <QSemaphore>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QMessageBox>
@@ -144,6 +145,7 @@ class player_tests : public QObject
     void stale_seek();
     void seek_failure();
     void supersede_blocked_seek();
+    void browse_before_file_seek();
 #endif
 
    private:
@@ -681,6 +683,49 @@ void player_tests::software_decode_budget()
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {60000, 1001}, 0);
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV420P10LE, {0, 1}, 0);
     check(AV_CODEC_ID_HEVC, 3840, AV_PIX_FMT_YUV444P10LE, {24, 1}, 0);
+}
+
+void player_tests::browse_before_file_seek()
+{
+    safe_queue<std::shared_ptr<media_packet>> video(1000), audio(1000);
+    demuxer source;
+    QVERIFY(source.open(video_path_.toStdString(), &video, &audio));
+    std::atomic<int> completed{0};
+    source.set_seek_cb([&](bool success, double, int) { completed.store(success ? 1 : -1); });
+    auto preview = std::make_shared<seek_preview>(seek_preview::startup::deferred);
+    auto frame = std::make_shared<media_frame>();
+    frame->set_timestamp(20);
+    preview->on_first(20, [](auto) { return true; });
+    QVERIFY(preview->publish(frame));
+    source.seek(0.2, preview);
+    std::thread worker([&] { source.run(); });
+    const auto stop = qScopeGuard([&]
+    {
+        source.stop();
+        video.abort();
+        audio.abort();
+        worker.join();
+    });
+    std::shared_ptr<media_packet> packet;
+    QVERIFY(video.pop(packet));
+    QVERIFY(packet && packet->flush());
+    QCOMPARE(packet->take_preview(), preview);
+    QVERIFY(audio.empty());
+    QCOMPARE(seek_calls.load(), 0);
+
+    source.seek(0.4);
+    QTRY_COMPARE(completed.load(), 1);
+    QCOMPARE(seek_calls.load(), 1);
+    QVERIFY(!preview->browsing());
+
+    completed.store(0);
+    fail_seek.store(true);
+    auto missing = std::make_shared<seek_preview>(seek_preview::startup::deferred);
+    source.seek(0.6, missing);
+    QTRY_COMPARE(completed.load(), -1);
+    QVERIFY(!missing->browsing());
+    QCOMPARE(video.serial(), 3);
+    QCOMPARE(audio.serial(), video.serial());
 }
 
 void player_tests::supersede_blocked_seek()

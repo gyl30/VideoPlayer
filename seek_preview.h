@@ -11,6 +11,59 @@
 class seek_preview
 {
    public:
+    enum class startup { parallel, deferred };
+    explicit seek_preview(startup mode = startup::parallel) : browsing_(mode == startup::deferred) {}
+
+    [[nodiscard]] bool browsing()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return browsing_;
+    }
+
+    void resume()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        browsing_ = false;
+        available_.notify_all();
+    }
+
+    void wait_for_playback()
+    {
+        using namespace std::chrono_literals;
+        std::unique_lock<std::mutex> lock(mutex_);
+        // 预览未命中时尽早交给主解码器。命中后给下一次短跳留出时间。
+        available_.wait_for(lock, 75ms, [this] { return !browsing_ || sent_; });
+        if (sent_)
+        {
+            available_.wait_for(lock, 220ms, [this] { return !browsing_; });
+        }
+        browsing_ = false;
+        available_.notify_all();
+    }
+
+    void request_step()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (browsing_)
+        {
+            ++steps_;
+            available_.notify_all();
+        }
+    }
+
+    std::shared_ptr<media_frame> wait_step()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        available_.wait(lock, [this] { return !browsing_ || (sent_ && steps_ && frame_); });
+        if (!browsing_)
+        {
+            return {};
+        }
+        --steps_;
+        available_.notify_all();
+        return std::move(frame_);
+    }
+
     [[nodiscard]] bool closed() const { return closed_.load(); }
 
     using first_sink = std::function<bool(std::shared_ptr<media_frame>)>;
@@ -46,7 +99,7 @@ class seek_preview
         std::lock_guard<std::mutex> lock(mutex_);
         if (frame_)
         {
-            available_.notify_one();
+            available_.notify_all();
         }
         return std::move(frame_);
     }
@@ -54,10 +107,11 @@ class seek_preview
     void close()
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        browsing_ = false;
         closed_ = true;
         first_ = {};
         frame_.reset();
-        available_.notify_one();
+        available_.notify_all();
     }
 
    private:
@@ -69,10 +123,16 @@ class seek_preview
             sent_ = frame->timestamp() == target_ && first_(std::move(frame));
             first_ = {};
             closed_ = !sent_;
-            available_.notify_one();
+            if (closed_)
+            {
+                browsing_ = false;
+            }
         }
+        available_.notify_all();
     }
 
+    bool browsing_;
+    size_t steps_ = 0;
     first_sink first_;
     int64_t target_ = AV_NOPTS_VALUE;
     std::atomic<bool> sent_{false};

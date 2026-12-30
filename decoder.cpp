@@ -610,6 +610,14 @@ void decoder::run()
                         LOG_INFO("presenting seek preview at {}", first->timestamp());
                         return true;
                     });
+                    while (auto next = preview->wait_step())
+                    {
+                        if (next->timestamp() <= discard_until || current_serial != packet_queue_->serial() || !enqueue(next, true))
+                        {
+                            break;
+                        }
+                        discard_until = next->timestamp();
+                    }
                 }
             }
             continue;

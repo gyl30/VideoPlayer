@@ -347,6 +347,11 @@ void playback_session::deliver_video_frame()
             return;
         }
         buffered_target_.reset();
+        if (browsing_ && pending_seek_serial_ == frame->serial())
+        {
+            pending_seek_serial_.reset();
+            emit seek_finished(true, position());
+        }
         emit frame_ready(std::move(frame));
     }
 }
@@ -394,6 +399,11 @@ bool playback_session::finished() const
 
 void playback_session::set_paused(bool paused)
 {
+    if (!paused && browsing_)
+    {
+        browsing_->resume();
+        browsing_.reset();
+    }
     if (!paused && sync_thread_ && sync_thread_->rewound())
     {
         seek(position());
@@ -479,6 +489,10 @@ void playback_session::step_forward()
         }
         else
         {
+            if (browsing_)
+            {
+                browsing_->request_step();
+            }
             sync_thread_->step();
         }
     }
@@ -525,8 +539,11 @@ void playback_session::seek(double target, seek_mode mode)
         emit seek_finished(true, target);
         return;
     }
+    browsing_.reset();
+    const double distance = target - position();
     std::shared_ptr<seek_preview> preview;
-    if (mode == seek_mode::browse && preview_reader_ && using_hardware_decode() && audio_sync_ != audio_sync::reload && target != position())
+    bool start = false;
+    if (mode == seek_mode::browse && preview_reader_ && using_hardware_decode() && audio_sync_ != audio_sync::reload && distance != 0.0)
     {
         if (prepared_picture_ && prepared_picture_->target == target && !prepared_picture_->frames->closed())
         {
@@ -534,8 +551,13 @@ void playback_session::seek(double target, seek_mode mode)
         }
         else
         {
-            preview = std::make_shared<seek_preview>();
-            preview_reader_->request_exact(target, preview);
+            start = true;
+            const bool nearby = distance > 0 && distance <= 0.5;
+            preview = std::make_shared<seek_preview>(nearby ? seek_preview::startup::deferred : seek_preview::startup::parallel);
+            if (nearby)
+            {
+                browsing_ = preview;
+            }
         }
     }
     else if (preview_reader_)
@@ -544,7 +566,11 @@ void playback_session::seek(double target, seek_mode mode)
     }
     prepared_picture_.reset();
     audio_sync_ = audio_sync::aligned;
-    demuxer_.seek(target, std::move(preview));
+    demuxer_.seek(target, preview);
+    if (start)
+    {
+        preview_reader_->request_exact(target, std::move(preview));
+    }
     if (audio_backend_ != nullptr)
     {
         audio_backend_->discard_stale_audio();

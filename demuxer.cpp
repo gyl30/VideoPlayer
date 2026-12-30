@@ -2,6 +2,7 @@
 #include <cmath>
 #include <thread>
 #include "demuxer.h"
+#include "seek_preview.h"
 #include "log.h"
 
 extern "C"
@@ -49,6 +50,10 @@ void demuxer::stop()
     // 先中断 FFmpeg 读写，再唤醒片尾等待。
     abort_.store(true);
     const std::lock_guard<std::mutex> lock(seek_mutex_);
+    if (preview_)
+    {
+        preview_->resume();
+    }
     seek_changed_.notify_one();
 }
 
@@ -220,6 +225,10 @@ void demuxer::seek(double seconds, std::shared_ptr<seek_preview> preview)
     std::lock_guard<std::mutex> lock(seek_mutex_);
     LOG_INFO("demuxer seek requested to {}", seconds);
     eof_reached_.store(false);
+    if (preview_)
+    {
+        preview_->resume();
+    }
     preview_ = std::move(preview);
     seek_req_.store(seconds);
     seek_changed_.notify_one();
@@ -411,8 +420,25 @@ void demuxer::run()
             const double target = seek_req_.exchange(-1.0);
             if (target >= 0.0)
             {
-                LOG_INFO("demuxer performing seek to {}", target);
                 audio_shift_ = audio_delay_.load();
+                const bool browsing = video_queue_ && preview_ && preview_->browsing();
+                if (browsing)
+                {
+                    // 视频先接收新序号的预览。音频等实际定位后再恢复。
+                    auto frames = preview_;
+                    auto flush = media_packet::create_flush(target, audio_shift_, frames);
+                    flush->set_serial(video_queue_->serial());
+                    video_queue_->finish_seek(std::move(flush));
+                    lock.unlock();
+                    frames->wait_for_playback();
+                    lock.lock();
+                    if (abort_.load() || seek_req_.load() >= 0.0)
+                    {
+                        continue;
+                    }
+                    preview_.reset();
+                }
+                LOG_INFO("demuxer performing seek to {}", target);
                 // 声音推后时，目标处要听到的是更早的声音，须从那里读起。
                 const auto seek_target = start_time_ + static_cast<int64_t>((target - std::max(audio_shift_, 0.0)) * AV_TIME_BASE);
                 // 只有读取线程访问文件。定位期间允许界面替换目标，旧结果不得恢复新队列。
@@ -441,7 +467,7 @@ void demuxer::run()
 
                 for (auto *queue : {video_queue_, audio_queue_})
                 {
-                    if (queue == nullptr)
+                    if (queue == nullptr || (browsing && queue == video_queue_ && ret >= 0))
                     {
                         continue;
                     }
@@ -452,6 +478,11 @@ void demuxer::run()
                     if (queue == audio_queue_ && audio_switched_ && !pkt->set_stream(stream(audio_index_)))
                     {
                         LOG_ERROR("demuxer copy audio parameters failed");
+                    }
+                    if (browsing && queue == video_queue_)
+                    {
+                        queue->push(std::move(pkt), true);
+                        continue;
                     }
                     queue->finish_seek(std::move(pkt));
                 }

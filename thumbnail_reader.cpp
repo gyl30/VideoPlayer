@@ -127,6 +127,7 @@ void thumbnail_reader::run()
             auto preview = preview_;
             lock.unlock();
             read_exact(seconds, *preview);
+            preview->resume();
             if (exact_pts_ == AV_NOPTS_VALUE)
             {
                 avcodec_free_context(&codec_);
