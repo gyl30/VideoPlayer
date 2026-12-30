@@ -866,7 +866,7 @@ void main_window::create_timers()
                                       true,
                                       [this]()
                                       {
-                                          if (pending_seek_target_ >= 0.0)
+                                          if (pending_seek_target_)
                                           {
                                               execute_seek(seek_mode::deferred);
                                           }
@@ -1886,7 +1886,7 @@ double main_window::position() const
     {
         return 0.0;
     }
-    return pending_seek_target_ >= 0.0 ? pending_seek_target_ : session_->position();
+    return pending_seek_target_ ? *pending_seek_target_ : session_->position();
 }
 
 void main_window::execute(player_command command)
@@ -2490,10 +2490,6 @@ void main_window::on_toggle_pause()
         return;
     }
 
-    if (paused_ && std::exchange(audio_needs_seek_, false) && !session_->align_paused_audio())
-    {
-        request_seek(position());
-    }
     paused_ = !paused_;
     LOG_INFO("toggle pause state new state paused {}", paused_);
     session_->set_paused(paused_);
@@ -2747,13 +2743,12 @@ void main_window::step_frame(bool forward)
     }
     // 上一次跳转的画面还没出来时忽略，连续按键不会越过没看到的帧。
     const std::optional<double> previous = session_->previous_frame_position();
-    if (pending_seek_target_ >= 0.0 || !previous.has_value())
+    if (pending_seek_target_ || !previous.has_value())
     {
         return;
     }
     if (forward)
     {
-        audio_needs_seek_ = session_->media().audio_index() >= 0;
         session_->step_forward();
     }
     else
@@ -2801,7 +2796,7 @@ void main_window::set_loop(std::optional<double> start, std::optional<double> en
 
 void main_window::check_loop()
 {
-    if (!paused_ && !slider_seek_->isSliderDown() && pending_seek_target_ < 0.0 && session_->position() >= *loop_end_)
+    if (!paused_ && !slider_seek_->isSliderDown() && !pending_seek_target_ && session_->position() >= *loop_end_)
     {
         request_seek(*loop_start_);
     }
@@ -2865,7 +2860,7 @@ void main_window::request_seek(double target, seek_mode mode)
         thumbnails_->cancel_exact();
     }
     pending_seek_target_ = bounded_seek_target(target);
-    update_seek_display(pending_seek_target_);
+    update_seek_display(*pending_seek_target_);
     if (mode == seek_mode::remote)
     {
         // 连续的桌面定位共用第一个请求的截止时间，持续输入也能出画。
@@ -2886,14 +2881,13 @@ void main_window::request_seek(double target, seek_mode mode)
 
 void main_window::execute_seek(seek_mode mode)
 {
-    const double target = pending_seek_target_;
+    const double target = *pending_seek_target_;
     const auto &media = session_->media();
     const bool preview = paused_ && thumbnails_ && !audio_only_mode_ && mode != seek_mode::previous_frame && target != session_->position() &&
                          session_->using_hardware_decode() && thumbnail_reader::supports_exact(media.codec_par(media.video_index()));
-    audio_needs_seek_ = false;
     auto frames = preview ? std::make_shared<seek_preview>() : nullptr;
     session_->seek(target, frames);
-    if (frames && pending_seek_target_ >= 0.0)
+    if (frames && pending_seek_target_)
     {
         thumbnails_->request_exact(target, std::move(frames));
     }
@@ -2911,7 +2905,7 @@ void main_window::on_seek_finished(bool success, double position)
     {
         return;
     }
-    pending_seek_target_ = -1.0;
+    pending_seek_target_.reset();
     if (!success && thumbnails_)
     {
         thumbnails_->cancel_exact();
@@ -2969,7 +2963,7 @@ void main_window::on_slider_released()
 void main_window::on_update_ui()
 {
     // 暂停中逐帧到达结尾时停在最后一帧。
-    if (pending_seek_target_ < 0.0 && !paused_ && session_->finished())
+    if (!pending_seek_target_ && !paused_ && session_->finished())
     {
         finish_playback();
         return;
@@ -3142,8 +3136,7 @@ bool main_window::close_session(QSettings &settings, playback_resources *next)
     update_subtitle();
 
     paused_ = false;
-    audio_needs_seek_ = false;
-    pending_seek_target_ = -1.0;
+    pending_seek_target_.reset();
     last_saved_progress_second_ = 0;
     current_media_path_.clear();
     current_playback_playlist_id_.clear();

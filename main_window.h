@@ -343,9 +343,7 @@ class main_window : public QMainWindow
     std::unique_ptr<thumbnail_reader> thumbnails_;
     bool paused_ = false;
     double duration_ = 0.0;
-    double pending_seek_target_ = -1.0;
-    // 逐帧后声音仍停在原处，恢复播放前须重新定位。
-    bool audio_needs_seek_ = false;
+    std::optional<double> pending_seek_target_;
     std::optional<double> loop_start_;
     std::optional<double> loop_end_;
     QList<media_chapter> chapters_;

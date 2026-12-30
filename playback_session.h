@@ -95,14 +95,21 @@ class playback_session : public QObject
     void set_deinterlace(bool enabled);
     // 暂停时逐帧前进；后退须跳转到当前画面开始之前。
     void step_forward();
-    [[nodiscard]] bool align_paused_audio() { return !audio_backend_ || audio_backend_->align_paused(position()); }
     // 紧挨当前画面之前的时刻，跳转尚未完成时为空。
     [[nodiscard]] std::optional<double> previous_frame_position() const;
     void seek(double target, std::shared_ptr<seek_preview> preview = {});
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
-    void select_audio(int stream_index) { demuxer_.select_audio(stream_index); }
+    void select_audio(int stream_index)
+    {
+        demuxer_.select_audio(stream_index);
+        audio_sync_ = audio_sync::reload;
+    }
     // 声音相对画面推后的秒数，负数为提前，同样在跳转后生效。
-    void set_audio_delay(double seconds) { demuxer_.set_audio_delay(seconds); }
+    void set_audio_delay(double seconds)
+    {
+        demuxer_.set_audio_delay(seconds);
+        audio_sync_ = audio_sync::reload;
+    }
 
    signals:
     void frame_ready(std::shared_ptr<media_frame> frame);
@@ -124,6 +131,8 @@ class playback_session : public QObject
     safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
     safe_queue<std::shared_ptr<media_frame>> video_frames_{16};
     std::shared_ptr<media_frame> pending_video_frame_;
+    enum class audio_sync { aligned, video_advanced, reload };
+    audio_sync audio_sync_ = audio_sync::aligned;
     std::optional<int64_t> buffered_target_;
     std::optional<int> pending_seek_serial_;
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};

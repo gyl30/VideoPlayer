@@ -361,6 +361,14 @@ void playback_session::set_paused(bool paused)
 {
     if (audio_backend_ != nullptr)
     {
+        if (!paused && audio_sync_ == audio_sync::video_advanced)
+        {
+            audio_sync_ = audio_sync::aligned;
+            if (!audio_backend_->align_paused(position()))
+            {
+                seek(position());
+            }
+        }
         audio_backend_->pause(paused);
     }
     paused ? clock_.pause() : clock_.resume();
@@ -408,6 +416,10 @@ void playback_session::step_forward()
 {
     if (sync_thread_ != nullptr)
     {
+        if (audio_backend_ && audio_sync_ == audio_sync::aligned)
+        {
+            audio_sync_ = audio_sync::video_advanced;
+        }
         sync_thread_->step();
     }
 }
@@ -426,13 +438,15 @@ std::optional<double> playback_session::previous_frame_position() const
 
 void playback_session::seek(double target, std::shared_ptr<seek_preview> preview)
 {
-    buffered_target_ = audio_backend_ == nullptr && sync_thread_ != nullptr ? sync_thread_->try_seek_buffered(target) : std::nullopt;
+    buffered_target_ = sync_thread_ && audio_sync_ != audio_sync::reload ? sync_thread_->try_seek_buffered(target) : std::nullopt;
     if (buffered_target_)
     {
+        audio_sync_ = audio_backend_ ? audio_sync::video_advanced : audio_sync::aligned;
         pending_seek_serial_.reset();
         emit seek_finished(true, target);
         return;
     }
+    audio_sync_ = audio_sync::aligned;
     demuxer_.seek(target, std::move(preview));
     if (audio_backend_ != nullptr)
     {

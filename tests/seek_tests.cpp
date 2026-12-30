@@ -32,6 +32,7 @@ class seek_tests : public QObject
     void low_frame_rate_keeps_up();
     void video_read_ahead();
     void paused_seek_read_ahead();
+    void paused_seek_reuses_exact_frame_data();
     void paused_seek_reuses_exact_frame();
     void paused_seek_preserves_nonreference_b_frames();
     void buffered_seek_supersedes_pending_delivery();
@@ -56,6 +57,7 @@ class seek_tests : public QObject
     QTemporaryDir directory_;
     QString media_path_;
     QString video_only_path_;
+    QString pcm_path_;
     QString offset_path_;
     QString low_rate_path_;
     QString ramp_path_;
@@ -108,7 +110,9 @@ void seek_tests::initTestCase()
     const QStringList audio = {"-f", "lavfi", "-i", "sine=duration=12"};
     const QStringList encode = {"-c:v", "mpeg4", "-q:v", "1", "-g", "100", "-bf", "2", "-sc_threshold", "1000000000"};
     media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "aac", media_path_});
-    // 单独编码，避免部分 FFmpeg 版本按 AAC 编码延迟推后画面时间。
+    // AAC 编码延迟可能推后视频时间，精确帧命中用无延迟的 PCM 另测。
+    pcm_path_ = directory_.filePath("pcm.mkv");
+    media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "pcm_s16le", pcm_path_});
     media_fixture::run_ffmpeg(video + encode + QStringList{video_only_path_});
     media_fixture::run_ffmpeg(video + audio + encode + QStringList{"-c:a", "mp2", "-output_ts_offset", "100", offset_path_});
     media_fixture::run_ffmpeg({"-f",
@@ -353,10 +357,18 @@ void seek_tests::paused_seek_read_ahead()
     QTRY_VERIFY(shown > 3.0 + k_frame_seconds);
 }
 
+void seek_tests::paused_seek_reuses_exact_frame_data()
+{
+    QTest::addColumn<QString>("path");
+    QTest::newRow("仅视频") << video_only_path_;
+    QTest::newRow("音视频") << pcm_path_;
+}
+
 void seek_tests::paused_seek_reuses_exact_frame()
 {
+    QFETCH(QString, path);
     playback_session session;
-    QVERIFY(session.open(video_only_path_.toStdString(), {}));
+    QVERIFY(session.open(path.toStdString(), {}));
     session.set_paused(true);
     const double tick = av_q2d(session.media().time_base(session.media().video_index()));
     QList<double> shown;
@@ -393,8 +405,17 @@ void seek_tests::paused_seek_reuses_exact_frame()
     QTRY_VERIFY(!shown.empty());
     QCOMPARE(shown.size(), 1);
     QCOMPARE(shown.first(), 5.0);
+    QTRY_COMPARE(session.statistics().video.count, size_t{1});
+    const int before = serial;
+    if (path == pcm_path_)
+    {
+        session.set_audio_delay(0.2);
+    }
+    session.seek(5.1);
+    QTRY_VERIFY(qFuzzyCompare(shown.last(), 5.1));
+    QCOMPARE(serial != before, path == pcm_path_);
     session.set_paused(false);
-    QTRY_VERIFY(shown.last() > 5.0);
+    QTRY_VERIFY(shown.last() > 5.1);
 }
 
 void seek_tests::paused_seek_preserves_nonreference_b_frames()
