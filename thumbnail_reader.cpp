@@ -225,11 +225,13 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             }
             codec_->skip_frame = packet->pts != AV_NOPTS_VALUE && packet->pts < target_pts ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
         }
-        else if (result != AVERROR_EOF || video_packets == 0)
+        else if (result != AVERROR_EOF || (!resume && video_packets == 0))
         {
             return;
         }
-        if (avcodec_send_packet(codec_, result == AVERROR_EOF ? nullptr : packet) < 0)
+        // 复用读头时可能已经送过排空包，解码器中仍有尚未取出的延迟帧。
+        const int sent = avcodec_send_packet(codec_, result == AVERROR_EOF ? nullptr : packet);
+        if (sent < 0 && !(resume && result == AVERROR_EOF && sent == AVERROR_EOF))
         {
             return;
         }

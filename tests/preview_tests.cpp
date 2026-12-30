@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QCryptographicHash>
 #include <QLabel>
 #include <QSettings>
 #include <QSlider>
@@ -27,6 +28,7 @@ class preview_tests : public QObject
     void first_frame_handoff();
     void deferred_steps();
     void exact_seeks_change_direction();
+    void exact_pixels_survive_seeks();
     void unreadable_file_is_silent();
     void same_second_follows_mouse();
     void hover_shows_picture();
@@ -364,6 +366,64 @@ void preview_tests::exact_seeks_change_direction()
     reader.cancel_exact();
     QTest::qWait(600);
     check(1850);
+}
+
+void preview_tests::exact_pixels_survive_seeks()
+{
+    if (!media_fixture::has_encoder("libx264"))
+    {
+        QSKIP("此项需要 FFmpeg 的 libx264 编码器");
+    }
+    const QString clip = path("pixels.mkv");
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i", "testsrc2=s=3890x2140:r=10:d=1.6", "-c:v", "libx264", "-threads", "2",
+                               "-preset", "ultrafast", "-g", "8", "-bf", "3", "-x264-params", "b-adapt=0:scenecut=0", clip});
+    const QString hashes = path("pixels.sha256");
+    media_fixture::run_ffmpeg({"-threads", "2", "-i", clip, "-f", "framehash", "-hash", "sha256", hashes});
+    QFile reference(hashes);
+    QVERIFY(reference.open(QIODevice::ReadOnly));
+    QList<QByteArray> expected;
+    while (!reference.atEnd())
+    {
+        const auto line = reference.readLine();
+        if (!line.startsWith('#'))
+        {
+            expected.append(line.split(',').last().trimmed());
+        }
+    }
+    QCOMPARE(expected.size(), 16);
+
+    QList<std::shared_ptr<media_frame>> held;
+    {
+        thumbnail_reader reader({clip.toStdString(), 0}, {200, 200});
+        for (int index : {5, 6, 13, 2, 11, 15, 0})
+        {
+            auto frames = std::make_shared<seek_preview>();
+            reader.request_exact(index / 10.0, frames);
+            std::shared_ptr<media_frame> picture;
+            QTRY_VERIFY_WITH_TIMEOUT(picture || (picture = frames->take()), 3000);
+            QCOMPARE(picture->timestamp(), index * 100);
+            held.append(picture);
+        }
+    }
+    // 读头已经销毁。逐行核对可见像素，跳过解码器对齐所需的填充。
+    for (const auto &picture : held)
+    {
+        const AVFrame *raw = picture->raw();
+        QCOMPARE(raw->format, int(AV_PIX_FMT_YUV420P));
+        QCOMPARE(raw->width, 3890);
+        QCOMPARE(raw->height, 2140);
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (int plane = 0; plane < 3; ++plane)
+        {
+            const int divisor = plane == 0 ? 1 : 2;
+            for (int y = 0; y < raw->height / divisor; ++y)
+            {
+                const auto *row = reinterpret_cast<const char *>(raw->data[plane] + y * raw->linesize[plane]);
+                hash.addData(QByteArray::fromRawData(row, raw->width / divisor));
+            }
+        }
+        QCOMPARE(hash.result().toHex(), expected.at(picture->timestamp() / 100));
+    }
 }
 
 void preview_tests::unreadable_file_is_silent()
