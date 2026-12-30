@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <utility>
 #include "deinterlacer.h"
 #include "frame_image.h"
 #include "playback_profile.h"
@@ -11,8 +12,25 @@
 namespace
 {
 constexpr int k_decoder_threads = 4;
+constexpr auto k_exact_idle = std::chrono::milliseconds(400);
 // 没有索引的文件可能落在离关键帧很远处，不值得为小图一直读下去。
 constexpr int k_max_skipped_packets = 2000;
+
+bool can_continue(AVStream *stream, int64_t previous, int64_t target)
+{
+    if (previous == AV_NOPTS_VALUE || target <= previous)
+    {
+        return false;
+    }
+    const int64_t distance = av_sat_sub64(target, previous);
+    if (av_compare_ts(distance, stream->time_base, 1, AVRational{1, 2}) <= 0)
+    {
+        return true;
+    }
+    // 较远的目标只有在索引确认仍需从同一关键帧开始时才值得接着解码。
+    const int key = av_index_search_timestamp(stream, previous, AVSEEK_FLAG_BACKWARD);
+    return key >= 0 && key == av_index_search_timestamp(stream, target, AVSEEK_FLAG_BACKWARD);
+}
 }    // namespace
 
 thumbnail_reader::~thumbnail_reader()
@@ -87,11 +105,12 @@ void thumbnail_reader::run()
     {
         std::unique_lock<std::mutex> lock(mutex_);
         const auto requested = [this]() { return stopped_.load() || thumbnail_.pending || exact_.pending; };
-        // 小图已独立缓存。鼠标离开进度条后释放全尺寸解码缓冲和工作线程。
-        if (codec_ && !condition_.wait_for(lock, std::chrono::seconds(5), requested))
+        const auto idle = exact_pts_ == AV_NOPTS_VALUE ? std::chrono::seconds(5) : k_exact_idle;
+        if (codec_ && !condition_.wait_for(lock, idle, requested))
         {
             lock.unlock();
             avcodec_free_context(&codec_);
+            exact_pts_ = AV_NOPTS_VALUE;
             continue;
         }
         condition_.wait(lock, requested);
@@ -107,12 +126,19 @@ void thumbnail_reader::run()
         {
             auto preview = preview_;
             lock.unlock();
-            // 小图已经独立缓存，精确定位期间不再同时保留另一套全尺寸解码缓冲。
-            avcodec_free_context(&codec_);
             read_exact(seconds, *preview);
+            if (exact_pts_ == AV_NOPTS_VALUE)
+            {
+                avcodec_free_context(&codec_);
+            }
             continue;
         }
         lock.unlock();
+        if (exact_pts_ != AV_NOPTS_VALUE)
+        {
+            avcodec_free_context(&codec_);
+            exact_pts_ = AV_NOPTS_VALUE;
+        }
         const QImage image = read(seconds);
         if (!image.isNull() && !superseded())
         {
@@ -136,7 +162,7 @@ bool thumbnail_reader::supports_exact(const AVCodecParameters *par)
 void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
 {
     const playback_profile timer;
-    const AVStream *stream = format_->streams[source_.stream_index];
+    AVStream *stream = format_->streams[source_.stream_index];
     const auto *par = stream->codecpar;
     if (!supports_exact(par) || !(seconds >= 0.0 && seconds <= k_max_media_seconds))
     {
@@ -144,22 +170,30 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
     }
     const int64_t offset = format_->start_time == AV_NOPTS_VALUE ? 0 : av_rescale_q(format_->start_time, AV_TIME_BASE_Q, stream->time_base);
     const int64_t target = av_rescale_q(static_cast<int64_t>(seconds * AV_TIME_BASE), AV_TIME_BASE_Q, stream->time_base);
-    if (target < 0 || offset > INT64_MAX - target || av_seek_frame(format_, source_.stream_index, offset + target, AVSEEK_FLAG_BACKWARD) < 0)
+    if (target < 0 || offset > INT64_MAX - target)
     {
         return;
     }
 
     const int64_t target_pts = offset + target;
-    const AVCodec *codec = avcodec_find_decoder(par->codec_id);
-    AVCodecContext *decoder = codec ? avcodec_alloc_context3(codec) : nullptr;
-    DEFER(avcodec_free_context(&decoder););
-    if (!decoder || avcodec_parameters_to_context(decoder, par) < 0)
+    const bool resume = can_continue(stream, std::exchange(exact_pts_, AV_NOPTS_VALUE), target_pts);
+    if (!resume)
     {
-        return;
+        avcodec_free_context(&codec_);
+        if (av_seek_frame(format_, source_.stream_index, target_pts, AVSEEK_FLAG_BACKWARD) < 0)
+        {
+            return;
+        }
+        const AVCodec *codec = avcodec_find_decoder(par->codec_id);
+        codec_ = codec ? avcodec_alloc_context3(codec) : nullptr;
+        if (!codec_ || avcodec_parameters_to_context(codec_, par) < 0)
+        {
+            return;
+        }
+        codec_->thread_count = k_decoder_threads;
+        codec_->max_pixels = 4096 * 2304;
+        codec_->err_recognition = AV_EF_EXPLODE;
     }
-    decoder->thread_count = k_decoder_threads;
-    decoder->max_pixels = 4096 * 2304;
-    decoder->err_recognition = AV_EF_EXPLODE;
 
     media_packet input;
     media_frame frame;
@@ -175,7 +209,7 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
         const int result = av_read_frame(format_, packet);
         if (result >= 0)
         {
-            if (packet->stream_index != source_.stream_index || (video_packets == 0 && !(packet->flags & AV_PKT_FLAG_KEY)))
+            if (packet->stream_index != source_.stream_index || (!resume && video_packets == 0 && !(packet->flags & AV_PKT_FLAG_KEY)))
             {
                 continue;
             }
@@ -183,23 +217,23 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             {
                 return;
             }
-            if (video_packets == 1 && avcodec_open2(decoder, codec, nullptr) < 0)
+            if (!resume && video_packets == 1 && avcodec_open2(codec_, codec_->codec, nullptr) < 0)
             {
                 return;
             }
-            decoder->skip_frame = packet->pts != AV_NOPTS_VALUE && packet->pts < target_pts ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+            codec_->skip_frame = packet->pts != AV_NOPTS_VALUE && packet->pts < target_pts ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
         }
         else if (result != AVERROR_EOF || video_packets == 0)
         {
             return;
         }
-        if (avcodec_send_packet(decoder, result == AVERROR_EOF ? nullptr : packet) < 0)
+        if (avcodec_send_packet(codec_, result == AVERROR_EOF ? nullptr : packet) < 0)
         {
             return;
         }
         while (!superseded())
         {
-            const int status = avcodec_receive_frame(decoder, raw);
+            const int status = avcodec_receive_frame(codec_, raw);
             if (status == AVERROR(EAGAIN))
             {
                 break;
@@ -220,15 +254,21 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             if (last == AV_NOPTS_VALUE)
             {
                 timer.record("exact_decode");
+                if (resume)
+                {
+                    timer.record("exact_continue");
+                }
             }
             last = raw->pts;
             frame.set_timestamp(av_sat_sub64(last, offset));
             if (!preview.publish(scaler_.to_display_frame(raw)))
             {
+                exact_pts_ = last;
                 return;
             }
         }
     }
+    exact_pts_ = last;
 }
 
 bool thumbnail_reader::open()

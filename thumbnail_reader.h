@@ -78,6 +78,8 @@ class thumbnail_reader : public QObject
     quint64 processing_ = 0;
     AVFormatContext *format_ = nullptr;
     AVCodecContext *codec_ = nullptr;
+    // 有效时 codec_ 和文件读头都停在同一次精确预览的解码序列中。
+    int64_t exact_pts_ = AV_NOPTS_VALUE;
     video_scaler scaler_;
     // 不同目标时间可以落在同一关键帧，图片只按实际占用计费一次。
     QCache<int64_t, int64_t> keyframes_{4096};

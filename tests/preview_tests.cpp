@@ -24,6 +24,7 @@ class preview_tests : public QObject
     void queued_preview_is_superseded();
     void thumbnail_after_idle();
     void exact_frame_and_cancellation();
+    void exact_seeks_change_direction();
     void unreadable_file_is_silent();
     void same_second_follows_mouse();
     void hover_shows_picture();
@@ -258,6 +259,42 @@ void preview_tests::exact_frame_and_cancellation()
     reader.cancel_exact();
     QTRY_COMPARE(ready.size(), 1);
     QVERIFY(ready.first().first().value<QImage>().pixelColor(50, 50).red() < 30);
+}
+
+void preview_tests::exact_seeks_change_direction()
+{
+    if (!media_fixture::has_encoder("libx264"))
+    {
+        QSKIP("此项需要 FFmpeg 的 libx264 编码器");
+    }
+    const QString clip = path("direction.mkv");
+    media_fixture::run_ffmpeg({"-f", "lavfi", "-i",
+                               "color=black:s=3840x2160:r=20:d=1[a];color=white:s=3840x2160:r=20:d=1[b];[a][b]concat",
+                               "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-g", "20",
+                               "-bf", "3", "-x264-params", "b-adapt=0:scenecut=0", "-output_ts_offset", "3", clip});
+    thumbnail_reader reader({clip.toStdString(), 0, 0, {0, 1}}, {200, 200});
+    const auto check = [&](int ms)
+    {
+        auto frames = std::make_shared<seek_preview>();
+        reader.request_exact(ms / 1000.0, frames);
+        std::shared_ptr<media_frame> frame;
+        QTRY_VERIFY_WITH_TIMEOUT(frame || (frame = frames->take()), 3000);
+        QCOMPARE(frame->timestamp(), ms);
+        const int luma = frame->raw()->data[0][0];
+        QVERIFY(ms < 1000 ? luma < 30 : luma > 220);
+    };
+    for (int ms : {0, 350, 850, 1150, 1550, 350, 350, 1150})
+    {
+        check(ms);
+    }
+    QSignalSpy ready(&reader, &thumbnail_reader::ready);
+    reader.request(0.25);
+    QTRY_COMPARE(ready.size(), 1);
+    QVERIFY(ready.first().first().value<QImage>().pixelColor(50, 50).red() < 30);
+    check(1450);
+    reader.cancel_exact();
+    QTest::qWait(600);
+    check(1850);
 }
 
 void preview_tests::unreadable_file_is_silent()
