@@ -200,6 +200,13 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         row["seek_peak_mib"] = max(peaks)
         row["seek_peak_trend_mib"] = [max(peaks[i:i + 10]) for i in range(0, len(peaks), 10)]
         row["rss_mib"] = round(process.memory_info().rss / 2**20, 1)
+        if args.settle_ms:
+            row["threads"] = process.num_threads()
+            sleep(args.settle_ms / 1000)
+            state("Paused")
+            row["settled"] = dict(ms=args.settle_ms, threads=process.num_threads(),
+                                  rss_mib=round(process.memory_info().rss / 2**20, 1),
+                                  vram_mib=memory.used_mib(app.pid))
         dbus.Interface(obj, bench["ROOT"]).Quit()
         check(app.wait(timeout=5) == 0, "退出失败")
         row["latencies_ms"] = latency
@@ -245,12 +252,15 @@ if __name__ == "__main__":
     parser.add_argument("--seeks", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--play", type=float, default=1.3, help="定位前连续播放并采样的秒数")
+    parser.add_argument("--settle-ms", type=int, default=0, help="定位结束后保持暂停，等待指定毫秒数再测驻留内存、显存和线程")
     parser.add_argument("--free-mib", type=int, default=0, help="每次启动前占用显存，只留下指定的空闲量，0 表示不限制")
     parser.add_argument("--seed", type=int, default=487)
     parser.add_argument("--xvfb", action="store_true",
                         help="当前用户不能打开 DRM 设备时改用 Xvfb，播放器启动命令须自行接入 NVIDIA OpenGL")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.settle_ms < 0:
+        parser.error("暂停等待毫秒数不能为负数")
     if args.seeks < 1 or args.rounds < 1 or args.free_mib < 0 or not 0 < args.play <= 7:
         parser.error("定位次数和轮数须为正数，空闲显存不能为负数，播放采样不超过 7 秒")
     if not args.isolated:
