@@ -8,12 +8,14 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include "frame_history.h"
 #include "h264_packet.h"
 #include "log.h"
 #include "media_fixture.h"
 #include "main_window.h"
 #include "playback_session.h"
 #include "playlist_store.h"
+#include "seek_scheduler.h"
 #include "video_widget.h"
 
 class seek_tests : public QObject
@@ -22,6 +24,8 @@ class seek_tests : public QObject
 
    private slots:
     void initTestCase();
+    void navigation_coalesces_until_dispatch();
+    void history_evicts_by_bytes();
     void seek_is_exact_data();
     void seek_is_exact();
     void seek_to_end_finishes_data();
@@ -418,6 +422,58 @@ void seek_tests::paused_seek_reuses_exact_frame()
     QCOMPARE(serial != before, path == pcm_path_);
     session.set_paused(false);
     QTRY_VERIFY(shown.last() > 5.1);
+}
+
+void seek_tests::navigation_coalesces_until_dispatch()
+{
+    seek_scheduler scheduler;
+    using mode = seek_scheduler::mode;
+    QSignalSpy ready(&scheduler.timer(), &QTimer::timeout);
+    QVERIFY(scheduler.submit(15, mode::navigation));
+    QVERIFY(scheduler.dispatch() == mode::navigation);
+    QVERIFY(!scheduler.submit(30, mode::navigation));
+    QVERIFY(!scheduler.complete());
+    QVERIFY(!scheduler.submit(45, mode::navigation));
+    QVERIFY(ready.wait(2000));
+    QCOMPARE(ready.count(), 1);
+    QVERIFY(scheduler.target() == 45);
+    QVERIFY(scheduler.dispatch() == mode::navigation);
+    QVERIFY(scheduler.complete());
+    QVERIFY(!scheduler.target());
+
+    QVERIFY(!scheduler.submit(12, mode::remote));
+    QVERIFY(scheduler.submit(8, mode::slider));
+    QVERIFY(!scheduler.timer().isActive());
+    QVERIFY(scheduler.dispatch() == mode::slider);
+    QVERIFY(!scheduler.submit(4, mode::audio_delay));
+    scheduler.reset();
+    QVERIFY(!scheduler.timer().isActive());
+    QVERIFY(!scheduler.target());
+    QVERIFY(scheduler.submit(15, mode::navigation));
+}
+
+void seek_tests::history_evicts_by_bytes()
+{
+    frame_history history;
+    const auto append = [&](int pts, size_t bytes)
+    {
+        auto frame = std::make_shared<media_frame>();
+        frame->set_serial(7);
+        frame->set_timestamp(pts);
+        history.append({std::move(frame), double(pts), double(pts), bytes});
+    };
+    constexpr auto half = video_budget::history_bytes / 2;
+    append(1, half);
+    append(2, half);
+    QVERIFY(!history.seek(1, 8));
+    QVERIFY(history.seek(1, 7));
+    QVERIFY(history.step(true, 7));
+    append(3, 1);
+    QVERIFY(!history.seek(1, 7));
+    QVERIFY(history.seek(2, 7));
+    append(4, video_budget::history_bytes + 1);
+    QVERIFY(history.empty());
+    QVERIFY(!history.rewound());
 }
 
 void seek_tests::rewind_and_resume()
