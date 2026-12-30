@@ -13,7 +13,7 @@ extern "C"
 
 namespace
 {
-constexpr int k_cuda_queue_size = 2;
+constexpr int k_short_queue_size = 2;
 
 int software_threads(const AVCodecParameters &stream, AVRational rate)
 {
@@ -477,14 +477,15 @@ void decoder::run()
     std::shared_ptr<media_frame> held_frame;
 
     const size_t host_capacity = frame_queue_ ? frame_queue_->capacity() : 0;
-    bool queued_cuda = false;
-    const auto enqueue = [&](const std::shared_ptr<media_frame> &frame)
+    bool short_queue = false;
+    const auto enqueue = [&](const std::shared_ptr<media_frame> &frame, bool early = false)
     {
-        const bool cuda = frame->raw()->format == AV_PIX_FMT_CUDA && video_decoder_;
-        if (queued_cuda != cuda)
+        // 预览帧随硬解交接，不占用完整的主存预读队列。
+        const bool limit = early || (frame->raw()->format == AV_PIX_FMT_CUDA && video_decoder_);
+        if (short_queue != limit)
         {
-            queued_cuda = cuda;
-            frame_queue_->set_capacity(cuda ? std::min<size_t>(k_cuda_queue_size, host_capacity) : host_capacity);
+            short_queue = limit;
+            frame_queue_->set_capacity(limit ? std::min<size_t>(k_short_queue_size, host_capacity) : host_capacity);
         }
         frame->set_serial(current_serial);
         return frame_queue_->push(frame);
@@ -648,7 +649,7 @@ void decoder::run()
                         LOG_INFO("presenting seek preview at {}", discard_until);
                     }
                     preview_sent = true;
-                    enqueue(early);
+                    enqueue(early, true);
                 }
             }
             if (discard_until != AV_NOPTS_VALUE && precedes_target(*frame, discard_until))

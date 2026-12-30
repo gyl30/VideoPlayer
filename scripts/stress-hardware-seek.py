@@ -162,7 +162,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                     sleep(.05)
                     check(frame_id(window) == target, "目标画面出现后又变化")
                     if index % 2 == 0:
-                        # 预览由软解提前显示，单步则须等硬解到达目标。
+                        # 精确预览和主解码器交接时，单步也必须恰好前进一帧。
                         start = monotonic()
                         sp.run(["xdotool", "key", "period"], check=True, timeout=3)
                         step_ms.append(await_frame(window, target + 1, start))
