@@ -17,7 +17,8 @@ from time import monotonic, sleep
 
 import dbus
 import psutil
-from Xlib import display
+from Xlib import X, XK, display
+from Xlib.ext import xtest
 
 from benchmark_decoder import prepare
 from benchmark_video import WINDOW, configure_desktop, fixture, frame_id, isolated_session
@@ -120,6 +121,34 @@ def summarize(values):
                 min=ordered[0], max=ordered[-1])
 
 
+def measure_keys(screen, window, seek):
+    """从真实按键计时到目标帧稳定出现，另测反向逐帧与返回原位。"""
+    def press(name, target):
+        key = screen.keysym_to_keycode(XK.string_to_keysym(name))
+        start = monotonic()
+        xtest.fake_input(screen, X.KeyPress, key)
+        xtest.fake_input(screen, X.KeyRelease, key)
+        screen.flush()
+        elapsed = await_frame(window, target, start)
+        sleep(.08)
+        check(frame_id(window) == target, f"{name} 后画面未停在第 {target} 帧")
+        return elapsed
+
+    origin = 3 * FPS
+    seek(origin)
+    await_frame(window, origin, monotonic())
+    sleep(.25)
+    jumps = []
+    for _ in range(2):
+        jumps.append(press("Right", origin + 15 * FPS))
+        jumps.append(press("Left", origin))
+    for offset in range(1, 6):
+        press("period", origin + offset)
+    back = [press("comma", origin + i) for i in (4, 3, 2)]
+    forward = [press("period", origin + i) for i in (3, 4, 5)]
+    return dict(jump_ms=jumps, back_ms=back, forward_ms=forward)
+
+
 def measure(row, folder, exe, clip, bus, screen, memory, args):
     env = prepare(folder, "cpp", True)
     if args.profile:
@@ -151,6 +180,9 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
 
         def seek(target):
             player.SetPosition(track, target * 1_000_000 // FPS)
+
+        if args.keys:
+            row["keys"] = measure_keys(screen, window, seek)
 
         # 包含单步和恢复播放，避免把出画后主解码器的追赶漏掉。
         cpu_start = bench["cpu_seconds"](process)
@@ -245,7 +277,8 @@ def run(args):
     clips = {}
     for kind in args.clips:
         clips[kind] = root / f"{kind}.mkv"
-        fixture(clips[kind], FPS, 2160, h264=True, key_seconds=args.key_seconds, b_frames=kind == "bframes")
+        fixture(clips[kind], FPS, 2160, h264=True, key_seconds=args.key_seconds,
+                duration=21 if args.keys else 10, b_frames=kind == "bframes")
     bus, screen, memory = dbus.SessionBus(), display.Display(), GraphicsMemory()
     passed = True
     with bench["window_manager"](root, nvidia=not args.xvfb):
@@ -274,6 +307,7 @@ if __name__ == "__main__":
     parser.add_argument("--clips", choices=("plain", "bframes"), nargs="+", default=["plain", "bframes"])
     parser.add_argument("--key-seconds", type=int, choices=(1, 2), default=2, help="样片的关键帧间隔，单位为秒")
     parser.add_argument("--stride-frames", type=int, default=0, help="连续向前定位的帧间隔，0 表示随机定位")
+    parser.add_argument("--keys", action="store_true", help="先测快进快退和双向逐帧，样片延长至 21 秒")
     parser.add_argument("--profile", action="store_true", help="记录解码追赶、精确预览、显存等待和纹理上传耗时")
     parser.add_argument("--seeks", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=1, help="对照轮数，偶数轮反转播放器顺序")
