@@ -40,7 +40,6 @@ class media_info_overlay;
 class playback_session;
 struct playback_resources;
 class seek_slider;
-class seek_preview;
 class subtitle_overlay;
 class thumbnail_reader;
 class video_widget;
@@ -230,7 +229,6 @@ class main_window : public QMainWindow
     // 跳转与进度
     void do_seek_relative(double seconds);
     using seek_mode = seek_scheduler::mode;
-    [[nodiscard]] bool can_preview(double target) const;
     void request_seek(double target, seek_mode mode = seek_mode::immediate);
     void execute_seek();
     void on_seek_finished(bool success, double position);
@@ -347,12 +345,6 @@ class main_window : public QMainWindow
     std::unique_ptr<thumbnail_reader> thumbnails_;
     bool paused_ = false;
     double duration_ = 0.0;
-    struct drag_preview
-    {
-        int second;
-        std::shared_ptr<seek_preview> frames;
-    };
-    std::optional<drag_preview> drag_preview_;
     seek_scheduler seeks_;
     std::optional<double> loop_start_;
     std::optional<double> loop_end_;

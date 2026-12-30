@@ -524,12 +524,11 @@ QWidget *main_window::create_seek_row()
             {
                 update_time_label(seconds);
                 drag_preview_timer_->stop();
-                if (drag_preview_)
+                if (session_)
                 {
-                    thumbnails_->cancel_exact();
-                    drag_preview_.reset();
+                    session_->cancel_preparation();
                 }
-                if (slider_seek_->isSliderDown() && can_preview(seconds))
+                if (slider_seek_->isSliderDown() && paused_ && !audio_only_mode_)
                 {
                     drag_preview_timer_->start();
                 }
@@ -885,11 +884,9 @@ void main_window::create_timers()
     title_scroll_timer_ = create_timer(320, false, &main_window::on_title_scroll_tick);
     drag_preview_timer_ = create_timer(k_drag_preview_delay_ms, true, [this]()
     {
-        const int target = slider_seek_->sliderPosition();
-        if (slider_seek_->isSliderDown() && can_preview(target))
+        if (session_ && slider_seek_->isSliderDown() && paused_ && !audio_only_mode_)
         {
-            drag_preview_ = drag_preview{target, std::make_shared<seek_preview>()};
-            thumbnails_->request_exact(target, drag_preview_->frames);
+            session_->prepare_preview(slider_seek_->sliderPosition());
         }
     });
     connect(&seeks_.timer(), &QTimer::timeout, this, &main_window::execute_seek);
@@ -2888,25 +2885,10 @@ void main_window::go_to_adjacent_chapter(bool forward)
     }
 }
 
-bool main_window::can_preview(double target) const
-{
-    if (!paused_ || !thumbnails_ || audio_only_mode_ || !session_ || !session_->using_hardware_decode() || target == session_->position())
-    {
-        return false;
-    }
-    const auto &media = session_->media();
-    return thumbnail_reader::supports_exact(media.codec_par(media.video_index()));
-}
-
 void main_window::request_seek(double target, seek_mode mode)
 {
     drag_preview_timer_->stop();
     target = bounded_seek_target(target);
-    if (thumbnails_ && (mode != seek_mode::slider || !drag_preview_ || drag_preview_->second != target || !can_preview(target)))
-    {
-        drag_preview_.reset();
-        thumbnails_->cancel_exact();
-    }
     const bool immediate = seeks_.submit(target, mode);
     update_seek_display(target);
     if (immediate)
@@ -2919,32 +2901,10 @@ void main_window::execute_seek()
 {
     const auto mode = seeks_.dispatch();
     const double target = *seeks_.target();
-    std::shared_ptr<seek_preview> frames;
-    if (mode == seek_mode::slider && drag_preview_)
-    {
-        frames = std::move(drag_preview_->frames);
-        drag_preview_.reset();
-        if (frames->closed())
-        {
-            frames.reset();
-        }
-    }
-    const bool start_preview = !frames && mode != seek_mode::previous_frame && can_preview(target);
-    if (start_preview)
-    {
-        frames = std::make_shared<seek_preview>();
-    }
-    session_->seek(target, frames);
-    if (frames && !seeks_.target())
-    {
-        thumbnails_->cancel_exact();
-    }
-    else if (start_preview)
-    {
-        thumbnails_->request_exact(target, std::move(frames));
-    }
+    const bool browse = paused_ && !audio_only_mode_ && mode != seek_mode::previous_frame;
+    session_->seek(target, browse ? playback_session::seek_mode::browse : playback_session::seek_mode::direct);
     // 连续定位只保存最后的位置。暂停、切片和退出仍立即写入。
-    if (mode == seek_mode::navigation || mode == seek_mode::remote || mode == seek_mode::audio_delay || frames || start_preview)
+    if (mode == seek_mode::navigation || mode == seek_mode::remote || mode == seek_mode::audio_delay || browse)
     {
         progress_save_timer_->start();
     }
@@ -2960,10 +2920,6 @@ void main_window::on_seek_finished(bool success, double position)
     if (!seeks_.complete())
     {
         return;
-    }
-    if (!success && thumbnails_)
-    {
-        thumbnails_->cancel_exact();
     }
     // 换音轨在跳转时生效。
     update_media_info_overlay();
@@ -3246,7 +3202,6 @@ bool main_window::close_session(QSettings &settings, playback_resources *next)
 
     update_playback_progress(&settings);
     drag_preview_timer_->stop();
-    drag_preview_.reset();
     seeks_.reset();
     if (next)
     {

@@ -62,6 +62,8 @@ void playback_session::stop_threads()
         return;
     }
     LOG_INFO("playback session stopping");
+    prepared_picture_.reset();
+    preview_reader_.reset();
     video_decoder_.stop();
     audio_decoder_.stop();
     video_packets_.abort();
@@ -149,6 +151,12 @@ bool playback_session::open(const std::string &path, const playback_options &opt
     if (has_video())
     {
         open_subtitles(path);
+        const int index = demuxer_.video_index();
+        if (using_hardware_decode() && demuxer_.duration() > 0 && !demuxer_.is_attached_picture(index) &&
+            thumbnail_reader::supports_exact(demuxer_.codec_par(index)))
+        {
+            preview_reader_ = std::make_unique<thumbnail_reader>(thumbnail_reader::source{path, index}, QSize{});
+        }
     }
     start_threads(options);
     return true;
@@ -294,6 +302,10 @@ void playback_session::start_threads(const playback_options &options)
                                           pending_seek_serial_.reset();
                                           if (!success)
                                           {
+                                              if (preview_reader_)
+                                              {
+                                                  preview_reader_->cancel_exact();
+                                              }
                                               clock_.set(clock_.get(), -1);
                                           }
                                           emit seek_finished(success, position);
@@ -484,16 +496,53 @@ std::optional<double> playback_session::previous_frame_position() const
     return std::max(0.0, *start - margin);
 }
 
-void playback_session::seek(double target, std::shared_ptr<seek_preview> preview)
+void playback_session::prepare_preview(double target)
+{
+    if (preview_reader_ && using_hardware_decode() && target != position())
+    {
+        prepared_picture_ = prepared_picture{target, std::make_shared<seek_preview>()};
+        preview_reader_->request_exact(target, prepared_picture_->frames);
+    }
+}
+
+void playback_session::cancel_preparation()
+{
+    if (prepared_picture_)
+    {
+        preview_reader_->cancel_exact();
+        prepared_picture_.reset();
+    }
+}
+
+void playback_session::seek(double target, seek_mode mode)
 {
     buffered_target_ = sync_thread_ && audio_sync_ != audio_sync::reload ? sync_thread_->try_seek_buffered(target) : std::nullopt;
     if (buffered_target_)
     {
+        cancel_preparation();
         audio_sync_ = audio_backend_ ? audio_sync::video_advanced : audio_sync::aligned;
         pending_seek_serial_.reset();
         emit seek_finished(true, target);
         return;
     }
+    std::shared_ptr<seek_preview> preview;
+    if (mode == seek_mode::browse && preview_reader_ && using_hardware_decode() && audio_sync_ != audio_sync::reload && target != position())
+    {
+        if (prepared_picture_ && prepared_picture_->target == target && !prepared_picture_->frames->closed())
+        {
+            preview = std::move(prepared_picture_->frames);
+        }
+        else
+        {
+            preview = std::make_shared<seek_preview>();
+            preview_reader_->request_exact(target, preview);
+        }
+    }
+    else if (preview_reader_)
+    {
+        preview_reader_->cancel_exact();
+    }
+    prepared_picture_.reset();
     audio_sync_ = audio_sync::aligned;
     demuxer_.seek(target, std::move(preview));
     if (audio_backend_ != nullptr)

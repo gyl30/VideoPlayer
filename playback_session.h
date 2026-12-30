@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "thumbnail_reader.h"
 #include "av_clock.h"
 #include "decoder.h"
 #include "demuxer.h"
@@ -102,7 +103,10 @@ class playback_session : public QObject
     [[nodiscard]] bool replay_previous();
     // 紧挨当前画面之前的时刻，跳转尚未完成时为空。
     [[nodiscard]] std::optional<double> previous_frame_position() const;
-    void seek(double target, std::shared_ptr<seek_preview> preview = {});
+    enum class seek_mode { direct, browse };
+    void prepare_preview(double target);
+    void cancel_preparation();
+    void seek(double target, seek_mode mode = seek_mode::direct);
     // 换用另一条音轨，随后须跳转到要继续播放的位置才会生效。
     void select_audio(int stream_index)
     {
@@ -141,6 +145,13 @@ class playback_session : public QObject
     audio_sync audio_sync_ = audio_sync::aligned;
     std::optional<int64_t> buffered_target_;
     std::optional<int> pending_seek_serial_;
+    struct prepared_picture
+    {
+        double target;
+        std::shared_ptr<seek_preview> frames;
+    };
+    std::unique_ptr<thumbnail_reader> preview_reader_;
+    std::optional<prepared_picture> prepared_picture_;
     safe_queue<std::shared_ptr<media_frame>> audio_frames_{64};
     av_clock clock_;
     demuxer demuxer_;
