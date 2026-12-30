@@ -122,6 +122,8 @@ def summarize(values):
 
 def measure(row, folder, exe, clip, bus, screen, memory, args):
     env = prepare(folder, "cpp", True)
+    if args.profile:
+        env["VIDEOPLAYER_PROFILE"] = "1"
     log = folder / "player.log"
     order = random.Random(args.seed)
     with child(log, exe, clip, env=os.environ | env) as app:
@@ -143,7 +145,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         player.Pause()
         state("Paused")
         track = props.Get(PLAYER, "Metadata")["mpris:trackid"]
-        row.update(seeks=0, wrong=[], steps=0, resumes=0, first_fault=None)
+        row.update(seeks=0, targets=[], wrong=[], steps=0, resumes=0, first_fault=None)
         latency, step_ms, resume_ms, peaks = [], [], [], []
         single, bursts, submit = [], [], []
 
@@ -154,6 +156,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             # 末尾两秒留给恢复播放，每十次有一次连发五个目标，只认最后一个。
             targets = [order.randrange(FRAMES - 2 * FPS) for _ in range(5 if index % 10 == 0 else 1)]
             target = targets[-1]
+            row["targets"].append(target)
             with memory.peak(app.pid) as peak:
                 start = monotonic()
                 for each in targets:
@@ -212,6 +215,12 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         row["latencies_ms"] = latency
     row["faults"] = faults(log)
     events = log.read_text(errors="replace")
+    if args.profile:
+        stages = {}
+        for stage, micros in re.findall(r"playback profile (\w+) (\d+) us", events):
+            stages.setdefault(stage, []).append(int(micros))
+        row["profile_us"] = {stage: dict(count=len(times), **summarize(times)) for stage, times in stages.items()}
+        row["preview_hits"] = events.count("presenting seek preview")
     row["demux_seeks"] = events.count("demuxer performing seek")
     row["direct"] = "CUDA OpenGL texture upload enabled" in events
     row["passed"] = not row["wrong"] and not any(row["faults"].values()) and row["direct"]
@@ -249,6 +258,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("players", type=Path, nargs="+", help="要对照的 VideoPlayer，每轮依次运行")
     parser.add_argument("--clips", choices=("plain", "bframes"), nargs="+", default=["plain", "bframes"])
+    parser.add_argument("--profile", action="store_true", help="记录解码追赶、精确预览、显存等待和纹理上传耗时")
     parser.add_argument("--seeks", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--play", type=float, default=1.3, help="定位前连续播放并采样的秒数")

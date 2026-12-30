@@ -1,4 +1,5 @@
 #include "hardware_frame.h"
+#include "playback_profile.h"
 #include "deinterlacer.h"
 #include "nvdec_session.h"
 #include <QSemaphore>
@@ -266,11 +267,14 @@ std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src, cuda_down
         return nullptr;
     }
     constexpr int k_wait_ms = 35;    // 约两帧 60 Hz 画面的时间
+    const playback_profile wait;
     if (!permits_->tryAcquire(1, k_wait_ms))
     {
         // 暂停或窗口阻塞时仅此帧走主存，避免解码器等待 UI 而无法响应跳转。
+        wait.record("host_fallback");
         return downloads.download(src);
     }
+    wait.record("surface_wait");
     QSemaphoreReleaser permit(permits_.get());
     if (av_hwframe_get_buffer(frames_, frame->raw(), 0) < 0)
     {

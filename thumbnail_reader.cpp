@@ -4,7 +4,7 @@
 #include <cmath>
 #include "deinterlacer.h"
 #include "frame_image.h"
-#include "log.h"
+#include "playback_profile.h"
 #include "scoped_exit.h"
 #include "thumbnail_reader.h"
 
@@ -133,6 +133,7 @@ bool thumbnail_reader::supports_exact(const AVCodecParameters *par)
 
 void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
 {
+    const playback_profile timer;
     const AVStream *stream = format_->streams[source_.stream_index];
     const auto *par = stream->codecpar;
     if (!supports_exact(par) || !(seconds >= 0.0 && seconds <= k_max_media_seconds))
@@ -213,6 +214,10 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             if ((last == AV_NOPTS_VALUE && raw->pts != target_pts) || raw->pts <= last)
             {
                 return;
+            }
+            if (last == AV_NOPTS_VALUE)
+            {
+                timer.record("exact_decode");
             }
             last = raw->pts;
             frame.set_timestamp(av_sat_sub64(last, offset));

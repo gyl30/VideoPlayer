@@ -1,7 +1,7 @@
 #include "decoder.h"
 #include "seek_preview.h"
 #include "h264_packet.h"
-#include "log.h"
+#include "playback_profile.h"
 #include <algorithm>
 #include <chrono>
 
@@ -505,6 +505,7 @@ void decoder::run()
     int64_t latest_preroll_pts = AV_NOPTS_VALUE;
     std::shared_ptr<seek_preview> preview;
     bool preview_sent = false;
+    playback_profile preroll_timer;
     // 目标之前的最后一帧视频：它在目标时刻仍在显示，片尾之后也只有它可用。
     std::shared_ptr<media_frame> held_frame;
 
@@ -558,6 +559,7 @@ void decoder::run()
             {
                 begin_flush();
             }
+            preroll_timer = playback_profile{};
             preview = pkt->take_preview();
             preview_sent = false;
             discard_until = discard_target(pkt->seek_target());
@@ -696,6 +698,10 @@ void decoder::run()
 
             if (discard_until != AV_NOPTS_VALUE)
             {
+                if (video_decoder_)
+                {
+                    preroll_timer.record("video_catchup");
+                }
                 if (preview)
                 {
                     preview->close();

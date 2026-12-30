@@ -6,7 +6,7 @@
 #include <QOpenGLFunctions>
 #include <QPointer>
 #include <QScopeGuard>
-#include "log.h"
+#include "playback_profile.h"
 
 extern "C"
 {
@@ -152,6 +152,7 @@ bool cuda_texture::upload(const AVFrame *frame)
     }
     const bool first = !state_->textures[0];
     auto *device = static_cast<AVCUDADeviceContext *>(frames->device_ctx->hwctx);
+    const playback_profile upload;
     if (!state_->upload(frame, device->stream))
     {
         state_->release();
@@ -159,6 +160,7 @@ bool cuda_texture::upload(const AVFrame *frame)
         LOG_WARN("CUDA OpenGL texture upload failed, using host transfer");
         return false;
     }
+    upload.record("texture_upload");
     if (first)
     {
         LOG_INFO("CUDA OpenGL texture upload enabled {}x{}", frame->width, frame->height);
