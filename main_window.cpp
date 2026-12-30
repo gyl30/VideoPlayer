@@ -3001,11 +3001,12 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, bool 
     const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
 
     QSettings settings = open_settings();
-    close_session(settings);
+    playback_resources resources;
+    close_session(settings, &resources);
     // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
     playlist_store_.set_active_playlist(playlist_id);
     playlist_store_.set_current_row(playlist_id, row);
-    const bool started = start_play(path, settings);
+    const bool started = start_play(path, settings, std::move(resources));
     if (started)
     {
         current_media_path_ = path;
@@ -3118,7 +3119,7 @@ void main_window::stop_play()
     }
 }
 
-bool main_window::close_session(QSettings &settings)
+bool main_window::close_session(QSettings &settings, playback_resources *next)
 {
     if (session_ == nullptr)
     {
@@ -3127,6 +3128,10 @@ bool main_window::close_session(QSettings &settings)
 
     update_playback_progress(&settings);
     seek_commit_timer_->stop();
+    if (next)
+    {
+        *next = session_->release_resources();
+    }
     session_.reset();
     set_loop(std::nullopt, std::nullopt);
     thumbnails_.reset();
@@ -3154,7 +3159,7 @@ bool main_window::close_session(QSettings &settings)
     return true;
 }
 
-bool main_window::start_play(const QString &path, const QSettings &settings)
+bool main_window::start_play(const QString &path, const QSettings &settings, playback_resources resources)
 {
     const auto file = path.toStdString();
     const bool hardware = hardware_decode_action_->isChecked();
@@ -3169,7 +3174,8 @@ bool main_window::start_play(const QString &path, const QSettings &settings)
                         volume_meter_->value(),
                         load_track_choice(settings, k_audio_track_key),
                         deinterlace_action_->isChecked(),
-                        cuda_texture::supported()}))
+                        cuda_texture::supported()},
+                       std::move(resources)))
     {
         LOG_ERROR("failed to start play for {}", path.toStdString());
         duration_ = 0.0;

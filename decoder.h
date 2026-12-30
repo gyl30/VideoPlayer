@@ -25,7 +25,10 @@ class decoder
               const std::string &name,
               bool try_hardware_decode = true,
               AVRational time_base = AVRational{0, 1},
-              AVRational frame_rate = AVRational{0, 1});
+              AVRational frame_rate = AVRational{0, 1},
+              nvdec_session *previous = nullptr);
+
+    [[nodiscard]] nvdec_session take_device();
 
     // 跳转后等 video 解码到目标再输出音频，避免声音先走、画面被判为落后而丢帧。
     void start_after(const decoder *video) { video_ = video; }
@@ -37,7 +40,7 @@ class decoder
 
    private:
     static AVPixelFormat get_hw_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts);
-    bool open_codec_context(bool try_hardware);
+    bool open_codec_context(bool try_hardware, nvdec_session *previous = nullptr);
     bool reopen_software_decoder();
     void flush_codec();
     void begin_flush();

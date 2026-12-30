@@ -79,6 +79,8 @@ std::optional<size_t> nvdec_session::free_bytes(AVBufferRef *device)
     return std::nullopt;
 }
 
+AVBufferRef *nvdec_session::device_ref() const { return state_ ? av_buffer_ref(state_->device) : nullptr; }
+
 void nvdec_session::open(AVBufferRef *device)
 {
     if (state_ != nullptr)
@@ -99,6 +101,7 @@ struct nvdec_session::state
 {
 };
 
+AVBufferRef *nvdec_session::device_ref() const { return nullptr; }
 void nvdec_session::open(AVBufferRef *) {}
 std::optional<size_t> nvdec_session::free_bytes(AVBufferRef *) { return std::nullopt; }
 
@@ -106,5 +109,7 @@ std::optional<size_t> nvdec_session::free_bytes(AVBufferRef *) { return std::nul
 
 nvdec_session::nvdec_session() = default;
 nvdec_session::~nvdec_session() = default;
+nvdec_session::nvdec_session(nvdec_session &&) noexcept = default;
+nvdec_session &nvdec_session::operator=(nvdec_session &&) noexcept = default;
 
 void nvdec_session::reset() { state_.reset(); }

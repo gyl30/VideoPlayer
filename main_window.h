@@ -37,6 +37,7 @@ class fullscreen_controls;
 class media_frame;
 class media_info_overlay;
 class playback_session;
+struct playback_resources;
 class seek_slider;
 class subtitle_overlay;
 class thumbnail_reader;
@@ -196,8 +197,8 @@ class main_window : public QMainWindow
     void play_selected_playlist_item();
     void play_playlist_item(const QString &playlist_id, int row, bool allow_resume = true);
     bool start_playlist_item(const QString &playlist_id, int row, bool allow_resume);
-    bool start_play(const QString &path, const QSettings &settings);
-    bool close_session(QSettings &settings);
+    bool start_play(const QString &path, const QSettings &settings, playback_resources resources);
+    bool close_session(QSettings &settings, playback_resources *next = nullptr);
     void stop_play();
     void finish_playback();
     // 按播放顺序接着播放，没有后续文件时返回 false。

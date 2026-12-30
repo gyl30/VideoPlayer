@@ -115,7 +115,17 @@ void decoder::close_codec_context()
     tracks_serial_ = flush_pending_ = drained_ = false;
 }
 
-bool decoder::open_codec_context(bool try_hardware)
+nvdec_session decoder::take_device()
+{
+    if (!tracks_serial_ || !cuda_frames_.in_use() || !cuda_output_.load())
+    {
+        return {};
+    }
+    session_.open(codec_ctx_->hw_device_ctx);
+    return std::move(session_);
+}
+
+bool decoder::open_codec_context(bool try_hardware, nvdec_session *previous)
 {
     close_codec_context();
 
@@ -146,8 +156,9 @@ bool decoder::open_codec_context(bool try_hardware)
                 continue;
             }
 
-            AVBufferRef *device_ctx = nullptr;
-            if (av_hwdevice_ctx_create(&device_ctx, config->device_type, nullptr, nullptr, 0) < 0)
+            AVBufferRef *device_ctx = config->device_type == AV_HWDEVICE_TYPE_CUDA && previous ? previous->device_ref() : nullptr;
+            const bool reuse = device_ctx != nullptr;
+            if (!reuse && av_hwdevice_ctx_create(&device_ctx, config->device_type, nullptr, nullptr, 0) < 0)
             {
                 continue;
             }
@@ -189,6 +200,10 @@ bool decoder::open_codec_context(bool try_hardware)
 
             if (avcodec_open2(context, codec, nullptr) >= 0)
             {
+                if (reuse)
+                {
+                    session_ = std::move(*previous);
+                }
                 codec_ctx_ = context;
                 using_hw_decode_ = true;
                 tracks_serial_ = tracks_serial;
@@ -259,7 +274,8 @@ bool decoder::open(const AVCodecParameters *par,
                    const std::string &name,
                    bool try_hardware_decode,
                    AVRational time_base,
-                   AVRational frame_rate)
+                   AVRational frame_rate,
+                   nvdec_session *previous)
 {
     packet_queue_ = packet_queue;
     frame_queue_ = frame_queue;
@@ -284,7 +300,7 @@ bool decoder::open(const AVCodecParameters *par,
         return false;
     }
 
-    if (!open_codec_context(video_decoder_ && try_hardware_decode))
+    if (!open_codec_context(video_decoder_ && try_hardware_decode, previous))
     {
         return false;
     }

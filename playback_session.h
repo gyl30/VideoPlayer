@@ -21,6 +21,11 @@
 #include "subtitle_track.h"
 #include "video_sync_thread.h"
 
+struct playback_resources
+{
+    nvdec_session video;
+};
+
 struct playback_options
 {
     bool hardware_decode = false;
@@ -66,7 +71,8 @@ class playback_session : public QObject
 
     [[nodiscard]] bool prepared_for(const std::string &path, bool hardware_decode) const;
 
-    bool open(const std::string &path, const playback_options &options);
+    bool open(const std::string &path, const playback_options &options, playback_resources resources = {});
+    [[nodiscard]] playback_resources release_resources();
 
     [[nodiscard]] const demuxer &media() const { return demuxer_; }
     [[nodiscard]] bool has_video() const { return demuxer_.video_index() >= 0; }
@@ -102,8 +108,9 @@ class playback_session : public QObject
     void seek_finished(bool success, double position);
 
    private:
-    bool open_input(const std::string &path, bool hardware_decode);
-    bool open_video(bool hardware_decode);
+    void stop_threads();
+    bool open_input(const std::string &path, bool hardware_decode, nvdec_session *previous);
+    bool open_video(bool hardware_decode, nvdec_session *previous);
     bool open_audio(const playback_options &options);
     [[nodiscard]] QList<audio_track> playable_audio_tracks() const;
     void open_subtitles(const std::string &path);

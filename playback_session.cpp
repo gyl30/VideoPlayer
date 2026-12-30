@@ -12,7 +12,7 @@ extern "C"
 
 playback_session::playback_session(const std::string &path, bool hardware_decode)
 {
-    auto ready = std::async(std::launch::async | std::launch::deferred, &playback_session::open_input, this, path, hardware_decode);
+    auto ready = std::async(std::launch::async | std::launch::deferred, &playback_session::open_input, this, path, hardware_decode, nullptr);
     startup_ = startup_input{path, hardware_decode, std::move(ready)};
 }
 
@@ -28,6 +28,21 @@ playback_session::~playback_session()
         demuxer_.stop();
         startup_.reset();    // 释放最后一个 future 时等待异步探测退出。
     }
+    stop_threads();
+}
+
+playback_resources playback_session::release_resources()
+{
+    stop_threads();
+    return {video_decoder_.take_device()};
+}
+
+void playback_session::stop_threads()
+{
+    if (!demux_thread_.joinable() && !sync_thread_ && !audio_decoder_thread_.joinable())
+    {
+        return;
+    }
     LOG_INFO("playback session stopping");
     video_decoder_.stop();
     audio_decoder_.stop();
@@ -41,6 +56,7 @@ playback_session::~playback_session()
     {
         sync_thread_->stop();
         sync_thread_->wait();
+        sync_thread_.reset();
     }
     for (std::thread *thread : {&demux_thread_, &video_decoder_thread_, &audio_decoder_thread_})
     {
@@ -53,7 +69,7 @@ playback_session::~playback_session()
     LOG_INFO("playback session stopped");
 }
 
-bool playback_session::open_input(const std::string &path, bool hardware_decode)
+bool playback_session::open_input(const std::string &path, bool hardware_decode, nvdec_session *previous)
 {
     LOG_INFO("playback session opening {}", path);
     if (!demuxer_.open(path, &video_packets_, &audio_packets_))
@@ -61,10 +77,10 @@ bool playback_session::open_input(const std::string &path, bool hardware_decode)
         LOG_ERROR("failed to open demuxer");
         return false;
     }
-    return !has_video() || open_video(hardware_decode);
+    return !has_video() || open_video(hardware_decode, previous);
 }
 
-bool playback_session::open(const std::string &path, const playback_options &options)
+bool playback_session::open(const std::string &path, const playback_options &options, playback_resources resources)
 {
     if (startup_)
     {
@@ -78,7 +94,7 @@ bool playback_session::open(const std::string &path, const playback_options &opt
             return false;
         }
     }
-    else if (!open_input(path, options.hardware_decode))
+    else if (!open_input(path, options.hardware_decode, &resources.video))
     {
         return false;
     }
@@ -111,12 +127,12 @@ bool playback_session::open(const std::string &path, const playback_options &opt
     return true;
 }
 
-bool playback_session::open_video(bool hardware_decode)
+bool playback_session::open_video(bool hardware_decode, nvdec_session *previous)
 {
     const int index = demuxer_.video_index();
     const auto *parameters = demuxer_.codec_par(index);
     const AVRational rate = demuxer_.frame_rate(index);
-    if (!video_decoder_.open(parameters, &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index), rate))
+    if (!video_decoder_.open(parameters, &video_packets_, &video_frames_, "Video", hardware_decode, demuxer_.time_base(index), rate, previous))
     {
         LOG_ERROR("failed to open video decoder");
         return false;
