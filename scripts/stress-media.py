@@ -60,8 +60,9 @@ def run(args):
                 index += step
                 start = monotonic()
                 (player.Next if step > 0 else player.Previous)()
+                command_ms = round(1000 * (monotonic() - start), 1)
                 sample(index)
-                print(json.dumps(dict(switch=count + 1, index=index, ms=round(1000 * (monotonic() - start)),
+                print(json.dumps(dict(switch=count + 1, index=index, command_ms=command_ms, ms=round(1000 * (monotonic() - start)),
                                       rss_mib=round(process.memory_info().rss / 2**20, 1))), flush=True)
 
             if args.seconds:

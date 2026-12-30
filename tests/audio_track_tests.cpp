@@ -33,6 +33,7 @@ class audio_track_tests : public QObject
     void switches_sound_data();
     void switches_sound();
     void switches_while_paused();
+    void transfers_paused_device();
     void rapid_switches_use_last();
     void switched_track_plays_to_end();
     void menu_switches_track();
@@ -201,6 +202,24 @@ void audio_track_tests::switches_sound()
     session.select_audio(tracks[0].stream_index);
     session.seek(session.position());
     QTRY_VERIFY(std::abs(heard_frequency() - k_steady_frequency) < 30.0);
+}
+
+void audio_track_tests::transfers_paused_device()
+{
+    playback_resources resources;
+    {
+        playback_session first;
+        QVERIFY(first.open(path("tracks.mkv").toStdString(), {false, 1.5, 100}));
+        QTRY_VERIFY(std::abs(heard_frequency() - k_steady_frequency) < 30.0);
+        first.set_paused(true);
+        first.set_volume(0);
+        resources = first.release_resources();
+        QVERIFY(resources.audio);
+    }
+    playback_session next;
+    QVERIFY(next.open(path("rising.mkv").toStdString(), {false, 1.0, 100}, std::move(resources)));
+    QTRY_VERIFY(next.position() > 0.4 && next.position() < 1.0);
+    QTRY_VERIFY(std::abs(heard_frequency() - rising_frequency(next.position() - 0.1)) < 40.0);
 }
 
 void audio_track_tests::switches_while_paused()

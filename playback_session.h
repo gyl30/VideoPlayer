@@ -24,6 +24,7 @@
 struct playback_resources
 {
     nvdec_session video;
+    std::unique_ptr<sdl_audio_backend> audio;
 };
 
 struct playback_options
@@ -111,7 +112,7 @@ class playback_session : public QObject
     void stop_threads();
     bool open_input(const std::string &path, bool hardware_decode, nvdec_session *previous);
     bool open_video(bool hardware_decode, nvdec_session *previous);
-    bool open_audio(const playback_options &options);
+    bool open_audio(const playback_options &options, std::unique_ptr<sdl_audio_backend> output);
     [[nodiscard]] QList<audio_track> playable_audio_tracks() const;
     void open_subtitles(const std::string &path);
     void start_threads(const playback_options &options);

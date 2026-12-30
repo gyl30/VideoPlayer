@@ -141,6 +141,14 @@ bool sdl_audio_backend::init(safe_queue<std::shared_ptr<media_frame>> *frame_que
                              av_clock *clk)
 {
     LOG_INFO("sdl audio backend initializing");
+    if (audio_dev_ != 0 && SDL_GetAudioDeviceStatus(audio_dev_) == SDL_AUDIO_STOPPED)
+    {
+        close();
+    }
+    if (audio_dev_ == 0 && !open_device())
+    {
+        return false;
+    }
     frame_queue_ = frame_queue;
     packet_queue_ = packet_queue;
     time_base_ = tb;
@@ -149,11 +157,21 @@ bool sdl_audio_backend::init(safe_queue<std::shared_ptr<media_frame>> *frame_que
     finished_serial_.store(-1);
     playback_rate_.store(1.0);
     position_serial_ = -1;
-
-    clear_pcm_queue();
-    destroy_filter_graph();
+    position_ = 0.0;
+    gain_.store(1.0F);
     reset_timeline();
 
+    // 媒体时间从 0 开始；不能以首个音频时间戳为起点，否则音轨晚于视频时会跳过片头。
+    clock_->set(0.0, packet_queue_->serial());
+
+    process_thread_ = std::thread([this]() { process_audio(); });
+
+    SDL_PauseAudioDevice(audio_dev_, 0);
+    return true;
+}
+
+bool sdl_audio_backend::open_device()
+{
     // 程序不处理 SDL 的退出事件，SDL 接管信号后进程将无法被 SIGTERM 或 SIGINT 结束。
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (SDL_Init(SDL_INIT_AUDIO) != 0)
@@ -179,12 +197,6 @@ bool sdl_audio_backend::init(safe_queue<std::shared_ptr<media_frame>> *frame_que
         return false;
     }
 
-    // 媒体时间从 0 开始；不能以首个音频时间戳为起点，否则音轨晚于视频时会跳过片头。
-    clock_->set(0.0, packet_queue_->serial());
-
-    process_thread_ = std::thread([this]() { process_audio(); });
-
-    SDL_PauseAudioDevice(audio_dev_, 0);
     LOG_INFO("sdl audio backend init success device id {}", audio_dev_);
     return true;
 }
@@ -265,24 +277,29 @@ void sdl_audio_backend::discard_stale_audio()
 
 void sdl_audio_backend::close()
 {
-    LOG_INFO("sdl audio backend closing");
-    {
-        std::lock_guard<std::mutex> lock(pcm_mutex_);
-        stop_.store(true);
-    }
-    pcm_cond_.notify_all();
-
-    if (frame_queue_ != nullptr)
-    {
-        frame_queue_->abort();
-    }
-
+    detach();
     if (audio_dev_ != 0)
     {
         SDL_CloseAudioDevice(audio_dev_);
         audio_dev_ = 0;
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
+}
+
+void sdl_audio_backend::detach()
+{
+    if (!frame_queue_)
+    {
+        return;
+    }
+    pause(true);
+    {
+        std::lock_guard<std::mutex> lock(pcm_mutex_);
+        stop_.store(true);
+    }
+    pcm_cond_.notify_all();
+
+    frame_queue_->abort();
 
     if (process_thread_.joinable())
     {
@@ -291,6 +308,9 @@ void sdl_audio_backend::close()
 
     clear_pcm_queue();
     destroy_filter_graph();
+    frame_queue_ = nullptr;
+    packet_queue_ = nullptr;
+    clock_ = nullptr;
 }
 
 bool sdl_audio_backend::finished()

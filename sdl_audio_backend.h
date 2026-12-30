@@ -41,6 +41,7 @@ class sdl_audio_backend
     [[nodiscard]] bool align_paused(double target);
     // 在解复用器更新包序号后调用，暂停时也要唤醒等待空间的处理线程。
     void discard_stale_audio();
+    void detach();
     void close();
     [[nodiscard]] bool finished();
 
@@ -54,6 +55,7 @@ class sdl_audio_backend
         double playback_rate = 1.0;
     };
 
+    bool open_device();
     static void audio_callback_static(void *userdata, Uint8 *stream, int len);
     void audio_callback(Uint8 *stream, int len);
     void drop_stale_chunks();

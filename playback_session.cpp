@@ -34,7 +34,7 @@ playback_session::~playback_session()
 playback_resources playback_session::release_resources()
 {
     stop_threads();
-    return {video_decoder_.take_device()};
+    return {video_decoder_.take_device(), std::move(audio_backend_)};
 }
 
 void playback_session::stop_threads()
@@ -65,7 +65,10 @@ void playback_session::stop_threads()
             thread->join();
         }
     }
-    audio_backend_.reset();
+    if (audio_backend_)
+    {
+        audio_backend_->detach();
+    }
     LOG_INFO("playback session stopped");
 }
 
@@ -115,7 +118,7 @@ bool playback_session::open(const std::string &path, const playback_options &opt
         LOG_ERROR("no playable stream in {}", path);
         return false;
     }
-    if (demuxer_.audio_index() >= 0 && !open_audio(options))
+    if (demuxer_.audio_index() >= 0 && !open_audio(options, std::move(resources.audio)))
     {
         return false;
     }
@@ -153,12 +156,12 @@ bool playback_session::open_video(bool hardware_decode, nvdec_session *previous)
     return true;
 }
 
-bool playback_session::open_audio(const playback_options &options)
+bool playback_session::open_audio(const playback_options &options, std::unique_ptr<sdl_audio_backend> output)
 {
     const int index = demuxer_.audio_index();
     const AVRational time_base = demuxer_.time_base(index);
     const bool has_picture_stream = has_video() && !demuxer_.is_attached_picture(demuxer_.video_index());
-    audio_backend_ = std::make_unique<sdl_audio_backend>();
+    audio_backend_ = output ? std::move(output) : std::make_unique<sdl_audio_backend>();
     if (audio_decoder_.open(demuxer_.codec_par(index), &audio_packets_, &audio_frames_, "Audio", false, time_base) &&
         audio_backend_->init(&audio_frames_, &audio_packets_, time_base, &clock_))
     {
