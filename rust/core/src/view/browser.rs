@@ -259,7 +259,7 @@ impl Canvas {
                 } else {
                     file_size(entry.bytes)
                 };
-                let date = gst::glib::DateTime::from_unix_local(entry.modified)
+                let date = cairo::glib::DateTime::from_unix_local(entry.modified)
                     .and_then(|v| v.format("%Y-%m-%d %H:%M:%S"))
                     .unwrap_or_default();
                 for (index, label) in [size.as_str(), entry.description().as_str(), date.as_str()]

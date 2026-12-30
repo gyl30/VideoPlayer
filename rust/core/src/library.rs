@@ -72,7 +72,7 @@ pub fn collect(paths: Vec<PathBuf>) -> Vec<PathBuf> {
                     .map(|e| e.into_path()),
             );
             files[start..].sort_by_cached_key(|path| {
-                use gst::glib::CollationKey;
+                use cairo::glib::CollationKey;
                 (
                     CollationKey::from(path.file_name().unwrap_or_default().to_string_lossy()),
                     CollationKey::from(path.to_string_lossy()),

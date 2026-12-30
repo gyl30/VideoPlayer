@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config clang libclang-dev ffmpeg \
-            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libavfilter-dev
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
         run: |

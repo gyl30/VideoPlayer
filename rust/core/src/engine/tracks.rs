@@ -1,5 +1,5 @@
 use super::Session;
-use gst::prelude::*;
+
 use std::path::Path;
 
 fn language(code: &str) -> (&str, &str) {
@@ -63,56 +63,29 @@ pub(crate) struct Track {
 
 impl Session {
     pub fn external_index(&self) -> Option<i32> {
-        self.sub.as_ref()?;
-        let uri = self.pipeline.property::<Option<String>>("current-suburi")?;
-        (0..self.pipeline.property::<i32>("n-text")).find(|i| {
-            let pad = self
-                .pipeline
-                .emit_by_name::<Option<gst::Pad>>("get-text-pad", &[i]);
-            pad.and_then(|p| p.peer())
-                .and_then(|p| p.parent_element())
-                .filter(|e| e.has_property("uri"))
-                .and_then(|e| e.property::<Option<String>>("uri"))
-                .is_some_and(|source| source == uri)
-        })
+        self.sub.as_ref().map(|_| self.media.subtitles.len() as i32)
     }
-
     pub fn has_text(&self) -> bool {
-        self.sub.is_some() || self.pipeline.property::<i32>("n-text") > 0
+        self.sub.is_some() || !self.media.subtitles.is_empty()
     }
-
     pub fn audio_count(&self) -> i32 {
-        self.pipeline.property("n-audio")
+        self.media.audio.len() as i32
     }
-
     pub fn can_shift_audio(&self) -> bool {
-        self.picture.is_some() && self.audio_count() > 0
+        self.has_video() && self.audio_count() > 0
     }
-
     pub fn tracks(&self, kind: &str) -> Vec<Track> {
-        let external = if kind == "text" {
-            self.external_index()
+        let list = if kind == "audio" {
+            &self.media.audio
         } else {
-            None
+            &self.media.subtitles
         };
-        (0..self.pipeline.property::<i32>(&format!("n-{kind}")))
-            .filter(|&i| Some(i) != external)
+        list.iter()
             .enumerate()
-            .map(|(number, index)| {
-                let tags = self
-                    .pipeline
-                    .emit_by_name::<Option<gst::TagList>>(&format!("get-{kind}-tags"), &[&index]);
-                let code = tags
-                    .as_ref()
-                    .and_then(|t| t.get::<gst::tags::LanguageCode>())
-                    .map(|v| v.get().to_lowercase())
-                    .unwrap_or_default();
-                let (code, language) = language(&code);
-                let title = tags
-                    .as_ref()
-                    .and_then(|t| t.get::<gst::tags::Title>())
-                    .map(|v| v.get().split_whitespace().collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default();
+            .map(|(number, t)| {
+                let index = number as i32;
+                let (code, language) = language(&t.language);
+                let title = &t.title;
                 let name = format!("{language} {title}").trim().to_owned();
                 let mut description = if name.is_empty() {
                     let prefix = if kind == "audio" { "音轨" } else { "字幕" };
@@ -121,12 +94,8 @@ impl Session {
                     name.clone()
                 };
                 if kind == "audio" {
-                    let codec = tags
-                        .as_ref()
-                        .and_then(|t| t.get::<gst::tags::AudioCodec>())
-                        .map(|v| super::details::codec_name(v.get()));
-                    let (_, channels) = self.audio_format(index);
-                    if let (Some(codec), Some(channels)) = (codec, channels) {
+                    let codec = &t.codec;
+                    if let Some(channels) = t.channels {
                         description.push_str(&format!("（{codec} · {channels} 声道）"));
                     }
                 }

@@ -18,7 +18,7 @@ const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 
 fn track_id(path: &Path) -> OwnedObjectPath {
-    use gst::glib::{ChecksumType, compute_checksum_for_data};
+    use cairo::glib::{ChecksumType, compute_checksum_for_data};
     let id = compute_checksum_for_data(ChecksumType::Sha1, path.to_string_lossy().as_bytes())
         .expect("GLib supports SHA-1");
     OwnedObjectPath::try_from(format!("/VideoPlayer/track/{id}")).unwrap()
@@ -357,8 +357,8 @@ impl Service {
         };
         let desktop_entry = format!("player-{id}");
         let file = format!("applications/{desktop_entry}.desktop");
-        let installed = std::iter::once(gst::glib::user_data_dir())
-            .chain(gst::glib::system_data_dirs())
+        let installed = std::iter::once(cairo::glib::user_data_dir())
+            .chain(cairo::glib::system_data_dirs())
             .any(|dir| dir.join(&file).is_file());
         let root = Root {
             remote: remote.clone(),

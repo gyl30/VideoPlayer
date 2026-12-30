@@ -4,20 +4,14 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[features]
-gl-memory = ["dep:gst-gl"]
-
 [dependencies]
 player-ffmpeg = { path = "../ffmpeg" }
 player-ui = { path = "../ui" }
 anyhow = "1"
+crossbeam-channel = "0.5"
 cairo-rs = { version = "0.21", features = ["png"] }
 directories = "6"
 encoding_rs = "0.8"
-gst = { package = "gstreamer", version = "0.24", features = ["v1_20"] }
-gst-app = { package = "gstreamer-app", version = "0.24", features = ["v1_20"] }
-gst-gl = { package = "gstreamer-gl", version = "0.24", features = ["v1_20"], optional = true }
-gst-video = { package = "gstreamer-video", version = "0.24", features = ["v1_20"] }
 mundy = { version = "0.2.3", default-features = false, features = ["async-io", "callback", "color-scheme"] }
 pangocairo = "0.21"
 rand = "0.9"
@@ -40,3 +34,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
 
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"
+
+[build-dependencies]
+bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
+pkg-config = "0.3"

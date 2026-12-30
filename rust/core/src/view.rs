@@ -361,20 +361,6 @@ fn surface(p: &Picture) -> Result<ImageSurface> {
 pub(crate) const PREVIEW_WIDTH: f64 = 208.;
 pub(crate) const PREVIEW_HEIGHT: f64 = 117.;
 
-pub(crate) fn thumbnail(pic: Picture) -> Option<Picture> {
-    let (w, h) = picture_size(&pic, PREVIEW_WIDTH, PREVIEW_HEIGHT, 0);
-    let (width, height) = (w.round().max(1.) as i32, h.round().max(1.) as i32);
-    let mut image = ImageSurface::create(Format::Rgb24, width, height).ok()?;
-    let (w, h) = (f64::from(width), f64::from(height));
-    Canvas::new(&image).ok()?.paint(&pic, w, h, w, h).ok()?;
-    let bgra = crate::engine::Pixels::Owned(image.data().ok()?.to_vec());
-    Some(Picture {
-        width,
-        height,
-        bgra,
-    })
-}
-
 fn forced_ratio(fit: usize) -> Option<f64> {
     match fit {
         1 => Some(4. / 3.),

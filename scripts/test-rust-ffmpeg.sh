@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在没有 GStreamer 和图形桌面的环境中验证本地文件、关键帧定位和片尾排空。
+# 在没有图形桌面的环境中验证本地文件、关键帧定位和片尾排空。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)

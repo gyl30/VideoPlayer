@@ -1,7 +1,5 @@
 //! 向后逐帧需要知道当前帧和上一帧的真实起点。精确 seek 可能裁掉
 //! 目标时间之前的 PTS，因此在独立管道中从关键帧开始收集一小段时间轴。
-use super::{Decode, Library, Options, Session};
-use gst::{ClockTime, prelude::*};
 use std::{
     path::Path,
     sync::{
@@ -9,17 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
-    time::{Duration, Instant},
 };
-
-pub(super) fn stream_time(sample: &gst::Sample) -> Option<f64> {
-    let pts = sample.buffer()?.pts()?;
-    let time = sample
-        .segment()?
-        .downcast_ref::<ClockTime>()?
-        .to_stream_time(pts)?;
-    Some(time.nseconds() as f64 / 1e9)
-}
 
 struct Request {
     cancelled: Arc<AtomicBool>,
@@ -79,10 +67,7 @@ impl Timeline {
             if cancelled.load(Ordering::Relaxed) {
                 return;
             }
-            let times = match times {
-                Ok(times) if times.len() >= 3 => times,
-                _ => read_gstreamer(&path, cursor, &cancelled).unwrap_or_default(),
-            };
+            let times = times.unwrap_or_default();
             let _ = tx.send(times);
         });
     }
@@ -96,48 +81,6 @@ impl Timeline {
         let request = self.pending.take()?;
         Some(self.previous(request.cursor).unwrap_or(request.fallback))
     }
-}
-
-fn read_gstreamer(path: &Path, cursor: f64, cancelled: &AtomicBool) -> anyhow::Result<Vec<f64>> {
-    let mut reader = Session::start(
-        path.to_owned(),
-        None,
-        &Library::default(),
-        &Options::default(),
-        true,
-        Decode::Timeline,
-    )?;
-    reader.sink.set_sync(false);
-    reader.sink.set_drop(false);
-    reader.pipeline.state(ClockTime::from_seconds(2)).0?;
-    reader.pipeline.seek_simple(
-        gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_BEFORE,
-        ClockTime::from_nseconds(((cursor - 2.).max(0.) * 1e9) as u64),
-    )?;
-    reader.pause(false)?;
-    let mut times = Vec::new();
-    let start = Instant::now();
-    while !cancelled.load(Ordering::Relaxed)
-        && start.elapsed() < Duration::from_secs(3)
-        && times.len() < 4096
-    {
-        let Some(sample) = reader.sink.try_pull_sample(ClockTime::from_mseconds(500)) else {
-            if reader.sink.is_eos() {
-                times.push(f64::INFINITY);
-            }
-            break;
-        };
-        let Some(time) = stream_time(&sample) else {
-            continue;
-        };
-        if times.last().is_none_or(|last| time > *last) {
-            times.push(time);
-        }
-        if time > cursor + 0.000_01 {
-            break;
-        }
-    }
-    Ok(times)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 mod ass;
-pub(crate) mod placement;
+
 use anyhow::{Result, ensure};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 use std::{
@@ -52,7 +52,7 @@ impl ExternalSubtitle {
                 text.replace('\u{fffd}', "?").into()
             });
         ensure!(!text.contains('\0'), "字幕格式无效");
-        let normalize = encoding != UTF_8 || skip != 0 || text.len() <= 128;
+        let normalize = encoding != UTF_8 || skip != 0;
         Ok((text.into_owned(), normalize))
     }
 
@@ -70,22 +70,20 @@ impl ExternalSubtitle {
     pub fn open(original: PathBuf) -> Result<Self> {
         let (text, normalize) = Self::decode(&original)?;
         let ext = crate::library::extension(&original);
-        if matches!(ext.as_str(), "ass" | "ssa") {
-            return Ok(Self {
-                original,
-                normalized: Some(ass::mux(&text, &ext)?),
-            });
-        }
-        ensure!(ext == "srt" && contains_srt_cue(&text), "字幕格式无效");
-        // GStreamer 1.20 的 typefind 要读取超过 128 字节才能识别短 SRT。
-        let normalized = if normalize {
+        let styled = matches!(ext.as_str(), "ass" | "ssa");
+        ensure!(
+            if styled {
+                ass::has_dialogue(&text)
+            } else {
+                ext == "srt" && contains_srt_cue(&text)
+            },
+            "字幕格式无效"
+        );
+        let normalized = if normalize || styled {
             let mut file = tempfile::Builder::new()
                 .suffix(&format!(".{ext}"))
                 .tempfile()?;
             file.write_all(text.as_bytes())?;
-            if text.len() <= 128 {
-                file.write_all(&[b'\n'; 129])?;
-            }
             Some(file)
         } else {
             None
@@ -122,9 +120,11 @@ mod tests {
             let sub = ExternalSubtitle::open(source.clone()).unwrap();
             let temp = sub.path().to_owned();
             let parsed = std::fs::read_to_string(&temp).unwrap();
-            assert!(parsed.starts_with(text) && parsed.len() > 128);
+            assert_eq!(parsed, text);
             drop(sub);
-            assert!(!temp.exists());
+            if temp != source {
+                assert!(!temp.exists());
+            }
             assert_eq!(bytes, std::fs::read(&source).unwrap());
         }
         std::fs::write(&source, b"1\n00:00:01,000 --> 00:00:02,000\na\xffb\n").unwrap();

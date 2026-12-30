@@ -1,29 +1,70 @@
 use super::{Reader, Result, Source, Timed};
-use ffmpeg_next::{Error, format::Sample, frame};
+use ffmpeg_next::{ChannelLayout, Error, error::EAGAIN, filter, frame, media::Type};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct AudioFormat {
     pub rate: u32,
     pub channels: u16,
 }
 
+// 过滤器在音频线程内运行。统一输出 48 kHz 双声道浮点，变速时保持音调。
 pub struct Audio {
     reader: Reader,
     first: Option<(i64, frame::Audio)>,
     pub format: AudioFormat,
-    pub codec: &'static str,
+    graph: filter::Graph,
     target: u64,
+    speed: f64,
+    next: Option<u64>,
+    flushed: bool,
+}
+
+fn filters(frame: &frame::Audio, speed: f64) -> Result<filter::Graph> {
+    let mut graph = filter::Graph::new();
+    // SAFETY: 图尚无节点，独占访问。避免每条音轨都分配一个全核线程池。
+    unsafe {
+        (*graph.as_mut_ptr()).nb_threads = 1;
+    }
+    let mut layout = frame.channel_layout();
+    if layout.bits() == 0 {
+        layout = ChannelLayout::default(frame.channels().into());
+    }
+    let args = format!(
+        "time_base=1/1000000000:sample_rate={}:sample_fmt={}:channel_layout=0x{:x}",
+        frame.rate(),
+        frame.format().name(),
+        layout.bits()
+    );
+    graph.add(
+        &filter::find("abuffer").ok_or(Error::FilterNotFound)?,
+        "in",
+        &args,
+    )?;
+    graph.add(
+        &filter::find("abuffersink").ok_or(Error::FilterNotFound)?,
+        "out",
+        "",
+    )?;
+    let mut spec = "aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo".to_string();
+    if speed != 1. {
+        let step = speed.sqrt();
+        spec.push_str(&format!(",atempo={step},atempo={step}"));
+    }
+    graph.output("in", 0)?.input("out", 0)?.parse(&spec)?;
+    graph.validate()?;
+    Ok(graph)
 }
 
 impl Audio {
-    pub(super) fn open(source: Source) -> Result<Self> {
-        let codec = source
-            .input
-            .stream(source.index)
-            .ok_or(Error::StreamNotFound)?
-            .parameters()
-            .id()
-            .name();
+    pub fn open(path: &Path, cancelled: Arc<AtomicBool>, index: usize, speed: f64) -> Result<Self> {
+        if !(0.25..=4.).contains(&speed) {
+            return Err(Error::InvalidData);
+        }
+        let source = Source::open_track(path, cancelled, Type::Audio, index)?;
         let mut reader = Reader::new(source, 1)?;
         let mut frame = frame::Audio::empty();
         let pts = reader.receive(&mut frame)?.ok_or(Error::InvalidData)?;
@@ -31,95 +72,93 @@ impl Audio {
             rate: frame.rate(),
             channels: frame.channels(),
         };
-        if !(1..=2).contains(&format.channels)
-            || !(8000..=384000).contains(&format.rate)
-            || !matches!(
-                frame.format(),
-                Sample::I16(_) | Sample::I32(_) | Sample::F32(_)
-            )
-        {
+        if !(1..=32).contains(&format.channels) || !(8000..=384000).contains(&format.rate) {
             return Err(Error::InvalidData);
         }
+        let graph = filters(&frame, speed)?;
         Ok(Self {
             reader,
             first: Some((pts, frame)),
             format,
-            codec,
+            graph,
             target: 0,
+            speed,
+            next: None,
+            flushed: false,
         })
     }
-
     pub fn seek(&mut self, ns: u64) -> Result<()> {
-        // 为有重叠窗的音频编码保留预滚，输出按目标样点裁剪。
         self.reader.seek(ns.saturating_sub(200_000_000))?;
-        self.first = None;
+        let mut frame = frame::Audio::empty();
+        let pts = self.reader.receive(&mut frame)?.ok_or(Error::Eof)?;
+        self.graph = filters(&frame, self.speed)?;
+        self.first = Some((pts, frame));
         self.target = ns;
+        self.next = None;
+        self.flushed = false;
         Ok(())
     }
-
-    pub fn read(&mut self) -> Result<Option<Timed<Vec<u8>>>> {
+    pub fn read(&mut self) -> Result<Option<Timed<Vec<f32>>>> {
         loop {
-            let (pts, frame) = if let Some(first) = self.first.take() {
-                first
+            let mut output = frame::Audio::empty();
+            match self
+                .graph
+                .get("out")
+                .ok_or(Error::FilterNotFound)?
+                .sink()
+                .frame(&mut output)
+            {
+                Ok(()) => {
+                    let n = output.samples();
+                    if output.channels() != 2 || n > 1_048_576 {
+                        return Err(Error::InvalidData);
+                    }
+                    let pts = self.next.unwrap_or(0);
+                    let step = self.speed * 1e9 / 48000.;
+                    let end = pts.saturating_add((n as f64 * step).round() as u64);
+                    self.next = Some(end);
+                    let skip = (self.target.saturating_sub(pts) as f64 / step).ceil() as usize;
+                    if skip >= n {
+                        continue;
+                    }
+                    let start = pts + (skip as f64 * step).round() as u64;
+                    let data = output
+                        .data(0)
+                        .get(skip * 8..n * 8)
+                        .ok_or(Error::InvalidData)?
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|v| f32::from_ne_bytes(*v))
+                        .collect();
+                    return Ok(Some(Timed {
+                        pts: start,
+                        duration: end - start,
+                        data,
+                    }));
+                }
+                Err(Error::Eof) => return Ok(None),
+                Err(Error::Other { errno: EAGAIN }) if !self.flushed => {}
+                Err(e) => return Err(e),
+            }
+            let mut source = self.graph.get("in").ok_or(Error::FilterNotFound)?;
+            let (pts, mut input) = if let Some(pair) = self.first.take() {
+                pair
             } else {
                 let mut frame = frame::Audio::empty();
-                let Some(pts) = self.reader.receive(&mut frame)? else {
-                    return Ok(None);
+                let Some(t) = self.reader.receive(&mut frame)? else {
+                    source.source().flush()?;
+                    self.flushed = true;
+                    continue;
                 };
-                (pts, frame)
+                (t, frame)
             };
-            if frame.rate() != self.format.rate
-                || frame.channels() != self.format.channels
-                || frame.samples() > 1_048_576
-            {
-                return Err(Error::InputChanged);
+            self.next.get_or_insert(pts.max(0) as u64);
+            if input.channel_layout().bits() == 0 {
+                input.set_channel_layout(ChannelLayout::default(input.channels().into()));
             }
-            let rate = i128::from(frame.rate());
-            let skip = ((i128::from(self.target) - i128::from(pts)).max(0) * rate + 999_999_999)
-                / 1_000_000_000;
-            if skip >= frame.samples() as i128 {
-                continue;
-            }
-            let pts = (i128::from(pts) + skip * 1_000_000_000 / rate).max(0) as u64;
-            let duration = (frame.samples() as i128 - skip) * 1_000_000_000 / rate;
-            return Ok(Some(Timed {
-                pts,
-                duration: duration as u64,
-                data: interleave(&frame, skip as usize)?,
-            }));
+            input.set_pts(Some(pts));
+            source.source().add(&input)?;
         }
     }
-}
-
-fn interleave(frame: &frame::Audio, skip: usize) -> Result<Vec<u8>> {
-    let channels = usize::from(frame.channels());
-    let format = frame.format();
-    let bytes = format.bytes();
-    let planar = format.is_planar();
-    let count = if planar { channels } else { 1 };
-    if frame.planes() != count {
-        return Err(Error::InvalidData);
-    }
-    let mut data = Vec::with_capacity((frame.samples() - skip) * channels * 4);
-    let planes: Vec<_> = (0..count).map(|i| frame.data(i)).collect();
-    for sample in skip..frame.samples() {
-        for channel in 0..channels {
-            let (plane, i) = if planar {
-                (channel, sample)
-            } else {
-                (0, sample * channels + channel)
-            };
-            let raw = planes[plane]
-                .get(i * bytes..(i + 1) * bytes)
-                .ok_or(Error::InvalidData)?;
-            let value = match format {
-                Sample::F32(_) => f32::from_ne_bytes(raw.try_into().unwrap()),
-                Sample::I16(_) => i16::from_ne_bytes(raw.try_into().unwrap()) as f32 / 32768.,
-                Sample::I32(_) => i32::from_ne_bytes(raw.try_into().unwrap()) as f32 / 2147483648.,
-                _ => return Err(Error::InvalidData),
-            };
-            data.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    Ok(data)
 }

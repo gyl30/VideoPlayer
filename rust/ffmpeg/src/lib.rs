@@ -8,7 +8,7 @@ pub use thumbnail::{Thumbnail, ThumbnailReader};
 pub use timeline::frame_times;
 
 use ffmpeg_next::{
-    self as av, Dictionary, Error, Packet, Rational, Rescale, codec, ffi,
+    self as av, Dictionary, Packet, Rational, Rescale, codec, ffi,
     format::{self, context::StreamIo, stream::Disposition},
     media::Type,
 };
@@ -33,10 +33,10 @@ struct Source {
 
 impl Source {
     fn open(path: &Path, cancelled: Arc<AtomicBool>) -> Result<Self> {
-        Self::open_track(path, cancelled, Type::Video)
+        Self::open_track(path, cancelled, Type::Video, 0)
     }
 
-    fn open_track(path: &Path, cancelled: Arc<AtomicBool>, kind: Type) -> Result<Self> {
+    fn input(path: &Path, cancelled: &Arc<AtomicBool>) -> Result<format::context::Input> {
         static INIT: OnceLock<Result<()>> = OnceLock::new();
         (*INIT.get_or_init(av::init))?;
         if !path.is_file() || cancelled.load(Ordering::Relaxed) {
@@ -51,23 +51,32 @@ impl Source {
         options.set("protocol_whitelist", "none");
         options.set(
             "format_whitelist",
-            "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,flv,mpegts,mpeg,ogg",
+            "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,flv,mpegts,mpeg,ogg,wav,flac,mp3,aac,ape,asf,rm,ac3,eac3,dts,opus,aiff,h264,hevc,m4v,amr,wv,tta,alac,mpegvideo,loas,mjpeg,vc1,srt,ass,webvtt",
         );
         let stop = cancelled.clone();
-        let input = format::input_from_stream_with_interrupt(io, None, Some(options), move || {
+        format::input_from_stream_with_interrupt(io, None, Some(options), move || {
             stop.load(Ordering::Relaxed)
-        })?;
+        })
+    }
+    fn open_track(
+        path: &Path,
+        cancelled: Arc<AtomicBool>,
+        kind: Type,
+        number: usize,
+    ) -> Result<Self> {
+        let input = Self::input(path, &cancelled)?;
+        Self::select(input, cancelled, kind, number)
+    }
+    fn select(
+        input: format::context::Input,
+        cancelled: Arc<AtomicBool>,
+        kind: Type,
+        number: usize,
+    ) -> Result<Self> {
         let mut streams = input.streams().filter(|s| {
             s.parameters().medium() == kind && !s.disposition().contains(Disposition::ATTACHED_PIC)
         });
-        let stream = streams.next().ok_or(Error::StreamNotFound)?;
-        if streams.next().is_some()
-            || stream
-                .side_data()
-                .any(|d| d.kind() == av::packet::side_data::Type::DisplayMatrix)
-        {
-            return Err(Error::InvalidData);
-        }
+        let stream = streams.nth(number).ok_or(Error::StreamNotFound)?;
         let index = stream.index();
         let time_base = stream.time_base();
         if time_base.0 <= 0 || time_base.1 <= 0 {
@@ -138,3 +147,4 @@ impl Source {
         Err(Error::InvalidData)
     }
 }
+pub use ffmpeg_next::Error;

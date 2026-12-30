@@ -1,7 +1,6 @@
-//! 与 hdr_tone_map.cpp 相同的 SDR 输出曲线。输入是 GStreamer 已完成矩阵和范围转换的 RGB。
-use gst_video::{
-    VideoColorPrimaries, VideoColorimetry, VideoContentLightLevel, VideoMasteringDisplayInfo,
-    VideoTransferFunction,
+use ffmpeg_next::{
+    color::{Primaries, TransferCharacteristic as Transfer},
+    frame,
 };
 use std::sync::LazyLock;
 
@@ -43,34 +42,27 @@ pub struct ToneMap {
 }
 
 impl ToneMap {
-    pub fn new(caps: &gst::CapsRef, color: VideoColorimetry) -> Option<Self> {
-        let (decode, hlg, nits) = match color.transfer() {
-            VideoTransferFunction::Smpte2084 => {
-                let peak = VideoContentLightLevel::from_caps(caps)
-                    .ok()
-                    .map(|v| f32::from(v.max_content_light_level()))
-                    .filter(|v| *v > 0.)
-                    .or_else(|| {
-                        VideoMasteringDisplayInfo::from_caps(caps)
-                            .ok()
-                            .map(|v| v.max_display_mastering_luminance() as f32 / 10000.)
-                            .filter(|v| *v > 0.)
-                    })
-                    .unwrap_or(DEFAULT_PEAK);
-                (&*PQ, false, peak.clamp(WHITE, MAX_NITS))
-            }
-            VideoTransferFunction::AribStdB67 => (&*HLG, true, DEFAULT_PEAK),
+    pub fn new(frame: &frame::Video) -> Option<Self> {
+        let hlg = match frame.color_transfer_characteristic() {
+            Transfer::SMPTE2084 => false,
+            Transfer::ARIB_STD_B67 => true,
             _ => return None,
         };
+        let nits = frame
+            .side_data(frame::side_data::Type::ContentLightLevel)
+            .and_then(|data| data.data().first_chunk().copied())
+            .map(u32::from_ne_bytes)
+            .filter(|n| *n > 0)
+            .map_or(DEFAULT_PEAK, |n| n as f32);
         let wide = matches!(
-            color.primaries(),
-            VideoColorPrimaries::Bt2020 | VideoColorPrimaries::Unknown
+            frame.color_primaries(),
+            Primaries::BT2020 | Primaries::Unspecified
         );
         Some(Self {
-            decode,
+            decode: if hlg { &HLG } else { &PQ },
             hlg,
             wide,
-            peak: nits / WHITE,
+            peak: nits.clamp(WHITE, MAX_NITS) / WHITE,
         })
     }
 
@@ -104,5 +96,25 @@ impl ToneMap {
         let scale = self.scale(r.max(g).max(b));
         let encode = |v: f32| GAMMA[((v * scale).clamp(0., 1.) * LEVELS).round() as usize];
         [encode(b), encode(g), encode(r), 255]
+    }
+}
+
+#[test]
+fn hdr_to_sdr_matches_reference_levels() {
+    for (hlg, y, expected) in [
+        (false, 64_u32, 0_u8),
+        (false, 377, 89),
+        (false, 466, 148),
+        (false, 723, 255),
+        (true, 721, 214),
+        (true, 940, 255),
+    ] {
+        let map = ToneMap {
+            decode: if hlg { &HLG } else { &PQ },
+            hlg,
+            wide: true,
+            peak: DEFAULT_PEAK / WHITE,
+        };
+        assert!(map.bgra([((y - 64) * 65535 / 876) as u16; 3])[0].abs_diff(expected) <= 1);
     }
 }

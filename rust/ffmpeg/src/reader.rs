@@ -15,6 +15,9 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn new(source: Source, threads: usize) -> Result<Self> {
+        Self::open(source, threads, false)
+    }
+    pub(crate) fn open(source: Source, threads: usize, hardware: bool) -> Result<Self> {
         let mut context = source.context()?;
         context.set_threading(threading::Config {
             kind: threading::Type::Frame,
@@ -23,6 +26,9 @@ impl Reader {
         let mut decoder = context.decoder();
         decoder.set_packet_time_base(source.time_base);
         let codec = decoder::find(decoder.id()).ok_or(Error::DecoderNotFound)?;
+        if hardware {
+            configure_hardware(&mut decoder, codec);
+        }
         Ok(Self {
             source,
             decoder: decoder.open_as(codec)?,
@@ -72,5 +78,44 @@ impl Reader {
             }
         }
         Err(Error::InvalidData)
+    }
+}
+
+fn configure_hardware(decoder: &mut decoder::Decoder, codec: av::Codec) {
+    use av::ffi::*;
+    let devices: &[&std::ffi::CStr] = if cfg!(target_os = "macos") {
+        &[c"videotoolbox"]
+    } else if cfg!(windows) {
+        &[c"d3d11va", c"cuda"]
+    } else {
+        &[c"cuda", c"vaapi"]
+    };
+    // SAFETY: 枚举静态配置。设备的初始引用移交给尚未打开的独占解码上下文。
+    unsafe {
+        for name in devices {
+            let kind = av_hwdevice_find_type_by_name(name.as_ptr());
+            for i in 0..64 {
+                let cfg = avcodec_get_hw_config(codec.as_ptr(), i);
+                if cfg.is_null() {
+                    break;
+                }
+                if (*cfg).device_type == kind
+                    && (*cfg).methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32 != 0
+                {
+                    let mut device = std::ptr::null_mut();
+                    if av_hwdevice_ctx_create(
+                        &mut device,
+                        kind,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        0,
+                    ) >= 0
+                    {
+                        (*decoder.as_mut_ptr()).hw_device_ctx = device;
+                        return;
+                    }
+                }
+            }
+        }
     }
 }

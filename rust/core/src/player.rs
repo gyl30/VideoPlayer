@@ -91,8 +91,7 @@ impl Player {
         )
     }
 
-    fn from_args(id: &'static str, mut opts: Options) -> Self {
-        opts.ffmpeg = std::env::var("VP_PLAYBACK").as_deref() == Ok("ffmpeg");
+    fn from_args(id: &'static str, opts: Options) -> Self {
         let dir = directories::ProjectDirs::from("org", "gyl30", &format!("VideoPlayer-{id}"))
             .expect("无法确定配置目录")
             .config_dir()
@@ -428,18 +427,14 @@ impl Player {
             None
         };
         if let Some(s) = &mut self.session {
-            if s.ready {
-                self.start_at = StartFrom::Restore(s.position);
-            }
-            if let Err(e) = s.change_subtitle(sub, &self.lib, &self.opts) {
-                self.stop();
-                self.toast(format!("字幕载入失败  {e}"));
-            }
+            s.change_subtitle(sub, &self.lib);
+            self.menu.rows_cache = None;
+            self.dirty = true;
         }
     }
     fn start(&mut self, path: PathBuf, sub: Option<ExternalSubtitle>, paused: bool) {
         self.dirty = true;
-        match Session::open(path.clone(), sub, &self.lib, &self.opts, paused, false) {
+        match Session::open(path.clone(), sub, &self.lib, &self.opts, paused) {
             Ok(s) => {
                 self.state.title = path
                     .file_name()
@@ -503,7 +498,7 @@ impl Player {
         }
         self.toast(format!("后续 {attempt} 个媒体文件均无法打开，已停止播放"));
     }
-    fn event(&mut self, event: Event) {
+    pub(crate) fn event(&mut self, event: Event) {
         self.menu.rows_cache = None;
         self.dirty = true;
         let source = self.navigation_list();
@@ -570,7 +565,7 @@ impl Player {
                 message: e,
                 hardware,
             } => {
-                if hardware || s.using_ffmpeg() {
+                if hardware {
                     eprintln!("解码器回退 {e}");
                     let restore = s.ready.then_some(s.position);
                     match s.retry_software(&self.lib, &self.opts) {
@@ -578,11 +573,7 @@ impl Player {
                             if let Some(position) = restore {
                                 self.start_at = StartFrom::Restore(position);
                             }
-                            self.toast(if hardware {
-                                "硬件解码失败，正在改用软件解码"
-                            } else {
-                                "FFmpeg 播放失败，正在改用系统管道"
-                            });
+                            self.toast("硬件解码失败，正在改用软件解码");
                             return;
                         }
                         Err(error) => eprintln!("软件解码重试失败  {error}"),
@@ -695,7 +686,8 @@ impl Player {
                 0.
             };
             if let Some(s) = &mut self.session {
-                s.layout_text((w, h), display, covered, self.opts.sub_delay, &self.lib);
+                self.dirty |=
+                    s.layout_text((w, h), display, covered, self.opts.sub_delay, &self.lib);
             }
         }
         self.desktop
@@ -826,8 +818,8 @@ impl Player {
         self.apply();
         self.toast(msg)
     }
-    pub(crate) fn apply(&self) {
-        if let Some(s) = &self.session {
+    pub(crate) fn apply(&mut self) {
+        if let Some(s) = &mut self.session {
             s.apply(&self.lib, &self.opts)
         }
     }

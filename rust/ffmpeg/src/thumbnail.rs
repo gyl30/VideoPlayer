@@ -1,8 +1,6 @@
+use super::playback::video::{rotation, scale};
 use super::{Result, Source};
-use ffmpeg_next::{
-    self as av, Discard, Error, color, decoder, ffi, format::Pixel, frame::Video,
-    software::scaling, threading,
-};
+use ffmpeg_next::{self as av, Discard, Error, decoder, frame::Video, threading};
 use std::{
     path::Path,
     sync::{Arc, atomic::AtomicBool},
@@ -13,11 +11,13 @@ pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    pub rotation: i32,
 }
 
 pub struct ThumbnailReader {
     source: Source,
     decoder: decoder::Video,
+    rotation: i32,
     bounds: (u32, u32),
     last: Option<(i64, Thumbnail)>,
 }
@@ -28,6 +28,14 @@ impl ThumbnailReader {
             return Err(Error::InvalidData);
         }
         let source = Source::open(path, cancelled)?;
+        let rotation = source
+            .input
+            .stream(source.index)
+            .ok_or(Error::StreamNotFound)?
+            .side_data()
+            .find(|d| d.kind() == av::packet::side_data::Type::DisplayMatrix)
+            .and_then(|d| rotation(d.data()))
+            .unwrap_or_default();
         let mut context = source.context()?;
         // 只解一个关键帧，按切片并行，避免帧级并行引入的缓存和等待。
         context.set_threading(threading::Config {
@@ -38,6 +46,7 @@ impl ThumbnailReader {
         decoder.skip_loop_filter(Discard::All);
         Ok(Self {
             source,
+            rotation,
             decoder: decoder.video()?,
             bounds,
             last: None,
@@ -62,7 +71,7 @@ impl ThumbnailReader {
         self.decoder.send_eof()?;
         let mut frame = Video::empty();
         self.decoder.receive_frame(&mut frame)?;
-        let image = render(&frame, self.bounds)?;
+        let image = render(&frame, self.bounds, self.rotation)?;
         self.last = pts.map(|t| (t, image.clone()));
         Ok(image)
     }
@@ -82,73 +91,30 @@ fn fit(w: u32, h: u32, aspect: av::Rational, bounds: (u32, u32)) -> (u32, u32) {
     )
 }
 
-fn render(frame: &Video, bounds: (u32, u32)) -> Result<Thumbnail> {
-    use color::{Space, TransferCharacteristic::*};
-    if frame.is_corrupt()
-        || frame.is_interlaced()
-        || frame.width() == 0
-        || frame.height() == 0
-        || matches!(
-            frame.color_transfer_characteristic(),
-            SMPTE2084 | ARIB_STD_B67
-        )
-        || frame
-            .side_data(av::frame::side_data::Type::DisplayMatrix)
-            .is_some()
-    {
+fn render(frame: &Video, mut bounds: (u32, u32), orientation: i32) -> Result<Thumbnail> {
+    if frame.is_corrupt() || frame.width() == 0 || frame.height() == 0 {
         return Err(Error::InvalidData);
     }
+    let rotation = frame
+        .side_data(av::frame::side_data::Type::DisplayMatrix)
+        .and_then(|d| rotation(d.data()))
+        .unwrap_or(orientation);
+    if matches!(rotation, 90 | 270) {
+        bounds = (bounds.1, bounds.0);
+    }
     let (width, height) = fit(frame.width(), frame.height(), frame.aspect_ratio(), bounds);
-    let mut scaler = scaling::Context::get(
-        frame.format(),
-        frame.width(),
-        frame.height(),
-        Pixel::BGRA,
-        width,
-        height,
-        scaling::Flags::BILINEAR,
-    )?;
-    let matrix = match frame.color_space() {
-        Space::BT709 => ffi::SWS_CS_ITU709,
-        Space::Unspecified if frame.height() > 576 => ffi::SWS_CS_ITU709,
-        Space::BT470BG | Space::SMPTE170M | Space::Unspecified => ffi::SWS_CS_ITU601,
-        _ => return Err(Error::InvalidData),
-    };
-    let full = i32::from(frame.color_range() == color::Range::JPEG);
-    // SAFETY: 系数表由 swscale 静态持有，scaler 独占且有效。目标 BGRA 为全范围。
-    let status = unsafe {
-        let table = ffi::sws_getCoefficients(matrix);
-        ffi::sws_setColorspaceDetails(
-            scaler.as_mut_ptr(),
-            table,
-            full,
-            table,
-            1,
-            0,
-            1 << 16,
-            1 << 16,
-        )
-    };
-    if status < 0 {
-        return Err(status.into());
-    }
-    let mut output = Video::empty();
-    scaler.run(frame, &mut output)?;
-    let row = width as usize * 4;
-    let mut bgra = Vec::with_capacity(row * height as usize);
-    for line in output.data(0).chunks_exact(output.stride(0)) {
-        bgra.extend_from_slice(&line[..row]);
-    }
     Ok(Thumbnail {
         width,
         height,
-        bgra,
+        bgra: scale(frame, width, height)?,
+        rotation,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ffmpeg_next::{color, format::Pixel};
 
     #[test]
     fn fit_uses_display_aspect_and_never_rounds_down_to_zero() {
@@ -175,7 +141,7 @@ mod tests {
         frame.set_color_space(color::Space::BT709);
         for (range, level) in [(color::Range::MPEG, 0), (color::Range::JPEG, 16)] {
             frame.set_color_range(range);
-            let image = render(&frame, (208, 117)).unwrap();
+            let image = render(&frame, (208, 117), 0).unwrap();
             assert_eq!((image.width, image.height), (66, 117));
             assert_eq!(image.bgra.len(), 66 * 117 * 4);
             assert!(
@@ -192,7 +158,10 @@ mod tests {
             color::TransferCharacteristic::ARIB_STD_B67,
         ] {
             frame.set_color_transfer_characteristic(transfer);
-            assert!(render(&frame, (208, 117)).is_err());
+            let frame = render(&frame, (208, 117), 90).unwrap();
+            assert_eq!((frame.width, frame.height), (117, 208));
+            assert_eq!(frame.rotation, 90);
+            assert_eq!(frame.bgra.len(), 117 * 208 * 4);
         }
     }
 }

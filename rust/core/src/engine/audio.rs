@@ -1,13 +1,187 @@
-use anyhow::{Context, Result};
-use gst::prelude::*;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
+use super::worker::Cancel;
+use crate::native::*;
+use player_ffmpeg::playback::{Audio, Timed};
+use std::{
+    path::Path,
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver},
+    },
 };
 
-#[derive(Default)]
-pub(super) struct Gain(Arc<AtomicU32>);
+struct Device(u32);
+impl Device {
+    fn open() -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
+        static INIT: OnceLock<bool> = OnceLock::new();
+        // SAFETY: SDL 音频子系统只初始化一次，队列模式无回调或跨线程借用。
+        unsafe {
+            if !*INIT.get_or_init(|| SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+                return None;
+            }
+            let spec = SDL_AudioSpec {
+                freq: 48000,
+                format: AUDIO_F32SYS as u16,
+                channels: 2,
+                samples: 512,
+                ..std::mem::zeroed()
+            };
+            let id = SDL_OpenAudioDevice(std::ptr::null(), 0, &spec, std::ptr::null_mut(), 0);
+            if id == 0 {
+                eprintln!(
+                    "无法打开音频设备 {:?}",
+                    std::ffi::CStr::from_ptr(SDL_GetError())
+                );
+                return None;
+            }
+            Some(Self(id))
+        }
+    }
+    fn pause(&self, paused: bool) {
+        // SAFETY: 生命周期由 Device 独占，销毁前设备有效。
+        unsafe { SDL_PauseAudioDevice(self.0, paused.into()) }
+    }
+    fn queued(&self) -> f64 {
+        unsafe { SDL_GetQueuedAudioSize(self.0) as f64 / (48000. * 8.) }
+    }
+    fn push(&self, samples: &[f32]) {
+        // SAFETY: SDL 在返回前复制切片，块长度由解码器限制。
+        unsafe {
+            SDL_QueueAudio(
+                self.0,
+                samples.as_ptr().cast(),
+                std::mem::size_of_val(samples) as u32,
+            );
+        }
+    }
+}
+impl Drop for Device {
+    fn drop(&mut self) {
+        unsafe { SDL_CloseAudioDevice(self.0) }
+    }
+}
 
+#[derive(Default)]
+pub(super) struct Output {
+    device: Option<Device>,
+    cancel: Cancel,
+    frames: Option<Receiver<Result<Timed<Vec<f32>>, String>>>,
+    thread: super::worker::Thread,
+    next: Option<Timed<Vec<f32>>>,
+    pub volume: u32,
+    pub delay: i32,
+}
+impl Output {
+    pub fn pause(&self, paused: bool) {
+        if let Some(d) = &self.device {
+            d.pause(paused);
+        }
+    }
+    pub fn reset(&mut self, path: &Path, index: i32, position: f64, speed: f64) {
+        self.cancel = Cancel::default();
+        self.frames = None;
+        self.next = None;
+        if let Some(d) = &self.device {
+            d.pause(true);
+            unsafe {
+                SDL_ClearQueuedAudio(d.0);
+            }
+        }
+        if index < 0 {
+            return;
+        }
+        let path = path.to_owned();
+        let start = (position - self.delay as f64 / 1000. * speed).max(0.);
+        let stop = self.cancel.0.clone();
+        let (tx, rx) = mpsc::sync_channel(8);
+        self.frames = Some(rx);
+        self.thread = super::worker::Thread::spawn(move || {
+            let result = (|| {
+                let mut audio = Audio::open(&path, stop, index as usize, speed)?;
+                if start > 0. {
+                    audio.seek((start * 1e9) as u64)?;
+                }
+                while let Some(frame) = audio.read()? {
+                    if tx.send(Ok(frame)).is_err() {
+                        break;
+                    }
+                }
+                Ok::<_, player_ffmpeg::Error>(())
+            })();
+            if let Err(e) = result {
+                let _ = tx.send(Err(e.to_string()));
+            }
+        });
+    }
+    pub fn tick(&mut self, position: f64, speed: f64, paused: bool) -> Result<(), String> {
+        let Some(rx) = &self.frames else {
+            return Ok(());
+        };
+        if !paused && self.device.is_none() && !cfg!(test) {
+            self.device = Device::open();
+            if self.device.is_none() {
+                self.frames = None;
+                return Ok(());
+            }
+        }
+        for _ in 0..16 {
+            let queued = self.device.as_ref().map_or(0., Device::queued);
+            if queued >= 0.065 {
+                break;
+            }
+            if self.next.is_none() {
+                match rx.try_recv() {
+                    Ok(frame) => self.next = Some(frame?),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.frames = None;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if paused {
+                break;
+            }
+            let frame = self.next.as_ref().unwrap();
+            let gap =
+                (frame.pts as f64 / 1e9 - position) / speed + self.delay as f64 / 1000. - queued;
+            if gap > 0.012 {
+                break;
+            }
+            let mut frame = self.next.take().unwrap();
+            let skip = if gap < -0.035 {
+                (-gap * 48000.) as usize * 2
+            } else {
+                0
+            };
+            if skip >= frame.data.len() {
+                continue;
+            }
+            let samples = &mut frame.data[skip..];
+            let level = gain(self.volume);
+            for v in &mut *samples {
+                *v = amplify(*v, level);
+            }
+            if let Some(d) = &self.device {
+                d.push(samples);
+            }
+        }
+        if !paused {
+            self.pause(false);
+        }
+        Ok(())
+    }
+    pub fn drained(&self) -> bool {
+        self.frames.is_none() && self.device.as_ref().is_none_or(|d| d.queued() == 0.)
+    }
+    pub fn queued_ms(&self) -> u32 {
+        self.device
+            .as_ref()
+            .map_or(0, |d| (d.queued() * 1000.) as u32)
+    }
+}
 pub(super) fn gain(percent: u32) -> f32 {
     if percent == 0 {
         return 0.;
@@ -21,82 +195,6 @@ fn amplify(sample: f32, gain: f32) -> f32 {
         return level;
     }
     (0.8 + 0.2 * ((level.abs() - 0.8) / 0.2).tanh()).copysign(level)
-}
-
-impl Gain {
-    pub fn set(&self, percent: u32) {
-        self.0.store(percent, Ordering::Relaxed);
-    }
-
-    pub fn attach(pipeline: &gst::Element) -> Option<Self> {
-        if let Ok(tempo) = gst::ElementFactory::make("scaletempo").build() {
-            pipeline.set_property("audio-filter", tempo);
-        }
-        let gain = Self::default();
-        match gain.sink() {
-            Ok(sink) => {
-                pipeline.set_property("audio-sink", sink);
-                Some(gain)
-            }
-            Err(err) => {
-                eprintln!("无法安装音频滤镜，改用系统音量控制 {err}");
-                None
-            }
-        }
-    }
-
-    // 音量在播放队列之后生效，避免调节后仍然输出已缓存的旧音量。
-    fn sink(&self) -> Result<gst::Bin> {
-        let sink_name = if cfg!(test) {
-            "fakesink"
-        } else {
-            "autoaudiosink"
-        };
-        let output = gst::ElementFactory::make(sink_name)
-            .property("sync", true)
-            .build()?;
-        let bin = gst::Bin::new();
-        let filter = self.filter()?;
-        bin.add_many([filter.upcast_ref::<gst::Element>(), &output])?;
-        filter.link(&output)?;
-        let pad = filter.static_pad("sink").context("缺少音频滤镜端口")?;
-        bin.add_pad(&gst::GhostPad::with_target(&pad)?)?;
-        Ok(bin)
-    }
-
-    fn filter(&self) -> Result<gst::Bin> {
-        let filter = gst::parse::bin_from_description(
-            "audioconvert ! audio/x-raw,format=F32LE,layout=interleaved ! audioconvert name=output",
-            true,
-        )?;
-        let pad = filter
-            .by_name("output")
-            .and_then(|e| e.static_pad("sink"))
-            .context("缺少音频输入端口")?;
-        let volume = self.0.clone();
-        pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-            let factor = gain(volume.load(Ordering::Relaxed));
-            if factor == 1. {
-                return gst::PadProbeReturn::Ok;
-            }
-            let Some(buffer) = info.buffer_mut() else {
-                return gst::PadProbeReturn::Ok;
-            };
-            let Ok(mut bytes) = buffer.make_mut().map_writable() else {
-                return gst::PadProbeReturn::Drop;
-            };
-            if factor == 0. {
-                bytes.fill(0);
-            } else {
-                for sample in bytes.as_chunks_mut::<4>().0 {
-                    *sample = amplify(f32::from_le_bytes(*sample), factor).to_le_bytes();
-                }
-            }
-            gst::PadProbeReturn::Ok
-        })
-        .context("无法安装音量控制")?;
-        Ok(filter)
-    }
 }
 
 #[cfg(test)]
@@ -119,48 +217,5 @@ mod tests {
                 prev = y;
             }
         }
-    }
-
-    #[test]
-    fn actual_filter_applies_live_volume_and_soft_limits_peaks() {
-        gst::init().unwrap();
-        let input = gst_app::AppSrc::builder()
-            .caps(
-                &gst::Caps::builder("audio/x-raw")
-                    .field("format", "F32LE")
-                    .field("layout", "interleaved")
-                    .field("rate", 48000)
-                    .field("channels", 1)
-                    .build(),
-            )
-            .format(gst::Format::Time)
-            .build();
-        let level = Gain::default();
-        let filter = level.filter().unwrap();
-        let output = gst_app::AppSink::builder().sync(false).build();
-        let pipeline = gst::Pipeline::new();
-        let elements: [&gst::Element; 3] =
-            [input.upcast_ref(), filter.upcast_ref(), output.upcast_ref()];
-        pipeline.add_many(elements).unwrap();
-        gst::Element::link_many(elements).unwrap();
-        pipeline.set_state(gst::State::Playing).unwrap();
-        for (percent, expected) in [
-            (0, 0.),
-            (5, 0.5 / 128.),
-            (100, 0.5),
-            (125, 0.8 + 0.2 * (0.1765625f32 / 0.2).tanh()),
-        ] {
-            level.set(percent);
-            input
-                .push_buffer(gst::Buffer::from_mut_slice(0.5f32.to_le_bytes()))
-                .unwrap();
-            let sample = output
-                .try_pull_sample(gst::ClockTime::from_seconds(2))
-                .unwrap();
-            let bytes = sample.buffer().unwrap().map_readable().unwrap();
-            let value = f32::from_le_bytes(bytes.as_slice().try_into().unwrap());
-            assert!((value - expected).abs() < 1e-6, "{percent}%: {value}");
-        }
-        pipeline.set_state(gst::State::Null).unwrap();
     }
 }

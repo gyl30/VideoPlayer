@@ -33,23 +33,29 @@ fn reordered_frames_and_end_of_stream() {
 #[test]
 #[ignore = "由 scripts/test-rust-ffmpeg.sh 生成含 B 帧和 AAC 音轨的样片"]
 fn playback_keeps_frame_ownership_and_seeks_both_streams() {
-    use player_ffmpeg::playback::Playback;
+    use player_ffmpeg::playback::{Audio, Image, Playback};
+    fn luma(frame: &Image) -> u8 {
+        let Image::Yuv(data) = frame else {
+            panic!("要求 YUV 输出")
+        };
+        data[0].as_ref()[0]
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
     let path = PathBuf::from(std::env::var_os("VP_FFMPEG_TEST_VIDEO").unwrap());
     let stop = Arc::new(AtomicBool::new(false));
-    let mut playback = Playback::open(&path, stop.clone()).unwrap();
-    let video = &mut playback.video;
-    let audio = playback.audio.as_mut().unwrap();
+    let mut playback = Playback::open(&path, stop.clone(), false).unwrap();
+    let video = playback.video.as_mut().unwrap();
+    let mut audio = Audio::open(&path, stop.clone(), 0, 1.).unwrap();
     assert_eq!(audio.format.channels, 2);
     assert_eq!(audio.format.rate, 48000);
     let first = video.read().unwrap().unwrap();
     assert_eq!(first.pts, 0);
-    let red = first.data[0].as_ref()[0];
+    let red = luma(&first.data);
     for n in 1..30 {
         let frame = video.read().unwrap().unwrap();
         assert_eq!(frame.pts, n * 100_000_000);
         assert_eq!(frame.duration, 100_000_000);
-        assert_eq!(frame.data[0].as_ref()[0] == red, n < 10);
+        assert_eq!(luma(&frame.data) == red, n < 10);
     }
     assert!(video.read().unwrap().is_none());
     for target in [2_255_000_000, 999_999_000, 1_000_000_000, 0, 1_112_000_000] {
@@ -57,26 +63,19 @@ fn playback_keeps_frame_ownership_and_seeks_both_streams() {
         audio.seek(target).unwrap();
         let frame = video.read().unwrap().unwrap();
         assert!(frame.pts <= target && target < frame.pts + frame.duration);
-        assert_eq!(frame.data[0].as_ref()[0] == red, target < 1_000_000_000);
+        assert_eq!(luma(&frame.data) == red, target < 1_000_000_000);
         let samples = audio.read().unwrap().unwrap();
         assert!(
             (target..=target + 21_000).contains(&samples.pts),
             "定位 {target} 实际 {}",
             samples.pts
         );
-        assert_eq!(samples.data.len() % 8, 0);
-        assert!(
-            samples
-                .data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|sample| f32::from_le_bytes(*sample).abs() > 0.001)
-        );
+        assert_eq!(samples.data.len() % 2, 0);
+        assert!(samples.data.iter().any(|value| value.abs() > 0.001));
     }
     stop.store(true, Ordering::Relaxed);
     assert!(audio.read().is_err());
     assert!(video.read().is_err());
     drop(playback);
-    assert_eq!(first.data[0].as_ref()[0], red);
+    assert_eq!(luma(&first.data), red);
 }

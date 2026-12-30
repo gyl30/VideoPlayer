@@ -48,7 +48,7 @@ fn screenshot_path(media: &Path) -> Option<PathBuf> {
         .and_then(|n| n.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("frame");
-    let timestamp = gst::glib::DateTime::now_local()
+    let timestamp = cairo::glib::DateTime::now_local()
         .and_then(|time| time.format("%Y%m%d_%H%M%S"))
         .unwrap_or_default();
     let mut dialog = rfd::FileDialog::new()

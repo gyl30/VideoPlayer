@@ -21,35 +21,20 @@ pub struct VideoFormat {
 impl VideoFormat {
     fn read(frame: &frame::Video) -> Result<Self> {
         let (width, height) = (frame.width(), frame.height());
-        let par = frame.aspect_ratio();
-        if frame.format() != Pixel::YUV420P
-            || frame.is_interlaced()
-            || width == 0
+        if width == 0
             || height == 0
             || width > 8192
             || height > 8192
-            || (par.0 > 0 && par.0 != par.1)
-            || matches!(
-                frame.color_transfer_characteristic(),
-                TransferCharacteristic::SMPTE2084 | TransferCharacteristic::ARIB_STD_B67
-            )
-            || frame
-                .side_data(frame::side_data::Type::DisplayMatrix)
-                .is_some()
+            || width as u64 * height as u64 > 4096 * 4320
         {
             return Err(Error::InvalidData);
         }
         let bt709 = match frame.color_space() {
             Space::BT709 => true,
             Space::BT470BG | Space::SMPTE170M => false,
-            Space::Unspecified => height > 576,
-            _ => return Err(Error::InvalidData),
+            _ => height > 576,
         };
-        let centered = match frame.chroma_location() {
-            Location::Left | Location::Unspecified => false,
-            Location::Center => true,
-            _ => return Err(Error::InvalidData),
-        };
+        let centered = frame.chroma_location() == Location::Center;
         Ok(Self {
             width,
             height,
@@ -67,6 +52,10 @@ pub struct Plane {
 }
 
 impl Plane {
+    /// 软件合成或截图时，按原始尺寸转换此平面所属的整幅画面。
+    pub fn frame_bgra(&self) -> Result<Vec<u8>> {
+        scale(&self.frame, self.frame.width(), self.frame.height())
+    }
     pub fn dimensions(&self) -> [u32; 2] {
         [self.frame.width(), self.frame.height()]
     }
@@ -81,20 +70,25 @@ impl AsRef<[u8]> for Plane {
     }
 }
 
-fn planes(mut frame: frame::Video) -> Result<[Plane; 3]> {
-    if frame.planes() < 3 {
+fn planes(mut frame: frame::Video) -> Result<Vec<Plane>> {
+    let count = if frame.format() == Pixel::NV12 { 2 } else { 3 };
+    if frame.planes() < count {
         return Err(Error::InvalidData);
     }
-    for index in 0..3 {
+    for index in 0..count {
         let stride = frame.stride(index);
-        if stride < frame.plane_width(index) as usize || stride > i32::MAX as usize {
+        let channels = if count == 2 && index == 1 { 2 } else { 1 };
+        if stride < frame.plane_width(index) as usize * channels
+            || !stride.is_multiple_of(channels)
+            || stride > i32::MAX as usize
+        {
             return Err(Error::InvalidData);
         }
         let size = stride
             .checked_mul(frame.plane_height(index) as usize)
             .ok_or(Error::InvalidData)?;
-        // SAFETY: 已确认是三平面 I420。检查每个含行填充的切片都落在持有的 AVBufferRef 内，
-        // 再允许外部读取。负步长、裁剪后跨越缓冲尾部的画面交给原管道。
+        // SAFETY: 已确认是 I420 或 NV12。检查每个含行填充的切片都落在持有的 AVBufferRef 内，
+        // 再允许外部读取。负步长、裁剪后跨越缓冲尾部的画面不直接上传。
         unsafe {
             let buffer = ffi::av_frame_get_plane_buffer(frame.as_mut_ptr(), index as i32);
             if buffer.is_null() {
@@ -113,13 +107,92 @@ fn planes(mut frame: frame::Video) -> Result<[Plane; 3]> {
         }
     }
     let frame = Arc::new(frame);
-    Ok(std::array::from_fn(|index| Plane {
-        frame: frame.clone(),
-        index,
-    }))
+    Ok((0..count)
+        .map(|index| Plane {
+            frame: frame.clone(),
+            index,
+        })
+        .collect())
+}
+
+pub enum Image {
+    Yuv(Vec<Plane>),
+    Bgra(Vec<u8>),
+}
+
+fn image(frame: frame::Video, format: VideoFormat) -> Result<Image> {
+    if matches!(frame.format(), Pixel::YUV420P | Pixel::NV12)
+        && super::hdr::ToneMap::new(&frame).is_none()
+        && !frame.is_interlaced()
+        && frame.stride(0) <= i32::MAX as usize
+    {
+        return planes(frame).map(Image::Yuv);
+    }
+    scale(&frame, format.width, format.height).map(Image::Bgra)
+}
+
+// 进度预览、HDR 色调映射、软件画布和截图遵循同一套矩阵和范围规则。
+pub(crate) fn scale(frame: &frame::Video, w: u32, h: u32) -> Result<Vec<u8>> {
+    use ffmpeg_next::software::scaling;
+    let format = VideoFormat::read(frame)?;
+    let map = super::hdr::ToneMap::new(frame);
+    let dst = if map.is_some() {
+        Pixel::RGBA64LE
+    } else {
+        Pixel::BGRA
+    };
+    let mut scaler = scaling::Context::get(
+        frame.format(),
+        format.width,
+        format.height,
+        dst,
+        w,
+        h,
+        scaling::Flags::BILINEAR,
+    )?;
+    let matrix = match frame.color_space() {
+        Space::BT2020NCL | Space::BT2020CL => ffi::SWS_CS_BT2020,
+        _ if format.bt709 => ffi::SWS_CS_ITU709,
+        _ => ffi::SWS_CS_ITU601,
+    };
+    // SAFETY: 系数表由 swscale 静态持有，上下文只在本线程使用。
+    let status = unsafe {
+        let table = ffi::sws_getCoefficients(matrix);
+        ffi::sws_setColorspaceDetails(
+            scaler.as_mut_ptr(),
+            table,
+            format.full_range.into(),
+            table,
+            1,
+            0,
+            1 << 16,
+            1 << 16,
+        )
+    };
+    if status < 0 {
+        return Err(status.into());
+    }
+    let mut out = frame::Video::empty();
+    scaler.run(frame, &mut out)?;
+    let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
+    for row in out.data(0).chunks_exact(out.stride(0)) {
+        if let Some(map) = &map {
+            for &[a, b, c, d, e, f, _, _] in row[..w as usize * 8].as_chunks::<8>().0 {
+                pixels
+                    .extend_from_slice(&map.bgra([[a, b], [c, d], [e, f]].map(u16::from_le_bytes)));
+            }
+        } else {
+            pixels.extend_from_slice(&row[..w as usize * 4]);
+        }
+    }
+    Ok(pixels)
 }
 
 pub struct Video {
+    pub rotation: i32,
+    pub pixel: String,
+    pub hardware: bool,
+    pub hdr: Option<&'static str>,
     reader: Reader,
     pub format: VideoFormat,
     pub fps: (i32, i32),
@@ -129,22 +202,41 @@ pub struct Video {
 }
 
 impl Video {
-    pub(super) fn open(source: Source) -> Result<Self> {
+    pub(super) fn open(source: Source, hardware: bool) -> Result<Self> {
         let stream = source
             .input
             .stream(source.index)
             .ok_or(Error::StreamNotFound)?;
-        let fps = stream.avg_frame_rate();
+        let rotation = stream
+            .side_data()
+            .find(|d| d.kind() == ffmpeg_next::packet::side_data::Type::DisplayMatrix)
+            .and_then(|d| rotation(d.data()))
+            .unwrap_or_default();
+        let mut fps = stream.avg_frame_rate();
         if fps.0 <= 0 || fps.1 <= 0 || f64::from(fps) > 240. {
-            return Err(Error::InvalidData);
+            fps = ffmpeg_next::Rational(25, 1);
         }
         let codec = stream.parameters().id().name();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(6));
-        let mut reader = Reader::new(source, threads)?;
+        let mut reader = Reader::open(source, threads, hardware)?;
         let mut first = frame::Video::empty();
         let pts = reader.receive(&mut first)?.ok_or(Error::InvalidData)?;
+        let rotation = first
+            .side_data(frame::side_data::Type::DisplayMatrix)
+            .and_then(|d| self::rotation(d.data()))
+            .unwrap_or(rotation);
+        let hdr = match first.color_transfer_characteristic() {
+            TransferCharacteristic::SMPTE2084 => Some("PQ"),
+            TransferCharacteristic::ARIB_STD_B67 => Some("HLG"),
+            _ => None,
+        };
+        let hardware = download(&mut first)?;
         let format = VideoFormat::read(&first)?;
         Ok(Self {
+            pixel: format!("{:?}", first.format()).to_lowercase(),
+            rotation,
+            hdr,
+            hardware,
             reader,
             codec,
             format,
@@ -166,13 +258,14 @@ impl Video {
         let Some(pts) = self.reader.receive(&mut frame)? else {
             return Ok(None);
         };
+        download(&mut frame)?;
         if VideoFormat::read(&frame)? != self.format {
             return Err(Error::InputChanged);
         }
         Ok(Some((pts.max(0) as u64, frame)))
     }
 
-    pub fn read(&mut self) -> Result<Option<Timed<[Plane; 3]>>> {
+    pub fn read(&mut self) -> Result<Option<Timed<Image>>> {
         if self.pending.is_none() {
             self.pending = self.decode()?;
         }
@@ -188,10 +281,45 @@ impl Video {
                 return Ok(Some(Timed {
                     pts,
                     duration,
-                    data: planes(frame)?,
+                    data: image(frame, self.format)?,
                 }));
             }
         }
         Ok(None)
     }
+}
+
+pub(crate) fn rotation(data: &[u8]) -> Option<i32> {
+    let matrix: [i32; 9] = data
+        .first_chunk::<36>()?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| i32::from_ne_bytes(*v))
+        .collect::<Vec<_>>()
+        .try_into()
+        .ok()?;
+    // SAFETY: 显示矩阵包含九个对齐的原生整数。
+    let angle = unsafe { ffi::av_display_rotation_get(matrix.as_ptr()) };
+    Some((-angle.round() as i32).rem_euclid(360))
+}
+
+fn download(frame: &mut frame::Video) -> Result<bool> {
+    // SAFETY: 源帧持有硬件上下文，目标帧独占。下载完成后才释放原帧。
+    unsafe {
+        if (*frame.as_ptr()).hw_frames_ctx.is_null() {
+            return Ok(false);
+        }
+        let mut cpu = frame::Video::empty();
+        let status = ffi::av_hwframe_transfer_data(cpu.as_mut_ptr(), frame.as_ptr(), 0);
+        if status < 0 {
+            return Err(status.into());
+        }
+        let status = ffi::av_frame_copy_props(cpu.as_mut_ptr(), frame.as_ptr());
+        if status < 0 {
+            return Err(status.into());
+        }
+        *frame = cpu;
+    }
+    Ok(true)
 }

@@ -1,6 +1,5 @@
 use crate::{
-    engine::{Options, Picture, Pixels, Session},
-    library::Library,
+    engine::{Picture, Pixels},
     view,
 };
 use std::{
@@ -41,43 +40,21 @@ fn decode(
     publish: impl Fn(Option<Picture>) -> Option<()>,
 ) -> Option<()> {
     let trace = std::env::var_os("VP_PREVIEW_TRACE").is_some();
-    let mut requests = input.into_iter().peekable();
     let bounds = (view::PREVIEW_WIDTH as u32, view::PREVIEW_HEIGHT as u32);
-    if let Ok(mut reader) = player_ffmpeg::ThumbnailReader::open(&path, bounds, stop.clone()) {
-        while let Some(&second) = requests.peek() {
-            let Ok(frame) = reader.read(second) else {
-                break;
-            };
+    let mut reader = player_ffmpeg::ThumbnailReader::open(&path, bounds, stop).ok()?;
+    for second in input {
+        let image = reader.read(second).ok().map(|frame| {
             if trace {
                 eprintln!("preview ffmpeg {second}");
             }
-            requests.next();
-            publish(Some(Picture {
+            let mut pic = Picture {
                 width: frame.width as i32,
                 height: frame.height as i32,
                 bgra: Pixels::Owned(frame.bgra),
-            }))?;
-        }
-    }
-    // 退出上面的作用域先释放 FFmpeg，再用原管道重试尚未交付的请求。
-    requests.peek()?;
-    if stop.load(Ordering::Relaxed) {
-        return None;
-    }
-    let mut video = Session::open(
-        path,
-        None,
-        &Library::default(),
-        &Options::default(),
-        true,
-        true,
-    )
-    .ok()?;
-    for second in requests {
-        let image = video.thumbnail(second as f64).and_then(view::thumbnail);
-        if trace && image.is_some() {
-            eprintln!("preview gstreamer {second}");
-        }
+            };
+            pic.rotate(frame.rotation);
+            pic
+        });
         publish(image)?;
     }
     Some(())

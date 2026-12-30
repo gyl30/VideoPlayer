@@ -3,7 +3,7 @@ mod ambient;
 mod desktop;
 mod engine;
 mod geometry;
-mod hdr;
+
 mod library;
 mod menu;
 #[cfg(target_os = "linux")]
@@ -14,8 +14,6 @@ mod preview;
 mod subtitle;
 mod view;
 pub use desktop::{is_wayland, x11_id};
-#[cfg(feature = "gl-memory")]
-pub use engine::gl::GlShare;
 pub use engine::yuv::YuvPlane;
 pub use player::Player;
 pub use presentation::{Overlay, Presentation, Texture, YuvFrame};
@@ -54,4 +52,15 @@ pub fn accepts_drop(path: &std::path::Path) -> bool {
     path.is_dir()
         || library::media(path)
         || path.is_file() && library::SUBS.contains(&library::extension(path).as_str())
+}
+
+#[allow(
+    non_camel_case_types,
+    non_upper_case_globals,
+    non_snake_case,
+    dead_code,
+    clippy::all
+)]
+mod native {
+    include!(concat!(env!("OUT_DIR"), "/media.rs"));
 }

@@ -1,16 +1,4 @@
-//! assrender 接受带时间戳的 Matroska 字幕包。直接把 ASS 文件交给
-//! playbin 时，GStreamer 1.20 只会传递未定时的原始字节。
-use anyhow::{Context, Result, ensure};
-use gst::{ClockTime, prelude::*};
-use tempfile::NamedTempFile;
-
-struct Event {
-    start: ClockTime,
-    duration: ClockTime,
-    data: Vec<u8>,
-}
-
-pub(super) fn timestamp(text: &str) -> Option<ClockTime> {
+pub(super) fn timestamp(text: &str) -> Option<u64> {
     let mut fields = text.trim().split(':');
     let hours: u32 = fields.next()?.parse().ok()?;
     let mins: u32 = fields.next()?.parse().ok()?;
@@ -20,30 +8,24 @@ pub(super) fn timestamp(text: &str) -> Option<ClockTime> {
         return None;
     }
     let ms = fraction.parse::<u32>().ok()? * 10_u32.pow(3 - fraction.len() as u32);
-    Some(ClockTime::from_mseconds(u64::from(
-        ((hours * 60 + mins) * 60 + secs) * 1000 + ms,
-    )))
+    Some(u64::from(((hours * 60 + mins) * 60 + secs) * 1000 + ms))
 }
 
-fn dialogue(line: &str, order: usize) -> Option<Event> {
+fn dialogue(line: &str) -> Option<()> {
     let (kind, content) = line.trim().split_once(':')?;
     if !kind.eq_ignore_ascii_case("Dialogue") {
         return None;
     }
     // 前三列是图层、开始与结束。保留余下各列及正文中的逗号和样式标记。
     let mut fields = content.splitn(4, ',');
-    let layer = fields.next()?.trim().parse::<i32>().unwrap_or(0);
+    fields.next()?;
     let start = timestamp(fields.next()?)?;
     let end = timestamp(fields.next()?)?;
     let rest = fields.next()?;
     if end <= start || rest.splitn(7, ',').nth(6)?.is_empty() {
         return None;
     }
-    Some(Event {
-        start,
-        duration: end - start,
-        data: format!("{order},{layer},{rest}").into_bytes(),
-    })
+    Some(())
 }
 
 pub(super) fn has_dialogue(text: &str) -> bool {
@@ -51,107 +33,40 @@ pub(super) fn has_dialogue(text: &str) -> bool {
     lines.any(|line| line.trim().eq_ignore_ascii_case("[Events]"))
         && lines
             .take_while(|line| !line.trim_start().starts_with('['))
-            .any(|line| dialogue(line, 0).is_some())
-}
-
-pub(super) fn mux(text: &str, ext: &str) -> Result<NamedTempFile> {
-    gst::init()?;
-    let mut lines = text.split_inclusive('\n');
-    let mut header = String::new();
-    for line in lines.by_ref() {
-        header.push_str(line);
-        if line.trim().eq_ignore_ascii_case("[Events]") {
-            break;
-        }
-    }
-    let mut events = Vec::new();
-    for line in lines.take_while(|line| !line.trim_start().starts_with('[')) {
-        if let Some(event) = dialogue(line, events.len()) {
-            events.push(event);
-        } else if events.is_empty() && line.trim_start().starts_with("Format:") {
-            header.push_str(line);
-        }
-    }
-    ensure!(!events.is_empty(), "没有可用的字幕事件");
-    events.sort_by_key(|e| e.start);
-    let mut events = events.into_iter();
-
-    let output = tempfile::Builder::new().suffix(".mks").tempfile()?;
-    let pipeline = gst::parse::launch(
-        "appsrc name=src format=time ! mux.subtitle_0 matroskamux name=mux ! filesink name=file",
-    )?
-    .downcast::<gst::Pipeline>()
-    .ok()
-    .context("缺少 Matroska 字幕封装管道")?;
-    pipeline
-        .by_name("file")
-        .context("缺少字幕输出")?
-        .set_property("location", output.path());
-    let src = pipeline
-        .by_name("src")
-        .and_then(|s| s.downcast::<gst_app::AppSrc>().ok())
-        .context("缺少 appsrc")?;
-    let caps = gst::Caps::builder(format!("application/x-{ext}"))
-        .field(
-            "codec_data",
-            gst::Buffer::from_mut_slice(header.into_bytes()),
-        )
-        .build();
-    src.set_caps(Some(&caps));
-    src.set_callbacks(
-        gst_app::AppSrcCallbacks::builder()
-            .need_data(move |src, _| {
-                if let Some(event) = events.next() {
-                    let mut buf = gst::Buffer::from_mut_slice(event.data);
-                    buf.make_mut().set_pts(event.start);
-                    buf.make_mut().set_duration(event.duration);
-                    let _ = src.push_buffer(buf);
-                } else {
-                    let _ = src.end_of_stream();
-                }
-            })
-            .build(),
-    );
-
-    let bus = pipeline.bus().context("缺少字幕管道总线")?;
-    let result = pipeline.set_state(gst::State::Playing).map(|_| {
-        bus.timed_pop_filtered(
-            ClockTime::from_seconds(5),
-            &[gst::MessageType::Eos, gst::MessageType::Error],
-        )
-    });
-    pipeline.set_state(gst::State::Null)?;
-    let message = result?.context("字幕封装超时")?;
-    if let gst::MessageView::Error(error) = message.view() {
-        anyhow::bail!("字幕封装失败，{}", error.error())
-    }
-    Ok(output)
+            .any(|line| dialogue(line).is_some())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Action, Player};
-    use gst::prelude::*;
+
     use std::{
         path::Path,
         time::{Duration, Instant},
     };
 
     fn video(path: &Path) {
-        let pipeline = gst::parse::launch(
-            "videotestsrc num-buffers=90 pattern=red ! video/x-raw,width=320,height=180,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink name=file",
-        ).unwrap().downcast::<gst::Pipeline>().unwrap();
-        pipeline
-            .by_name("file")
-            .unwrap()
-            .set_property("location", path);
-        pipeline.set_state(gst::State::Playing).unwrap();
-        let result = pipeline.bus().unwrap().timed_pop_filtered(
-            gst::ClockTime::from_seconds(5),
-            &[gst::MessageType::Eos, gst::MessageType::Error],
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:s=320x180:r=15:d=6",
+                    "-c:v",
+                    "libvpx",
+                    "-threads",
+                    "1",
+                    "-deadline",
+                    "realtime"
+                ])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
         );
-        pipeline.set_state(gst::State::Null).unwrap();
-        assert_eq!(result.unwrap().type_(), gst::MessageType::Eos);
     }
 
     fn expect_overlay(p: &mut Player, green: bool) {
@@ -175,7 +90,6 @@ mod tests {
 
     #[test]
     fn external_subtitle_style_position_and_seek() {
-        gst::init().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("film.webm");
         video(&path);

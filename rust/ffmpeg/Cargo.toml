@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-ffmpeg-next = { version = "9.1", default-features = false, features = ["format", "software-scaling"] }
+ffmpeg-next = { version = "9.1", default-features = false, features = ["format", "software-scaling", "filter"] }

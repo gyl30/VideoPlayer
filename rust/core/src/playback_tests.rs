@@ -1,5 +1,5 @@
 use super::*;
-use gst::prelude::*;
+
 #[track_caller]
 fn wait_for(p: &mut Player, check: impl Fn(&Player) -> bool) {
     let start = Instant::now();
@@ -17,59 +17,125 @@ fn wait_for(p: &mut Player, check: impl Fn(&Player) -> bool) {
         std::thread::sleep(Duration::from_millis(15))
     }
 }
-fn fixture(path: &std::path::Path, description: &str) {
-    gst::init().unwrap();
-    let encoder = gst::parse::launch(description)
-        .unwrap()
-        .downcast::<gst::Pipeline>()
-        .unwrap();
-    encoder
-        .by_name("file")
-        .unwrap()
-        .set_property("location", path.to_str().unwrap());
-    if let Some(mux) = encoder.by_name("chapters") {
-        let mut toc = gst::Toc::new(gst::TocScope::Global);
-        for (i, title) in [" 开场   介绍 ", "  ", "超出时长"].iter().enumerate() {
-            let mut entry = gst::TocEntry::new(gst::TocEntryType::Chapter, &format!("chapter{i}"));
-            let start = i as i64 * 4_000_000_000;
-            let mut tags = gst::TagList::new();
-            tags.get_mut()
-                .unwrap()
-                .add::<gst::tags::Title>(title, gst::TagMergeMode::Replace);
-            let chapter = entry.get_mut().unwrap();
-            chapter.set_start_stop_times(start, start + 4_000_000_000);
-            chapter.set_tags(tags);
-            toc.get_mut().unwrap().append_entry(entry);
-        }
-        mux.dynamic_cast::<gst::TocSetter>()
-            .unwrap()
-            .set_toc(Some(&toc));
-    }
-    if let Some(gate) = encoder.by_name("vfr") {
-        // 每四帧保留头两帧，10 fps 输入产生交替的 100 和 300 毫秒间隔。
-        gate.static_pad("src")
-            .unwrap()
-            .add_probe(gst::PadProbeType::BUFFER, |_, info| {
-                let ms = info.buffer().unwrap().pts().unwrap().mseconds();
-                if ms / 100 % 4 < 2 {
-                    gst::PadProbeReturn::Ok
-                } else {
-                    gst::PadProbeReturn::Drop
-                }
-            });
-    }
-    encoder.set_state(gst::State::Playing).unwrap();
-    let result = encoder
-        .bus()
-        .unwrap()
-        .timed_pop_filtered(
-            gst::ClockTime::from_seconds(15),
-            &[gst::MessageType::Eos, gst::MessageType::Error],
+const RED: &str = "color=red:s=160x90:r=15:d=8";
+fn fixture(path: &std::path::Path, source: &str) {
+    let mut command = std::process::Command::new("ffmpeg");
+    command.args([
+        "-v",
+        "error",
+        "-y",
+        "-filter_threads",
+        "1",
+        "-f",
+        "lavfi",
+        "-i",
+    ]);
+    let blink = |rate: u32, duration: u32| {
+        format!(
+            "color=black:s=160x90:r={rate}:d={duration},drawbox=c=white:t=fill:enable='mod(n,2)'"
         )
-        .unwrap();
-    encoder.set_state(gst::State::Null).unwrap();
-    assert_eq!(result.type_(), gst::MessageType::Eos, "{result:?}")
+    };
+    let meta = path.with_extension("ffmetadata");
+    match source {
+        "audio" => {
+            command.args([
+                "anullsrc=r=48000:cl=mono:d=8",
+                "-map",
+                "0:a",
+                "-map",
+                "0:a",
+                "-metadata:s:a:0",
+                "language=chi",
+                "-metadata:s:a:1",
+                "language=eng",
+                "-c:a",
+                "libopus",
+            ]);
+        }
+        "blink10" | "blink60" => {
+            let rate = if source == "blink10" { 10 } else { 60 };
+            command.arg(blink(rate, 2)).args([
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-preset",
+                "ultrafast",
+                "-x264-params",
+                "scenecut=0:bframes=3:b-adapt=0",
+                "-g",
+                if rate == 10 { "10" } else { "120" },
+            ]);
+        }
+        _ => {
+            match source {
+                "preview" => {
+                    command.arg(blink(15, 8));
+                }
+                "variable" => {
+                    command
+                        .arg(format!("{},select='lt(mod(n,4),2)'", blink(10, 12)))
+                        .args(["-vsync", "vfr"]);
+                }
+                "av" | "repeat" => {
+                    command
+                        .arg(if source == "av" {
+                            blink(10, 12)
+                        } else {
+                            RED.into()
+                        })
+                        .args([
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=r=48000:cl=mono:d=12",
+                            "-shortest",
+                            "-c:a",
+                            if source == "av" {
+                                "pcm_s16le"
+                            } else {
+                                "libopus"
+                            },
+                        ]);
+                }
+                "chapters" | "long_chapters" => {
+                    std::fs::write(&meta,";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=4\ntitle= 开场   介绍 \n[CHAPTER]\nTIMEBASE=1/1\nSTART=4\nEND=8\n[CHAPTER]\nTIMEBASE=1/1\nSTART=8\nEND=12\ntitle=超出时长\n").unwrap();
+                    command
+                        .arg(if source == "chapters" {
+                            RED
+                        } else {
+                            "color=red:s=160x90:r=15:d=40"
+                        })
+                        .args(["-f", "ffmetadata", "-i"])
+                        .arg(&meta)
+                        .args(["-map_chapters", "1"]);
+                }
+                _ => {
+                    command.arg(source);
+                }
+            }
+            command.args([
+                "-c:v",
+                "libvpx",
+                "-threads",
+                "1",
+                "-deadline",
+                "realtime",
+                "-g",
+                "15",
+            ]);
+        }
+    }
+    assert!(
+        command
+            .args(["-f", "matroska"])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
+
 #[test]
 fn playback_seeks_switches_and_stops() {
     let tmp = tempfile::tempdir().unwrap();
@@ -135,19 +201,9 @@ fn playback_seeks_switches_and_stops() {
 }
 #[test]
 fn paused_h264_scrub_preserves_the_frame_before_a_keyframe() {
-    gst::init().unwrap();
-    if gst::ElementFactory::find("x264enc").is_none()
-        || gst::ElementFactory::find("avdec_h264").is_none()
-    {
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("blink.mkv");
-    fixture(
-        &path,
-        "videotestsrc num-buffers=20 pattern=blink ! video/x-raw,format=I420,width=160,height=90,framerate=10/1 ! \
-        x264enc speed-preset=ultrafast threads=1 key-int-max=10 option-string=scenecut=0 bframes=2 ! matroskamux ! filesink name=file",
-    );
+    fixture(&path, "blink10");
     let mut p = Player::create("test", tmp.path().to_owned(), vec![path]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 0.);
     p.dispatch(Action::Toggle);
@@ -168,19 +224,9 @@ fn paused_h264_scrub_preserves_the_frame_before_a_keyframe() {
 
 #[test]
 fn reverse_step_does_not_skip_a_frame_at_rounded_matroska_boundaries() {
-    gst::init().unwrap();
-    if gst::ElementFactory::find("x264enc").is_none()
-        || gst::ElementFactory::find("avdec_h264").is_none()
-    {
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("step.mkv");
-    fixture(
-        &path,
-        "videotestsrc num-buffers=120 pattern=blink ! video/x-raw,format=I420,width=160,height=90,framerate=60/1 ! \
-        x264enc speed-preset=ultrafast threads=1 key-int-max=120 option-string=scenecut=0 bframes=3 b-adapt=false ! matroskamux ! filesink name=file",
-    );
+    fixture(&path, "blink60");
     let mut p = Player::create("step", tmp.path().to_owned(), vec![path]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 1.9);
     p.dispatch(Action::Pause);
@@ -259,13 +305,11 @@ fn muted_volume_steps_from_silence_and_persists_while_idle() {
     assert_eq!(p.state().volume, 125);
 }
 
-const RED: &str = "videotestsrc num-buffers=120 pattern=red ! video/x-raw,width=160,height=90,framerate=15/1 ! vp8enc deadline=1 ! webmmux ! filesink name=file";
-
 #[test]
 fn refresh_tracks_video_rate_and_paused_scrubbing() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("60fps.webm");
-    fixture(&video, &RED.replace("framerate=15", "framerate=60"));
+    fixture(&video, "color=red:s=160x90:r=60:d=2");
     let mut p = Player::create("cadence", tmp.path().to_owned(), vec![video]);
     wait_for(&mut p, |p| p.state().video && p.state().can_seek);
     let playing = p.refresh_interval();
@@ -364,11 +408,7 @@ fn ffmpeg_preview_seeks_repeatedly_and_cancels_without_fallback() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("测试 预览.webm");
-    fixture(
-        &file,
-        &RED.replace("pattern=red", "pattern=blink")
-            .replace("vp8enc", "vp8enc keyframe-max-dist=15"),
-    );
+    fixture(&file, "preview");
     let stop = Arc::new(AtomicBool::new(false));
     let mut reader = player_ffmpeg::ThumbnailReader::open(&file, (208, 117), stop.clone()).unwrap();
     assert!(reader.read(u64::MAX).is_err());
@@ -392,13 +432,9 @@ fn ffmpeg_preview_seeks_repeatedly_and_cancels_without_fallback() {
 fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("preview.webm");
-    fixture(&video, &RED.replace("160,height=90", "640,height=360"));
+    fixture(&video, &RED.replace("160x90", "640x360"));
     let other = tmp.path().join("other.webm");
-    fixture(
-        &other,
-        &RED.replace("red", "blue")
-            .replace("160,height=90", "360,height=640"),
-    );
+    fixture(&other, "color=blue:s=360x640:r=15:d=8");
     let mut p = Player::create("preview", tmp.path().to_owned(), vec![video, other]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 >= 7.9);
     p.dispatch(Action::Hover(0.25));
@@ -436,7 +472,7 @@ fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
 fn resumes_the_selected_file_and_preserves_pause_on_step() {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("resume.webm");
-    fixture(&a, &RED.replace("buffers=120", "buffers=900"));
+    fixture(&a, &RED.replace("d=8", "d=60"));
     let open = || Player::create("test_resume", tmp.path().to_owned(), vec![a.clone()]);
     let mut p = open();
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
@@ -479,10 +515,7 @@ fn resumes_the_selected_file_and_preserves_pause_on_step() {
 fn audio_has_no_fullscreen_and_can_change_tracks() {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("audio.mkv");
-    fixture(
-        &a,
-        "matroskamux name=m ! filesink name=file audiotestsrc num-buffers=300 wave=silence ! opusenc ! taginject tags=language-code=zh ! queue ! m. audiotestsrc num-buffers=300 wave=silence ! opusenc ! taginject tags=language-code=en ! queue ! m.",
-    );
+    fixture(&a, "audio");
     let mut p = Player::create("test_audio", tmp.path().to_owned(), vec![a]);
     wait_for(&mut p, |p| p.state.progress > 0.);
     p.dispatch(Action::Fullscreen);
@@ -651,11 +684,7 @@ fn batch_removal_keeps_playing_and_never_deletes_media() {
 fn steps_across_variable_frame_intervals() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vfr.webm");
-    fixture(
-        &path,
-        &RED.replace("15/1", "10/1 ! identity name=vfr")
-            .replace("pattern=red", "pattern=blink"),
-    );
+    fixture(&path, "variable");
     let times = player_ffmpeg::frame_times(&path, 2.9, 4.90001, Default::default()).unwrap();
     let tail = &times[times.len() - 4..];
     for (actual, expected) in tail.iter().zip([4.5, 4.8, 4.9, 5.2]) {
@@ -694,7 +723,7 @@ fn steps_across_variable_frame_intervals() {
 fn chapters_and_ab_loop_follow_playback() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chapters.mkv");
-    fixture(&path, &RED.replace("webmmux", "matroskamux name=chapters"));
+    fixture(&path, "chapters");
     let mut p = Player::create("test_chapters", dir.path().to_owned(), vec![path]);
     wait_for(&mut p, |p| {
         p.has_video() && p.session.as_ref().unwrap().chapters.len() == 2
@@ -968,11 +997,7 @@ fn media_keys_control_playback_without_toggling_an_explicit_pause() {
 fn playlist_shortcuts_keep_playback_separate_from_selection() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = ["a.mkv", "b.mkv"].map(|name| dir.path().join(name));
-    fixture(
-        &a,
-        &RED.replace("webmmux", "matroskamux name=chapters")
-            .replace("buffers=120", "buffers=600"),
-    );
+    fixture(&a, "long_chapters");
     std::fs::copy(&a, &b).unwrap();
     let mut p = Player::create("playlist_keys", dir.path().into(), vec![a, b]);
     wait_for(&mut p, |p| {
@@ -1130,7 +1155,7 @@ fn copy_then_move_preserves_playback_and_tracks_the_destination() {
 fn recent_uses_last_playlist_and_clearing_removes_progress_across_lists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.webm");
-    fixture(&path, &RED.replace("buffers=120", "buffers=900"));
+    fixture(&path, &RED.replace("d=8", "d=60"));
     let mut lib = Library::default();
     lib.lists.push(library::List::new("另一列表".into()));
     for (list, t) in lib.lists.iter_mut().zip([12, 23]) {
@@ -1160,7 +1185,7 @@ fn recent_uses_last_playlist_and_clearing_removes_progress_across_lists() {
 fn browsing_lists_keeps_navigation_progress_and_eos_with_the_playing_list() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = ["a.webm", "b.webm"].map(|f| dir.path().join(f));
-    fixture(&a, &RED.replace("buffers=120", "buffers=900"));
+    fixture(&a, &RED.replace("d=8", "d=60"));
     std::fs::copy(&a, &b).unwrap();
     let mut p = Player::create("browse", dir.path().into(), vec![a.clone(), b.clone()]);
     p.lib.set_order(Order::Sequential);
@@ -1257,7 +1282,7 @@ fn presentation_retains_decoded_pixels_across_overlays_and_stop() {
 fn subtitle_failure_before_ready_preserves_resume_and_explicit_seek() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("retry.webm");
-    fixture(&path, &RED.replace("buffers=120", "buffers=900"));
+    fixture(&path, &RED.replace("d=8", "d=60"));
     let sub = path.with_extension("srt");
     std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:02,000\nHi\n").unwrap();
     let mut lib = Library::default();
@@ -1279,8 +1304,17 @@ fn subtitle_failure_before_ready_preserves_resume_and_explicit_seek() {
     assert!((16.0..17.0).contains(&p.times().0), "{:?}", p.times());
     p.dispatch(Action::Toggle);
     p.dispatch(Action::Seek(0.4));
+    // 切换字幕不再重建播放器，当前跳转和暂停状态必须保留。
     p.reload(Some(sub));
-    fail_before_ready(&mut p);
+    assert!(
+        p.session
+            .as_ref()
+            .is_some_and(|s| s.ready && s.sub.is_some())
+    );
+    p.reload(None);
+    wait_for(&mut p, |p| {
+        p.session.as_ref().unwrap().shown_start.is_some()
+    });
     assert!(p.state().paused && (p.times().0 - 24.).abs() < 0.1);
 }
 
@@ -1321,7 +1355,7 @@ fn subtitles_prefer_an_untagged_file() {
 fn paused_seeks_update_history_and_do_not_revive_an_old_bookmark() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("episode.webm");
-    fixture(&video, &RED.replace("buffers=120", "buffers=900"));
+    fixture(&video, &RED.replace("d=8", "d=60"));
     let create = || Player::create("progress", tmp.path().into(), vec![video.clone()]);
     let saved = || {
         Library::load(tmp.path())
@@ -1358,12 +1392,7 @@ fn paused_seeks_update_history_and_do_not_revive_an_old_bookmark() {
 fn repeat_one_preserves_sync_delays() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("repeat.webm");
-    fixture(
-        &video,
-        "webmmux name=m ! filesink name=file \
-         videotestsrc num-buffers=120 pattern=red ! video/x-raw,width=160,height=90,framerate=15/1 ! vp8enc deadline=1 ! queue ! m. \
-         audiotestsrc num-buffers=400 samplesperbuffer=960 wave=silence ! audio/x-raw,rate=48000 ! opusenc ! queue ! m.",
-    );
+    fixture(&video, "repeat");
     let mut p = Player::create("repeat", tmp.path().into(), vec![video]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 7.);
     p.lib.set_order(Order::One);
@@ -1415,7 +1444,7 @@ fn passing_by_preserves_a_bookmark_until_a_new_position_is_resumable() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let [a, b] = ["a.webm", "b.webm"].map(|name| dir.join(name));
-    fixture(&a, &RED.replace("buffers=120", "buffers=900"));
+    fixture(&a, &RED.replace("d=8", "d=60"));
     std::fs::copy(&a, &b).unwrap();
     let mut p = Player::create("pass_by", dir.into(), vec![a.clone(), b]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 59.);
@@ -1750,7 +1779,7 @@ fn stop_after_open_uri_applies_to_the_new_track_in_the_same_tick() {
 fn repeated_skips_accumulate_and_stop_one_second_before_overshoot() {
     let tmp = tempfile::tempdir().unwrap();
     let media = tmp.path().join("skip.webm");
-    fixture(&media, &RED.replace("buffers=120", "buffers=600"));
+    fixture(&media, &RED.replace("d=8", "d=40"));
     let mut p = Player::create("skip", tmp.path().into(), vec![media.clone()]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 39.);
     p.dispatch(Action::Pause);
@@ -1857,7 +1886,7 @@ fn audio_only_accepts_external_subtitles_and_restores_the_paused_frame() {
 fn pending_rewind_wins_over_end_of_stream() {
     let tmp = tempfile::tempdir().unwrap();
     let media = tmp.path().join("rewind.webm");
-    fixture(&media, &RED.replace("buffers=120", "buffers=600"));
+    fixture(&media, &RED.replace("d=8", "d=40"));
     let mut p = Player::create("rewind", tmp.path().into(), vec![media]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 39.);
     p.seek(39.);
@@ -1989,21 +2018,15 @@ fn yuv_survives_redraw_overlay_audio_mode_and_renderer_fallback() {
 }
 
 #[test]
-fn ffmpeg_playback_seeks_both_streams_and_retries_only_once() {
+fn ffmpeg_playback_seeks_both_streams_and_steps_bidirectionally() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("同步.webm");
-    fixture(
-        &path,
-        "webmmux name=m ! filesink name=file \
-        videotestsrc num-buffers=120 pattern=blink ! video/x-raw,format=I420,width=160,height=90,framerate=10/1 ! vp8enc deadline=1 keyframe-max-dist=10 ! queue ! m. \
-        audiotestsrc num-buffers=120 samplesperbuffer=4800 ! audio/x-raw,rate=48000,channels=1 ! vorbisenc ! queue ! m.",
-    );
+    fixture(&path, "av");
     let mut p = Player::with_options(
         "ffmpeg",
         dir.path().into(),
         vec![path],
         Options {
-            ffmpeg: true,
             yuv: true,
             ..Default::default()
         },
@@ -2015,7 +2038,7 @@ fn ffmpeg_playback_seeks_both_streams_and_retries_only_once() {
             .is_some_and(|s| s.ready && s.picture.is_some())
     });
     let s = p.session.as_ref().unwrap();
-    assert!(s.using_ffmpeg() && s.paused);
+    assert!(s.paused);
     assert_eq!(s.audio_count(), 1);
     assert_eq!(s.details.rate, Some(48000));
     assert_eq!(s.details.video, "VP8");
@@ -2035,7 +2058,7 @@ fn ffmpeg_playback_seeks_both_streams_and_retries_only_once() {
             p.session.as_ref().unwrap().shown_start.is_some()
         });
         let s = p.session.as_ref().unwrap();
-        assert!(s.using_ffmpeg() && s.paused);
+        assert!(s.paused);
         assert!(
             (s.position - t).abs() < 0.002,
             "目标 {t}，实际 {}",
@@ -2059,17 +2082,8 @@ fn ffmpeg_playback_seeks_both_streams_and_retries_only_once() {
             .shown_start
             .is_some_and(|t| (t - 1.).abs() < 0.002)
     });
-    p.event(Event::Error {
-        message: "测试解码失败".into(),
-        hardware: false,
-    });
-    wait_for(&mut p, |p| {
-        p.session.as_ref().is_some_and(|s| {
-            s.ready && s.picture.is_some() && s.paused && (s.position - 1.).abs() < 0.01
-        })
-    });
     let s = p.session.as_mut().unwrap();
-    assert!(!s.using_ffmpeg());
+    assert!(s.paused && (s.position - 1.).abs() < 0.01);
     assert!(!s.retry_software(&p.lib, &p.opts).unwrap());
 }
 
@@ -2077,7 +2091,7 @@ fn ffmpeg_playback_seeks_both_streams_and_retries_only_once() {
 fn ffmpeg_route_preserves_chapters_and_external_subtitles() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("chapter.mkv");
-    fixture(&file, &RED.replace("webmmux", "matroskamux name=chapters"));
+    fixture(&file, "chapters");
     let next = tmp.path().join("simple.webm");
     fixture(&next, RED);
     let mut p = Player::with_options(
@@ -2085,7 +2099,6 @@ fn ffmpeg_route_preserves_chapters_and_external_subtitles() {
         tmp.path().into(),
         vec![file, next],
         Options {
-            ffmpeg: true,
             ..Default::default()
         },
     );
@@ -2094,19 +2107,28 @@ fn ffmpeg_route_preserves_chapters_and_external_subtitles() {
             .as_ref()
             .is_some_and(|s| s.ready && !s.chapters.is_empty())
     });
-    assert!(!p.session.as_ref().unwrap().using_ffmpeg());
+    assert_eq!(
+        p.session.as_ref().unwrap().details.decoder,
+        "FFmpeg 软件解码"
+    );
     p.dispatch(Action::Next);
     wait_for(&mut p, |p| {
         p.session
             .as_ref()
             .is_some_and(|s| s.ready && s.picture.is_some())
     });
-    assert!(p.session.as_ref().unwrap().using_ffmpeg());
+    assert_eq!(
+        p.session.as_ref().unwrap().details.decoder,
+        "FFmpeg 软件解码"
+    );
     let sub = tmp.path().join("external.srt");
     std::fs::write(&sub, "1\n00:00:00,000 --> 00:00:04,000\nTest\n\n").unwrap();
     p.reload(Some(sub));
     wait_for(&mut p, |p| {
         p.session.as_ref().is_some_and(|s| s.ready && s.has_text())
     });
-    assert!(!p.session.as_ref().unwrap().using_ffmpeg());
+    assert_eq!(
+        p.session.as_ref().unwrap().details.decoder,
+        "FFmpeg 软件解码"
+    );
 }
