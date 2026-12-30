@@ -670,6 +670,8 @@ bool sdl_audio_backend::create_filter_graph(const std::string &source_args, cons
     int ret = AVERROR(ENOMEM);
     if (outputs != nullptr && inputs != nullptr && filter_graph_ != nullptr)
     {
+        // 重采样、分块和变速均按顺序消费音频，无需为每个逻辑核创建滤镜线程。
+        filter_graph_->nb_threads = 1;
         ret = avfilter_graph_create_filter(&buffersrc_ctx_, avfilter_get_by_name("abuffer"), "in", source_args.c_str(), nullptr, filter_graph_);
     }
     if (ret >= 0)
