@@ -512,8 +512,8 @@ void decoder::run()
     bool short_queue = false;
     const auto enqueue = [&](const std::shared_ptr<media_frame> &frame, bool early = false)
     {
-        // 预览帧随硬解交接，不占用完整的主存预读队列。
-        const bool limit = early || (frame->raw()->format == AV_PIX_FMT_CUDA && video_decoder_);
+        // 显存暂时占满时单帧借道主存，仍沿用显存队列的预读量。
+        const bool limit = early || cuda_frames_.in_use();
         if (short_queue != limit)
         {
             short_queue = limit;

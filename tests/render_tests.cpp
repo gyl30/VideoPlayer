@@ -1,3 +1,4 @@
+#include <vector>
 #include <algorithm>
 #include <QAbstractButton>
 #include <QApplication>
@@ -381,6 +382,22 @@ void render_tests::cuda_screen_and_capture()
         QVERIFY(is_cuda_nv12(gpu->raw()));
         cuda_frame_pool copies;
         cuda_download_pool downloads;
+        if (angle == 0)
+        {
+            std::vector<std::shared_ptr<media_frame>> held;
+            for (int i = 0; i < 5; ++i)
+            {
+                auto copy = copies.copy(gpu->raw(), downloads);
+                QVERIFY(copy && is_cuda_nv12(copy->raw()));
+                held.push_back(std::move(copy));
+            }
+            const auto overflow = copies.copy(gpu->raw(), downloads);
+            QVERIFY(overflow);
+            QCOMPARE(overflow->raw()->format, int(AV_PIX_FMT_NV12));
+            held.pop_back();
+            const auto recycled = copies.copy(gpu->raw(), downloads);
+            QVERIFY(recycled && is_cuda_nv12(recycled->raw()));
+        }
         gpu = copies.copy(gpu->raw(), downloads);
         QVERIFY(gpu);
         QCOMPARE(gpu->raw()->width, visible.width());

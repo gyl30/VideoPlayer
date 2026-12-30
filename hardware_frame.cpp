@@ -236,7 +236,6 @@ bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
             return false;
         }
         count = std::min<size_t>(3, 1 + remaining - k_texture_reserve);
-        permits_ = std::make_shared<QSemaphore>(static_cast<int>(count));
     }
     const bool ready = std::all_of(reserved.begin() + 1, reserved.begin() + count,
                                    [this](media_frame &frame) { return av_hwframe_get_buffer(frames_, frame.raw(), 0) >= 0; });
@@ -245,6 +244,7 @@ bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
         reset();
         return false;
     }
+    permits_ = std::make_shared<QSemaphore>(static_cast<int>(count));
     return true;
 }
 
@@ -258,7 +258,7 @@ std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src, cuda_down
         return nullptr;
     }
     constexpr int k_wait_ms = 35;    // 约两帧 60 Hz 画面的时间
-    if (permits_ && !permits_->tryAcquire(1, k_wait_ms))
+    if (!permits_->tryAcquire(1, k_wait_ms))
     {
         // 暂停或窗口阻塞时仅此帧走主存，避免解码器等待 UI 而无法响应跳转。
         return downloads.download(src);
@@ -268,19 +268,16 @@ std::shared_ptr<media_frame> cuda_frame_pool::copy(const AVFrame *src, cuda_down
     {
         return nullptr;
     }
-    if (permits_)
+    auto &buffer = frame->raw()->buf[0];
+    auto lease = std::make_unique<cuda_lease>(cuda_lease{permits_, buffer});
+    auto *view = av_buffer_create(buffer->data, buffer->size, cuda_lease::release, lease.get(), 0);
+    if (!view)
     {
-        auto &buffer = frame->raw()->buf[0];
-        auto lease = std::make_unique<cuda_lease>(cuda_lease{permits_, buffer});
-        auto *view = av_buffer_create(buffer->data, buffer->size, cuda_lease::release, lease.get(), 0);
-        if (!view)
-        {
-            return nullptr;
-        }
-        buffer = view;
-        lease.release();
-        permit.cancel();
+        return nullptr;
     }
+    buffer = view;
+    lease.release();
+    permit.cancel();
     // FFmpeg 要求两端分配尺寸相同，可见尺寸也相同。NVDEC 的高度可能包含对齐行。
     frame->raw()->width = src->width;
     frame->raw()->height = src->height;
