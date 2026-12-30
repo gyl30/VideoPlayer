@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["rust/core", "rust/slint", "rust/ui", "rust/x11"]
+members = ["rust/core", "rust/ffmpeg", "rust/slint", "rust/ui", "rust/x11"]
 
 [profile.dev.package.player-core]
 opt-level = 2

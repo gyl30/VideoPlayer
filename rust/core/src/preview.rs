@@ -1,12 +1,16 @@
 use crate::{
-    engine::{Options, Picture, Session},
+    engine::{Options, Picture, Pixels, Session},
     library::Library,
     view,
 };
 use std::{
     collections::VecDeque,
-    path::Path,
-    sync::mpsc::{self, Receiver, SyncSender},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
     time::{Duration, Instant},
 };
 
@@ -15,38 +19,91 @@ enum WorkerState {
     IdleSince(Instant),
 }
 
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 struct Worker {
     request: SyncSender<u64>,
     result: Receiver<Option<Picture>>,
     state: WorkerState,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn decode(
+    path: PathBuf,
+    input: Receiver<u64>,
+    stop: Arc<AtomicBool>,
+    publish: impl Fn(Option<Picture>) -> Option<()>,
+) -> Option<()> {
+    let trace = std::env::var_os("VP_PREVIEW_TRACE").is_some();
+    let mut requests = input.into_iter().peekable();
+    let bounds = (view::PREVIEW_WIDTH as u32, view::PREVIEW_HEIGHT as u32);
+    if let Ok(mut reader) = player_ffmpeg::ThumbnailReader::open(&path, bounds, stop.clone()) {
+        while let Some(&second) = requests.peek() {
+            let Ok(frame) = reader.read(second) else {
+                break;
+            };
+            if trace {
+                eprintln!("preview ffmpeg {second}");
+            }
+            requests.next();
+            publish(Some(Picture {
+                width: frame.width as i32,
+                height: frame.height as i32,
+                bgra: Pixels::Owned(frame.bgra),
+            }))?;
+        }
+    }
+    // 退出上面的作用域先释放 FFmpeg，再用原管道重试尚未交付的请求。
+    requests.peek()?;
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut video = Session::open(
+        path,
+        None,
+        &Library::default(),
+        &Options::default(),
+        true,
+        true,
+    )
+    .ok()?;
+    for second in requests {
+        let image = video.thumbnail(second as f64).and_then(view::thumbnail);
+        if trace && image.is_some() {
+            eprintln!("preview gstreamer {second}");
+        }
+        publish(image)?;
+    }
+    Some(())
 }
 
 impl Worker {
-    fn start(path: &Path) -> Self {
+    fn start(path: &Path, wake: Option<Wake>) -> Self {
         let path = path.to_owned();
         let (request, input) = mpsc::sync_channel(1);
         let (output, result) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
         std::thread::spawn(move || {
-            let Ok(mut video) = Session::open(
-                path,
-                None,
-                &Library::default(),
-                &Options::default(),
-                true,
-                true,
-            ) else {
-                return;
-            };
-            while let Ok(second) = input.recv() {
-                let image = video.thumbnail(second as f64).and_then(view::thumbnail);
-                if output.send(image).is_err() {
-                    break;
+            let publish = |image| {
+                output.send(image).ok()?;
+                if let Some(wake) = &wake {
+                    wake();
                 }
-            }
+                Some(())
+            };
+            decode(path, input, stop, publish);
         });
         Self {
             request,
             result,
+            cancelled,
             state: WorkerState::IdleSince(Instant::now()),
         }
     }
@@ -63,12 +120,32 @@ impl Worker {
 pub struct Preview {
     pub fraction: Option<f64>,
     pub backdrop: Option<view::Backdrop>,
+    wake: Option<Wake>,
     worker: Option<Worker>,
     target: Option<u64>,
     cache: VecDeque<(u64, Picture)>,
 }
 
+impl crate::Player {
+    pub fn on_preview_ready(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.preview.wake = Some(Arc::new(wake));
+    }
+
+    pub fn poll_preview(&mut self) -> bool {
+        let changed = self.preview.poll();
+        self.dirty |= changed;
+        changed
+    }
+}
+
 impl Preview {
+    pub fn reset(&mut self) {
+        *self = Self {
+            wake: self.wake.take(),
+            ..Self::default()
+        };
+    }
+
     pub fn clear(&mut self) {
         self.fraction = None;
         self.backdrop = None;
@@ -86,7 +163,7 @@ impl Preview {
             return;
         }
         self.worker
-            .get_or_insert_with(|| Worker::start(path))
+            .get_or_insert_with(|| Worker::start(path, self.wake.clone()))
             .request(second);
     }
 

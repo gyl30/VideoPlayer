@@ -356,7 +356,7 @@ impl Player {
         }
         self.ab = Loop::Off;
         self.interaction.scrub = None;
-        self.preview = Preview::default();
+        self.preview.reset();
         self.state.title.clear();
         self.dirty = true;
     }
@@ -672,7 +672,7 @@ impl Player {
             self.hint = None;
             self.dirty = true;
         }
-        self.dirty |= self.preview.poll();
+        self.poll_preview();
         #[cfg(target_os = "linux")]
         self.media_keys();
         self.sync();

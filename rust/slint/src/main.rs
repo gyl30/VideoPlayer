@@ -193,6 +193,7 @@ slint::slint! {
         out property <float> video-height: screen.height / 1px;
 
         always-on-top: top;
+        callback preview-ready();
         callback send(int);
         callback seek(float);
         callback set-volume(int);
@@ -319,6 +320,22 @@ fn main() -> Result<(), slint::PlatformError> {
     let (output, player) = video::VideoOutput::attach(&viewer);
     let player = Rc::new(RefCell::new(player));
     let input = bind_input(&viewer, player.clone());
+    // 预览解码完成时唤醒窗口，避免暂停时还要等下一次播放定时器。
+    let weak = viewer.as_weak();
+    player.borrow_mut().on_preview_ready(move || {
+        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_preview_ready());
+    });
+    let preview = player.clone();
+    let display = output.clone();
+    let weak = viewer.as_weak();
+    viewer.on_preview_ready(move || {
+        let mut player = preview.borrow_mut();
+        if player.poll_preview()
+            && let Some(ui) = weak.upgrade()
+        {
+            display.update(&ui, &mut player);
+        }
+    });
     let session = player.clone();
     viewer.window().on_close_requested(move || {
         if !session.borrow_mut().handle_close_request() {

@@ -8,6 +8,7 @@ publish = false
 gl-memory = ["dep:gst-gl"]
 
 [dependencies]
+player-ffmpeg = { path = "../ffmpeg" }
 player-ui = { path = "../ui" }
 anyhow = "1"
 cairo-rs = { version = "0.21", features = ["png"] }

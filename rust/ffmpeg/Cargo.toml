@@ -1,0 +1,8 @@
+[package]
+name = "player-ffmpeg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ffmpeg-next = { version = "9.1", default-features = false, features = ["format", "software-scaling"] }

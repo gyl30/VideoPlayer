@@ -1,6 +1,6 @@
 # VideoPlayer 的 Rust 版（Slint）
 
-Rust 版使用 Slint、winit 和 GStreamer，支持 FemtoVG/OpenGL 与软件渲染。在仓库根目录运行以下命令，省略媒体路径可打开空窗口。
+Rust 版使用 Slint、winit、GStreamer 和 FFmpeg，支持 FemtoVG/OpenGL 与软件渲染。在仓库根目录运行以下命令，省略媒体路径可打开空窗口。
 
 ```sh
 cargo build --locked
@@ -21,7 +21,8 @@ cmake --build build --target VideoPlayer
 在 Ubuntu 22.04 x86_64 上验证。使用 rustup 和仓库的 `rust-toolchain.toml` 选择工具链，依赖版本见 `Cargo.lock`。共享内核需要 GStreamer 1.20 或更高版本。以下为 Debian 系发行版的软件包示例。
 
 ```sh
-sudo apt install build-essential pkg-config clang \
+sudo apt install build-essential pkg-config clang libclang-dev \
+  libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-x \
@@ -37,7 +38,9 @@ sudo apt install libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev \
   libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev
 ```
 
-Rust 包不直接依赖 FFmpeg。解码器由系统 GStreamer 插件提供，按需安装 `gstreamer1.0-libav` 可增加格式覆盖。用 `gst-inspect-1.0 playbin`、`gst-inspect-1.0 appsink` 检查播放组件。和 C++ 一样，新配置默认关闭硬件解码。已有配置保留原选择。开启后，下次打开文件会优先尝试可用的硬解插件。按 Ctrl+I 可查看实际解码器。硬件视频解码器报告错误时尝试一次软件解码，恢复暂停状态、进度和已选音轨及字幕。预览与逐帧辅助管道使用软件解码。仅音频播放和逐帧回退查找时间戳时，视频管道可保留解码器输出格式。恢复画面时重新协商显示格式。
+Rust 通过 `ffmpeg-next` 调用系统的 libavformat、libavcodec、libavutil 和 libswscale。构建时用 libclang 生成与本地头文件匹配的绑定。运行播放器无需调用 FFmpeg 命令行程序。
+
+主播放解码器由系统 GStreamer 插件提供，按需安装 `gstreamer1.0-libav` 可增加格式覆盖。用 `gst-inspect-1.0 playbin`、`gst-inspect-1.0 appsink` 检查播放组件。和 C++ 一样，新配置默认关闭硬件解码。已有配置保留原选择。开启后，下次打开文件会优先尝试可用的硬解插件。按 Ctrl+I 可查看实际解码器。硬件视频解码器报告错误时尝试一次软件解码，恢复暂停状态、进度和已选音轨及字幕。预览与逐帧辅助管道使用软件解码。仅音频播放和逐帧回退查找时间戳时，视频管道可保留解码器输出格式。恢复画面时重新协商显示格式。
 
 ## 操作和数据
 
@@ -123,6 +126,7 @@ install -Dm644 icons/app_icon.svg "$data/icons/hicolor/scalable/apps/$app.svg"
 ## 模块和验证
 
 - `rust/ui` 提供共享命令、界面快照、控件分组、布局、快捷键和主题色。按钮复用仓库 `icons/` 中的 SVG，由 Slint 创建和更新控件。
+- `rust/ffmpeg` 独立于窗口和 GStreamer。进度条预览从本地文件定位到前一个关键帧，解码后直接缩到 208×117 以内。连续选中同一个关键帧时复用上一张缩略图。多视频轨、带旋转矩阵、隔行、PQ、HLG 或解码失败时，当前预览线程改用 GStreamer。设置 `VP_PREVIEW_TRACE=1` 可查看实际出图路径和请求秒数。
 - `rust/core` 的 `Player` 接收窗口命令，管理媒体会话和列表。`engine` 使用 GStreamer playbin、appsink 和系统音频输出，`preview` 与反向逐帧读取独立于主播放管道。
 - `rust/ui/src/title.rs` 定义标题栏尺寸、按钮、图标和边缘缩放范围。`rust/ui/src/title/gradient.rs` 定义渐变颜色。`rust/core/src/view/title.rs` 缓存独立于播放进度的标题栏。
 - `rust/slint` 负责窗口、输入、播放控制栏和帧显示，使用 Slint 的无障碍接口。`rust/x11` 负责 X11 窗口定位和浮窗操作。

@@ -1,6 +1,6 @@
 # C++ 与 Rust 播放器功能对照
 
-C++ 使用 Qt、FFmpeg 和 SDL2。Rust 使用 Slint 和 GStreamer。两版的配置、历史与构建产物相互独立。构建命令及依赖见 [Rust 播放器](rust-player.md)。
+C++ 使用 Qt、FFmpeg 和 SDL2。Rust 使用 Slint、GStreamer 和 FFmpeg。两版的配置、历史与构建产物相互独立。构建命令及依赖见 [Rust 播放器](rust-player.md)。
 
 ## 已验证的行为
 

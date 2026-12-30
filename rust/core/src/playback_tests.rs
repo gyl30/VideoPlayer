@@ -321,6 +321,38 @@ fn stationary_hover_keeps_the_thumbnail_but_releases_the_preview_file() {
 }
 
 #[test]
+fn ffmpeg_preview_seeks_repeatedly_and_cancels_without_fallback() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("测试 预览.webm");
+    fixture(
+        &file,
+        &RED.replace("pattern=red", "pattern=blink")
+            .replace("vp8enc", "vp8enc keyframe-max-dist=15"),
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut reader = player_ffmpeg::ThumbnailReader::open(&file, (208, 117), stop.clone()).unwrap();
+    assert!(reader.read(u64::MAX).is_err());
+    let first = reader.read(0).unwrap();
+    for second in [7, 2, 5, 1, 0, 6] {
+        let image = reader.read(second).unwrap();
+        assert_eq!((image.width, image.height), (208, 117));
+        assert_eq!(
+            image.bgra[0] > 128,
+            (first.bgra[0] > 128) ^ (second % 2 != 0)
+        );
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(reader.read(1).is_err());
+    drop(reader);
+    std::fs::write(&file, b"incomplete").unwrap();
+    assert!(player_ffmpeg::ThumbnailReader::open(&file, (208, 117), Arc::default()).is_err());
+}
+
+#[test]
 fn preview_follows_the_latest_hover_and_reuses_recent_frames() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("preview.webm");

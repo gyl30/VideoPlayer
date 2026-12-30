@@ -31,6 +31,7 @@ def thumbnail(win, x):
 
 def measure(folder, exe, clip, bus, screen, leave):
     env = os.environ | prepare(folder, "slint", False)
+    env["VP_PREVIEW_TRACE"] = "1"
     xtest.fake_input(screen, X.MotionNotify, x=1150, y=40)
     screen.sync()
     with bench["child"](folder / "player.log", exe, clip, env=env) as app:
@@ -83,7 +84,10 @@ def measure(folder, exe, clip, bus, screen, leave):
         hover(1)
         dbus.Interface(obj, bench["ROOT"]).Quit()
         check(app.wait(timeout=6) == 0, "播放器退出异常")
-        return dict(ms=times, cpu_ms=round(1000 * used), idle_mib=rss, decoder=detect(folder, "slint"))
+        log = (folder / "player.log").read_text(errors="replace").splitlines()
+        previews = {line.split()[1] for line in log if line.startswith(("preview ffmpeg ", "preview gstreamer "))}
+        return dict(ms=times, cpu_ms=round(1000 * used), idle_mib=rss, decoder=detect(folder, "slint"),
+                    preview=sorted(previews))
 
 
 def run(args):
