@@ -1,4 +1,6 @@
 //! 本地媒体读取。文件、解复用器、解码器和缩放器都由读取线程持有。
+pub mod playback;
+mod reader;
 mod thumbnail;
 mod timeline;
 
@@ -31,6 +33,10 @@ struct Source {
 
 impl Source {
     fn open(path: &Path, cancelled: Arc<AtomicBool>) -> Result<Self> {
+        Self::open_track(path, cancelled, Type::Video)
+    }
+
+    fn open_track(path: &Path, cancelled: Arc<AtomicBool>, kind: Type) -> Result<Self> {
         static INIT: OnceLock<Result<()>> = OnceLock::new();
         (*INIT.get_or_init(av::init))?;
         if !path.is_file() || cancelled.load(Ordering::Relaxed) {
@@ -51,12 +57,11 @@ impl Source {
         let input = format::input_from_stream_with_interrupt(io, None, Some(options), move || {
             stop.load(Ordering::Relaxed)
         })?;
-        let mut videos = input.streams().filter(|s| {
-            s.parameters().medium() == Type::Video
-                && !s.disposition().contains(Disposition::ATTACHED_PIC)
+        let mut streams = input.streams().filter(|s| {
+            s.parameters().medium() == kind && !s.disposition().contains(Disposition::ATTACHED_PIC)
         });
-        let stream = videos.next().ok_or(Error::StreamNotFound)?;
-        if videos.next().is_some()
+        let stream = streams.next().ok_or(Error::StreamNotFound)?;
+        if streams.next().is_some()
             || stream
                 .side_data()
                 .any(|d| d.kind() == av::packet::side_data::Type::DisplayMatrix)
@@ -93,14 +98,14 @@ impl Source {
     }
 
     fn seek(&mut self, micros: i64) -> Result<()> {
-        let ticks = micros.rescale(av::rescale::TIME_BASE, self.time_base);
+        let ticks = micros.rescale_with(av::rescale::TIME_BASE, self.time_base, av::Rounding::Down);
         let target = self
             .origin
             .checked_add(ticks)
             .filter(|_| ticks >= 0)
             .ok_or(Error::InvalidData)?;
-        // SAFETY: index 来自此输入，时间戳使用该视频流的时间基。按视频索引向前找关键帧，
-        // 避免音频流决定落点。
+        // SAFETY: index 来自此输入，时间戳使用所选流的时间基。
+        // 各读取器按自身索引向前定位，避免其他流决定落点。
         let status = unsafe {
             ffi::av_seek_frame(
                 self.input.as_mut_ptr(),
@@ -116,7 +121,7 @@ impl Source {
     }
 
     fn packet(&mut self, key_only: bool) -> Result<Packet> {
-        // 损坏的索引或过远的关键帧不应长时间占用预览线程。
+        // 损坏的索引或过远的关键帧不应长时间占用读取线程。
         for _ in 0..2000 {
             if self.cancelled.load(Ordering::Relaxed) {
                 return Err(Error::Exit);
