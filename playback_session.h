@@ -99,6 +99,7 @@ class playback_session : public QObject
     void set_deinterlace(bool enabled);
     // 暂停时逐帧前进；后退须跳转到当前画面开始之前。
     void step_forward();
+    [[nodiscard]] bool replay_previous();
     // 紧挨当前画面之前的时刻，跳转尚未完成时为空。
     [[nodiscard]] std::optional<double> previous_frame_position() const;
     void seek(double target, std::shared_ptr<seek_preview> preview = {});

@@ -35,6 +35,7 @@ class seek_tests : public QObject
     void paused_seek_reuses_exact_frame_data();
     void paused_seek_reuses_exact_frame();
     void resume_after_buffered_audio_seek();
+    void rewind_and_resume();
     void paused_seek_preserves_nonreference_b_frames();
     void buffered_seek_supersedes_pending_delivery();
     void resume_after_blocked_ui_data();
@@ -417,6 +418,44 @@ void seek_tests::paused_seek_reuses_exact_frame()
     QCOMPARE(serial != before, path == pcm_path_);
     session.set_paused(false);
     QTRY_VERIFY(shown.last() > 5.1);
+}
+
+void seek_tests::rewind_and_resume()
+{
+    playback_session session;
+    QVERIFY(session.open(pcm_path_.toStdString(), {}));
+    session.set_paused(true);
+    const double tick = av_q2d(session.media().time_base(session.media().video_index()));
+    int serial = -1;
+    double shown = -1;
+    connect(&session, &playback_session::frame_ready, this, [&](const std::shared_ptr<media_frame> &frame)
+            {
+                shown = frame->timestamp() * tick;
+                serial = frame->serial();
+            });
+    session.seek(3.0);
+    QTRY_COMPARE(shown, 3.0);
+    const int original = serial;
+    for (int i = 31; i <= 35; ++i)
+    {
+        session.step_forward();
+        QTRY_VERIFY(qFuzzyCompare(shown, i / 10.0));
+    }
+    for (int i = 34; i >= 32; --i)
+    {
+        QVERIFY(session.replay_previous());
+        QTRY_VERIFY(qFuzzyCompare(shown, i / 10.0));
+        QCOMPARE(serial, original);
+        QCOMPARE(session.position(), shown);
+    }
+    QVERIFY(!session.replay_previous());
+    session.step_forward();
+    QTRY_VERIFY(qFuzzyCompare(shown, 3.3));
+    QCOMPARE(serial, original);
+    session.set_paused(false);
+    QTRY_VERIFY(serial != original && shown > 3.3);
+    QVERIFY(std::abs(session.position() - shown) < 0.2);
+    QVERIFY(!session.replay_previous());
 }
 
 void seek_tests::resume_after_buffered_audio_seek()

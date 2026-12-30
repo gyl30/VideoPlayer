@@ -2786,7 +2786,7 @@ void main_window::step_frame(bool forward)
     {
         session_->step_forward();
     }
-    else
+    else if (!session_->replay_previous())
     {
         request_seek(*previous, seek_mode::previous_frame);
     }

@@ -167,8 +167,7 @@ bool playback_session::open_video(bool hardware_decode, nvdec_session *previous)
     const int frame_bytes = av_image_get_buffer_size(static_cast<AVPixelFormat>(parameters->format), parameters->width, parameters->height, 32);
     if (frame_bytes > 0)
     {
-        constexpr int k_video_queue_bytes = 96 * 1024 * 1024;
-        int capacity = k_video_queue_bytes / frame_bytes;
+        int capacity = static_cast<int>(video_budget::host_bytes / frame_bytes);
         if (capacity < 16 && rate.num > 0 && rate.den > 0)
         {
             // 大画面最多预读约八分之一秒，低帧率仍保留四帧。
@@ -383,6 +382,10 @@ bool playback_session::finished() const
 
 void playback_session::set_paused(bool paused)
 {
+    if (!paused && sync_thread_ && sync_thread_->rewound())
+    {
+        seek(position());
+    }
     if (audio_backend_ != nullptr)
     {
         if (!paused && audio_sync_ == audio_sync::video_advanced)
@@ -436,6 +439,19 @@ void playback_session::set_deinterlace(bool enabled)
     }
 }
 
+bool playback_session::replay_previous()
+{
+    if (sync_thread_ && audio_sync_ != audio_sync::reload)
+    {
+        if (auto frame = sync_thread_->replay_step(false))
+        {
+            queue_latest_video_frame(std::move(frame));
+            return true;
+        }
+    }
+    return false;
+}
+
 void playback_session::step_forward()
 {
     if (sync_thread_ != nullptr)
@@ -444,7 +460,14 @@ void playback_session::step_forward()
         {
             audio_sync_ = audio_sync::video_advanced;
         }
-        sync_thread_->step();
+        if (auto frame = sync_thread_->replay_step(true))
+        {
+            queue_latest_video_frame(std::move(frame));
+        }
+        else
+        {
+            sync_thread_->step();
+        }
     }
 }
 

@@ -5,6 +5,30 @@
 
 namespace
 {
+frame_history::entry snapshot(std::shared_ptr<media_frame> frame, double position, double start)
+{
+    if (frame->raw()->format == AV_PIX_FMT_CUDA)
+    {
+        // 历史画面不能长期占用硬解帧池，传输只在逐帧操作时由同步线程执行。
+        auto copy = std::make_shared<media_frame>();
+        if (av_hwframe_transfer_data(copy->raw(), frame->raw(), 0) < 0 || av_frame_copy_props(copy->raw(), frame->raw()) < 0)
+        {
+            return {};
+        }
+        copy->set_serial(frame->serial());
+        frame = std::move(copy);
+    }
+    size_t bytes = 0;
+    for (const auto *buffer : frame->raw()->buf)
+    {
+        if (buffer)
+        {
+            bytes += buffer->size;
+        }
+    }
+    return {std::move(frame), position, start, bytes};
+}
+
 int64_t frame_duration(const AVFrame *frame)
 {
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
@@ -43,7 +67,35 @@ void video_sync_thread::paused(bool p)
     const std::lock_guard<std::mutex> lock(control_);
     pending_steps_ = 0;
     paused_ = p;
+    if (!p)
+    {
+        history_.clear();
+    }
     changed_.notify_one();
+}
+
+bool video_sync_thread::rewound() const
+{
+    const std::lock_guard<std::mutex> lock(control_);
+    return history_.rewound() && shown_serial_ == packet_queue_->serial();
+}
+
+std::shared_ptr<media_frame> video_sync_thread::replay_step(bool forward)
+{
+    const std::lock_guard<std::mutex> lock(control_);
+    if (!paused_ || pending_steps_ || pending_seek_pts_ != AV_NOPTS_VALUE || shown_serial_ != packet_queue_->serial())
+    {
+        return {};
+    }
+    const auto *item = history_.step(forward, shown_serial_);
+    if (!item)
+    {
+        return {};
+    }
+    clock_->set(item->position, shown_serial_);
+    shown_start_ = item->start;
+    output_frames_.fetch_add(1, std::memory_order_relaxed);
+    return item->frame;
 }
 
 void video_sync_thread::step()
@@ -115,6 +167,8 @@ void video_sync_thread::run()
 {
     LOG_INFO("video sync thread run loop started");
     std::shared_ptr<media_frame> frame;
+    std::weak_ptr<media_frame> previous;
+    double previous_position = 0.0;
 
     while (!isInterruptionRequested())
     {
@@ -152,6 +206,8 @@ void video_sync_thread::run()
             finished_serial_.store(-1);
             pending_steps_ = 0;
             pending_seek_pts_ = AV_NOPTS_VALUE;
+            history_.clear();
+            previous.reset();
             timeline_valid_ = false;
             continue;
         }
@@ -168,6 +224,7 @@ void video_sync_thread::run()
         const double pts = frame_position(*frame);
         bool discard_frame = false;
         bool preview_frame = false;
+        bool stepping = false;
 
         while (!isInterruptionRequested())
         {
@@ -194,6 +251,7 @@ void video_sync_thread::run()
                 if (pending_steps_ > 0)
                 {
                     --pending_steps_;
+                    stepping = true;
                     clock_->set(pts, frame->serial());
                     preview_frame = true;
                     break;
@@ -243,9 +301,9 @@ void video_sync_thread::run()
             }
         }
 
-        shown_start_ = pts - static_cast<double>(frame->start_offset()) * av_q2d(time_base_);
-        shown_serial_ = frame->serial();
-        pending_seek_pts_ = AV_NOPTS_VALUE;
+        const double start = pts - static_cast<double>(frame->start_offset()) * av_q2d(time_base_);
+        const double previous_start = shown_start_;
+        auto first = stepping && history_.empty() ? previous.lock() : nullptr;
         lock.unlock();
 
         auto display_frame = scaler_.to_display_frame(decoded_frame);
@@ -259,6 +317,31 @@ void video_sync_thread::run()
             display_frame = deinterlacer_.process(std::move(display_frame));
         }
         display_frame->set_serial(frame->serial());
+        auto prior = first ? snapshot(std::move(first), previous_position, previous_start) : frame_history::entry{};
+        auto current = stepping ? snapshot(display_frame, pts, start) : frame_history::entry{};
+        lock.lock();
+        if (frame->serial() != packet_queue_->serial())
+        {
+            continue;
+        }
+        if (stepping && paused_)
+        {
+            if (prior.frame)
+            {
+                history_.append(std::move(prior));
+            }
+            history_.append(std::move(current));
+        }
+        else
+        {
+            history_.clear();
+        }
+        previous = display_frame;
+        previous_position = pts;
+        shown_start_ = start;
+        shown_serial_ = frame->serial();
+        pending_seek_pts_ = AV_NOPTS_VALUE;
+        lock.unlock();
         output_frames_.fetch_add(1, std::memory_order_relaxed);
         emit frame_ready(std::move(display_frame));
     }

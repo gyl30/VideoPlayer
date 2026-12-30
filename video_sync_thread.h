@@ -8,6 +8,7 @@
 #include <optional>
 #include "av_clock.h"
 #include "deinterlacer.h"
+#include "frame_history.h"
 #include "safe_queue.h"
 #include "video_scaler.h"
 #include "media_objects.h"
@@ -33,6 +34,8 @@ class video_sync_thread : public QThread
     void set_deinterlace(bool enabled) { deinterlace_.store(enabled); }
     // 暂停时再显示一帧。
     void step();
+    [[nodiscard]] std::shared_ptr<media_frame> replay_step(bool forward);
+    [[nodiscard]] bool rewound() const;
     void clock_changed();
     // 仅在暂停且目标时间戳已预读时复用画面，不移动解复用器。
     [[nodiscard]] std::optional<int64_t> try_seek_buffered(double target);
@@ -62,6 +65,7 @@ class video_sync_thread : public QThread
     // 已有画面输出的序号；与包队列不一致说明跳转后的首帧还没显示，暂停时也要放行这一帧。
     int shown_serial_ = -1;
     double shown_start_ = 0.0;
+    frame_history history_;
     int pending_steps_ = 0;
     int64_t pending_seek_pts_ = AV_NOPTS_VALUE;
     video_scaler scaler_;
