@@ -755,7 +755,7 @@ void subtitle_tests::picture_lasts_until_cleared()
     QCOMPARE(session.subtitles().size(), size_t(2));
     subtitle_track &track = *session.subtitles()[0];
     QVERIFY(track.is_drawn());
-    QTRY_VERIFY(!track.image_at(8.5, k_plain_layout).image.isNull());
+    QTRY_COMPARE(track.image_at(8.5, k_plain_layout).geometry, QRect(0, 0, 50, 25));
     QCOMPARE(track.image_at(5.9, k_plain_layout).geometry, QRect(380, 490, 200, 30));
     QCOMPARE(track.image_at(5.9, k_plain_layout).image.pixelColor(10, 10), QColor(Qt::white));
     QVERIFY(track.image_at(6.1, k_plain_layout).image.isNull());
@@ -778,7 +778,7 @@ void subtitle_tests::picture_formats()
     subtitle_track &track = *session.subtitles()[0];
     QVERIFY(track.is_drawn());
     const subtitle_layout layout{{0, 0, 720, 480}, {0, 0, 720, 480}, {720, 480}, 1.0};
-    QTRY_VERIFY(!track.image_at(4.5, layout).image.isNull());
+    QTRY_COMPARE(track.image_at(4.5, layout).geometry, QRect(0, 0, 100, 50));
     QVERIFY(track.image_at(3.0, layout).image.isNull());
     const subtitle_image shown = track.image_at(1.0, layout);
     QVERIFY(!shown.image.isNull());
