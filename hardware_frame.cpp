@@ -224,18 +224,19 @@ bool cuda_frame_pool::prepare(const AVHWFramesContext &surface)
     }
     const auto available = nvdec_session::free_bytes(surface.device_ref);
     const size_t bytes = reserved.front().raw()->buf[0]->size;
-    // 正常预留队列两张、同步、待交付和显示各一张。余量小的时候只保留三张，并限制在途数量。
+    // 正常预留队列两张、同步、待交付和显示各一张。显存紧张时限制在途数量。
     size_t count = reserved.size();
     if (available && bytes > 0 && *available / bytes < count - 1 + k_texture_reserve)
     {
-        constexpr int k_compact_frames = 3;
-        if (*available / bytes < k_compact_frames - 1 + k_texture_reserve)
+        // 首张已分配。扣除纹理余量后，至少还要能装下一张才可轮换。
+        const size_t remaining = *available / bytes;
+        if (remaining < 1 + k_texture_reserve)
         {
             reset();
             return false;
         }
-        count = k_compact_frames;
-        permits_ = std::make_shared<QSemaphore>(k_compact_frames);
+        count = std::min<size_t>(3, 1 + remaining - k_texture_reserve);
+        permits_ = std::make_shared<QSemaphore>(static_cast<int>(count));
     }
     const bool ready = std::all_of(reserved.begin() + 1, reserved.begin() + count,
                                    [this](media_frame &frame) { return av_hwframe_get_buffer(frames_, frame.raw(), 0) >= 0; });
