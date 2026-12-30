@@ -16,11 +16,25 @@ cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --target VideoPlayer
 ```
 
+## 试用 FFmpeg 主播放
+
+默认仍由 GStreamer 解码。关闭硬件解码后，可为一次启动选择 FFmpeg。选择只对本次进程有效，不写入配置。
+
+```sh
+VP_PLAYBACK=ffmpeg cargo run --release --locked -- "/路径/视频.mp4"
+```
+
+按 Ctrl+I 查看实际解码器。出现“FFmpeg 软件解码”表示正在使用新路径。设置 `VP_VIDEO_TRACE=1` 时，启动日志会记录 `FFmpeg playback` 和编码名称。取消 `VP_PLAYBACK` 或设为 `gstreamer` 即可使用原路径。预览和反向逐帧仍独立选择读取器。
+
+- 支持本地自包含文件，要求一条逐行、方形像素的 8 位 I420 SDR 视频轨，可带一条单声道或立体声音轨。无可用时长、帧率异常、多音轨、章节、字幕、旋转或不支持的格式会使用原管道。硬解偏好优先。播放期间加载外挂字幕也会切回原管道。
+- FFmpeg 为音视频分别打开文件，使用同一容器起点。视频最多用六个解码线程，按相邻画面的时间戳确定显示区间。音频定位时从目标前 200 毫秒处向前找可解码位置，再从目标样点开始输出。两路按需供给数据，每个 appsrc 的队列上限设为一个缓冲区。显示端持有 YUV 帧引用，解码器释放后已交付的画面仍然有效。
+- 仍需 GStreamer 提供时钟、音频输出、音量和倍速控制，以及与 Slint 渲染端的衔接。播放中途发生解码错误时，会尝试一次系统软件解码，并恢复已就绪会话的暂停状态和位置。完整桌面播放器目前仅在 Linux 上验证。
+
 ## 单独验证 FFmpeg 模块
 
 `cargo test --locked -p player-ffmpeg` 只需要 Rust、C 工具链、libclang 和 FFmpeg 开发库。用 pkg-config 发现系统库，或把 `FFMPEG_DIR` 设为包含 `include` 和 `lib` 的安装目录。测试与运行时动态库需要和头文件匹配。Windows 可使用 MSYS2 MINGW64 环境和 Rust 的 `x86_64-pc-windows-gnu` 目标。
 
-安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧的 MP4，检查中文路径、往返定位、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint 和 GStreamer。
+安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧和双声道 AAC 的 MP4，检查中文路径、音视频往返定位、样点裁剪、帧引用寿命、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint 和 GStreamer。
 
 ## Linux 开发环境
 
@@ -46,7 +60,7 @@ sudo apt install libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev \
 
 Rust 通过 `ffmpeg-next` 调用系统的 libavformat、libavcodec、libavutil 和 libswscale。构建时用 libclang 生成与本地头文件匹配的绑定。运行播放器无需调用 FFmpeg 命令行程序。
 
-主播放解码器由系统 GStreamer 插件提供，按需安装 `gstreamer1.0-libav` 可增加格式覆盖。用 `gst-inspect-1.0 playbin`、`gst-inspect-1.0 appsink` 检查播放组件。和 C++ 一样，新配置默认关闭硬件解码。已有配置保留原选择。开启后，下次打开文件会优先尝试可用的硬解插件。按 Ctrl+I 可查看实际解码器。硬件视频解码器报告错误时尝试一次软件解码，恢复暂停状态、进度和已选音轨及字幕。预览与逐帧辅助管道使用软件解码。仅音频播放和逐帧回退查找时间戳时，视频管道可保留解码器输出格式。恢复画面时重新协商显示格式。
+默认主播放解码器由系统 GStreamer 插件提供，按需安装 `gstreamer1.0-libav` 可增加格式覆盖。用 `gst-inspect-1.0 playbin`、`gst-inspect-1.0 appsink` 检查播放组件。和 C++ 一样，新配置默认关闭硬件解码。已有配置保留原选择。开启后，下次打开文件会优先尝试可用的硬解插件。按 Ctrl+I 可查看实际解码器。硬件视频解码器报告错误时尝试一次软件解码，恢复暂停状态、进度和已选音轨及字幕。预览与逐帧辅助管道使用软件解码。仅音频播放和逐帧回退查找时间戳时，视频管道可保留解码器输出格式。恢复画面时重新协商显示格式。
 
 ## 操作和数据
 
@@ -256,6 +270,15 @@ cargo build --release --workspace --locked
 for height in 1080 2160; do
     python3 -B scripts/benchmark-frontends.py --height "$height" > "sw-$height.jsonl"
     python3 -B scripts/benchmark-frontends.py --height "$height" --hardware > "hw-$height.jsonl"
+done
+```
+
+单独对照 Slint 的两条软件解码路径可运行以下命令。每对交换启动顺序，记录 `variant` 和实际解码器。如果 FFmpeg 未启用或中途回退，测试会报错。音画同步脚本另需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
+
+```sh
+python3 -B scripts/benchmark-frontends.py --players slint --compare-ffmpeg --height 2160 --matched-drag
+for ms in 0 200 -200; do
+    VP_RUST_PLAYER=target/release/player-slint VP_COMPARE_FFMPEG=1 VP_COMPARE_DELAY_MS="$ms" python3 -B scripts/compare-players.py
 done
 ```
 

@@ -5,6 +5,7 @@
 python3-dbus、python3-xlib、pulseaudio、pulseaudio-utils 和 GStreamer 的
 VP8/Vorbis 插件。可用 VP_CPP_PLAYER 和 VP_RUST_PLAYER 指定其他构建产物。
 设置 VP_COMPARE_DELAY_MS=200 或 -200 可检查声音推后或提前。
+设置 VP_COMPARE_FFMPEG=1 只验证 Slint 的 FFmpeg 音视频同步，若改用系统解码则报错。
 设置 VP_COMPARE_GAIN=1 可单独检查音量档位和放大后的峰值。
 设置 VP_COMPARE_HDR=1 可单独验证 PQ 和 HLG 输出，需要 ffmpeg 生成测试片。
 每次运行在一个临时目录保留媒体、日志和逐次采样。CPU 秒和末次 RSS 仅供
@@ -285,6 +286,11 @@ def compare(base):
         ("cpp", os.getenv("VP_CPP_PLAYER", "build/VideoPlayer"), SERVICE),
         ("slint", os.getenv("VP_RUST_PLAYER", target / "debug/player-slint"), SERVICE + "_slint"),
     ]
+    if os.getenv("VP_COMPARE_FFMPEG") == "1":
+        check(not any(os.getenv(k) == "1" for k in ("VP_COMPARE_GAIN", "VP_COMPARE_HDR")),
+              "FFmpeg 音画同步验证需要单独运行")
+        os.environ.update(VP_PLAYBACK="ffmpeg", VP_VIDEO_TRACE="1")
+        players = [player for player in players if player[0] == "slint"]
     if os.getenv("VP_COMPARE_HDR") == "1":
         return compare_hdr(base, players, display.Display())
     gain = os.getenv("VP_COMPARE_GAIN") == "1"
@@ -305,6 +311,10 @@ def compare(base):
             print("player\taction\ttarget_ms\tobserved_ms\tcolor", flush=True)
             for name, exe, service in players:
                 compare_one(base, name, exe, service, bus, screen)
+                if os.getenv("VP_COMPARE_FFMPEG") == "1":
+                    log = (base / f"{name}.log").read_text(errors="replace")
+                    check("FFmpeg playback VP8" in log and "解码器回退" not in log,
+                          "未全程使用 FFmpeg 解码样片")
 
 
 if __name__ == "__main__":
