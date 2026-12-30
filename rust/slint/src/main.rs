@@ -321,11 +321,11 @@ fn main() -> Result<(), slint::PlatformError> {
     let input = bind_input(&viewer, player.clone());
     let session = player.clone();
     viewer.window().on_close_requested(move || {
-        if session.borrow_mut().handle_close_request() {
-            slint::CloseRequestResponse::KeepWindowShown
-        } else {
-            slint::CloseRequestResponse::HideWindow
+        if !session.borrow_mut().handle_close_request() {
+            // 与标题栏关闭一致，先退出事件循环，避免隐藏窗口时清理纹理触发重入绘制。
+            let _ = slint::quit_event_loop();
         }
+        slint::CloseRequestResponse::KeepWindowShown
     });
     let timer = Rc::new(Timer::default());
     let clock = Rc::downgrade(&timer);
