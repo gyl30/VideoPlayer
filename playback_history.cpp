@@ -106,9 +106,8 @@ int load_playback_position(const QString &playlist_id, const QString &path)
     return settings.value(position_key(playlist_id, path), legacy_position).toInt();
 }
 
-void save_playback_position(const QString &playlist_id, const QString &path, int duration, int position, bool watched_to_end)
+void save_playback_position(QSettings &settings, const QString &playlist_id, const QString &path, int duration, int position, bool watched_to_end)
 {
-    QSettings settings = open_settings();
     if (watched_to_end)
     {
         settings.remove(legacy_position_key(path));

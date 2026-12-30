@@ -132,9 +132,9 @@ QAction *add_choice(QMenu *menu, QActionGroup *group, const QString &text, bool 
 // 菜单把 & 当作快捷键标记，来自文件的名称须转义。
 QString menu_text(QString name) { return name.replace('&', "&&"); }
 
-track_label load_track_choice(const char *key)
+track_label load_track_choice(const QSettings &settings, const char *key)
 {
-    const QStringList saved = open_settings().value(key).toStringList();
+    const QStringList saved = settings.value(key).toStringList();
     return {saved.value(0), saved.value(1)};
 }
 
@@ -914,8 +914,7 @@ void main_window::install_event_filters()
 main_window::~main_window()
 {
     LOG_INFO("main window destroying");
-    save_persistent_state();
-    stop_play();
+    save_and_stop();
 }
 
 Qt::Edges main_window::hit_test_resize_edges(const QPoint &global_pos) const
@@ -1085,8 +1084,7 @@ void main_window::closeEvent(QCloseEvent *event)
         return;
     }
     LOG_INFO("main window close event triggered");
-    save_persistent_state();
-    stop_play();
+    save_and_stop();
     QMainWindow::closeEvent(event);
     if (event->isAccepted())
     {
@@ -1615,7 +1613,7 @@ void main_window::select_audio_track(int stream_index)
     request_seek(position());
 }
 
-void main_window::choose_subtitle()
+void main_window::choose_subtitle(const QSettings &settings)
 {
     subtitle_index_ = -1;
     subtitle_delay_ms_ = 0;
@@ -1637,7 +1635,7 @@ void main_window::choose_subtitle()
     }
     // 依次为：与影片完全同名的文件、上次选用的语言、其他字幕文件、影片标记为默认的一条。
     for (const int index : {index_of([](const auto &track) { return track->stream_index() < 0 && track->label().language.isEmpty(); }),
-                            find_track(labels, load_track_choice(k_subtitle_track_key)),
+                            find_track(labels, load_track_choice(settings, k_subtitle_track_key)),
                             index_of([](const auto &track) { return track->stream_index() < 0; }),
                             index_of([](const auto &track) { return track->is_default(); }),
                             0})
@@ -2232,12 +2230,16 @@ void main_window::restore_persistent_state()
     refresh_playlist_view();
 }
 
-void main_window::save_persistent_state()
+void main_window::save_and_stop()
 {
-    save_current_playback_progress(true);
-    save_playlist_state();
-
+    if (closed_)
+    {
+        return;
+    }
+    closed_ = true;
     QSettings settings = open_settings();
+    close_session(settings);
+    write_playlist_state(settings, false);
     const bool fullscreen = isFullScreen();
     const bool maximized = fullscreen ? fullscreen_restore_maximized_ : isMaximized();
     const QRect window_geometry = (fullscreen || maximized) ? normalGeometry() : geometry();
@@ -2250,10 +2252,15 @@ void main_window::save_persistent_state()
     settings.setValue("audio/volume", volume_meter_->value());
 }
 
-void main_window::save_playlist_state(bool record_open)
+void main_window::save_playlist_state()
+{
+    QSettings settings = open_settings();
+    write_playlist_state(settings, false);
+}
+
+void main_window::write_playlist_state(QSettings &settings, bool record_open)
 {
     progress_writer_.waitForDone();
-    QSettings settings = open_settings();
     if (record_open)
     {
         record_playback_open(settings, current_playback_playlist_id_, current_media_path_, static_cast<int>(duration_));
@@ -2271,7 +2278,13 @@ void main_window::save_playlist_state(bool record_open)
     settings.endGroup();
 }
 
-void main_window::save_current_playback_progress(bool force)
+void main_window::save_current_playback_progress()
+{
+    QSettings settings = open_settings();
+    update_playback_progress(&settings);
+}
+
+void main_window::update_playback_progress(QSettings *immediate)
 {
     if (session_ == nullptr || current_media_path_.isEmpty())
     {
@@ -2287,21 +2300,25 @@ void main_window::save_current_playback_progress(bool force)
     }
     keep_saved_progress_ = false;
 
-    if (!force && std::abs(current_second - last_saved_progress_second_) < k_progress_save_interval_second)
+    if (!immediate && std::abs(current_second - last_saved_progress_second_) < k_progress_save_interval_second)
     {
         return;
     }
     const auto save = [playlist = current_playback_playlist_id_, path = current_media_path_, duration = static_cast<int>(duration_),
-                       current_second, watched_to_end]()
+                       current_second, watched_to_end](QSettings &settings)
     {
-        save_playback_position(playlist, path, duration, current_second, watched_to_end);
+        save_playback_position(settings, playlist, path, duration, current_second, watched_to_end);
     };
-    if (force)
+    if (immediate)
     {
         progress_writer_.waitForDone();
-        save();
+        save(*immediate);
     }
-    else if (!progress_writer_.tryStart(save))
+    else if (!progress_writer_.tryStart([save]()
+                                        {
+                                            QSettings settings = open_settings();
+                                            save(settings);
+                                        }))
     {
         return;
     }
@@ -2488,7 +2505,7 @@ void main_window::on_toggle_pause()
         {
             update_seek_display(position());
         }
-        save_current_playback_progress(true);
+        save_current_playback_progress();
     }
 }
 
@@ -2881,7 +2898,10 @@ void main_window::execute_seek(seek_mode mode)
         thumbnails_->request_exact(target, std::move(frames));
     }
     // 恢复到上次位置时无需重写同一个值。
-    save_current_playback_progress(static_cast<int>(target) != last_saved_progress_second_);
+    if (static_cast<int>(target) != last_saved_progress_second_)
+    {
+        save_current_playback_progress();
+    }
 }
 
 void main_window::on_seek_finished(bool success, double position)
@@ -2964,7 +2984,7 @@ void main_window::on_update_ui()
     {
         update_seek_display(duration_ > 0.0 ? std::clamp(current, 0.0, duration_) : current);
     }
-    save_current_playback_progress();
+    update_playback_progress(nullptr);
 }
 
 void main_window::play_playlist_item(const QString &playlist_id, int row, bool allow_resume)
@@ -2980,11 +3000,12 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, bool 
 {
     const QString path = playlist_store_.playlist_by_id(playlist_id)->paths[row];
 
-    close_session();
+    QSettings settings = open_settings();
+    close_session(settings);
     // 打开失败也要移动当前行，否则“下一个”会一直停在坏文件之前。
     playlist_store_.set_active_playlist(playlist_id);
     playlist_store_.set_current_row(playlist_id, row);
-    const bool started = start_play(path);
+    const bool started = start_play(path, settings);
     if (started)
     {
         current_media_path_ = path;
@@ -2996,7 +3017,7 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, bool 
     refresh_playlist_view();
     reveal_playlist_row(playlist_id, row);
     update_playlist_buttons();
-    save_playlist_state(started);
+    write_playlist_state(settings, started);
     if (started)
     {
         restore_playback_progress(allow_resume);
@@ -3089,28 +3110,29 @@ void main_window::finish_playback()
 
 void main_window::stop_play()
 {
-    if (close_session())
+    QSettings settings = open_settings();
+    if (close_session(settings))
     {
         refresh_playlist_view();
         update_playlist_buttons();
     }
 }
 
-bool main_window::close_session()
+bool main_window::close_session(QSettings &settings)
 {
     if (session_ == nullptr)
     {
         return false;
     }
 
-    save_current_playback_progress(true);
+    update_playback_progress(&settings);
     seek_commit_timer_->stop();
     session_.reset();
     set_loop(std::nullopt, std::nullopt);
     thumbnails_.reset();
     update_chapter_menu();
     update_audio_menu();
-    choose_subtitle();
+    choose_subtitle(settings);
     update_subtitle_menu();
     update_subtitle();
 
@@ -3132,7 +3154,7 @@ bool main_window::close_session()
     return true;
 }
 
-bool main_window::start_play(const QString &path)
+bool main_window::start_play(const QString &path, const QSettings &settings)
 {
     const auto file = path.toStdString();
     const bool hardware = hardware_decode_action_->isChecked();
@@ -3145,7 +3167,7 @@ bool main_window::start_play(const QString &path)
                        {hardware,
                         playback_rate_,
                         volume_meter_->value(),
-                        load_track_choice(k_audio_track_key),
+                        load_track_choice(settings, k_audio_track_key),
                         deinterlace_action_->isChecked(),
                         cuda_texture::supported()}))
     {
@@ -3174,7 +3196,7 @@ bool main_window::start_play(const QString &path)
         connect(thumbnails_.get(), &thumbnail_reader::ready, slider_seek_, &seek_slider::set_preview);
     }
     update_audio_menu();
-    choose_subtitle();
+    choose_subtitle(settings);
     update_subtitle_menu();
     duration_ = media.duration();
     slider_seek_->setRange(0, static_cast<int>(duration_));

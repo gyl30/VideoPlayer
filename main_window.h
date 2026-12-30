@@ -25,6 +25,7 @@ class QFrame;
 class QLabel;
 class QMenu;
 class QPushButton;
+class QSettings;
 class QSlider;
 class QSplitter;
 class QTimer;
@@ -132,7 +133,7 @@ class main_window : public QMainWindow
     void update_fullscreen_layout(bool fullscreen);
     void exit_video_fullscreen();
     void restore_persistent_state();
-    void save_persistent_state();
+    void save_and_stop();
 
     // 控件状态
     bool handle_focused_button_key(QObject *watched, QEvent *event);
@@ -157,7 +158,7 @@ class main_window : public QMainWindow
     void shift_audio(int milliseconds);
     void show_delay_hint(const QString &name, int milliseconds);
     void select_audio_track(int stream_index);
-    void choose_subtitle();
+    void choose_subtitle(const QSettings &settings);
     void update_subtitle_menu();
     void on_load_subtitle();
     void load_subtitle_file(const QString &path);
@@ -181,7 +182,8 @@ class main_window : public QMainWindow
     void rename_playlist(const QString &playlist_id);
     void open_playlist_management_dialog();
     void apply_playlist_management_changes(const playlist_store &store);
-    void save_playlist_state(bool record_open = false);
+    void save_playlist_state();
+    void write_playlist_state(QSettings &settings, bool record_open);
     void set_playlist_scrollbar_visible(bool visible);
     void update_playlist_scrollbar(const QEvent *event);
     bool is_cursor_in_playlist_panel() const;
@@ -194,8 +196,8 @@ class main_window : public QMainWindow
     void play_selected_playlist_item();
     void play_playlist_item(const QString &playlist_id, int row, bool allow_resume = true);
     bool start_playlist_item(const QString &playlist_id, int row, bool allow_resume);
-    bool start_play(const QString &path);
-    bool close_session();
+    bool start_play(const QString &path, const QSettings &settings);
+    bool close_session(QSettings &settings);
     void stop_play();
     void finish_playback();
     // 按播放顺序接着播放，没有后续文件时返回 false。
@@ -233,7 +235,8 @@ class main_window : public QMainWindow
     [[nodiscard]] double bounded_seek_target(double target) const;
     void update_time_label(double position);
     void update_seek_display(double position);
-    void save_current_playback_progress(bool force = false);
+    void save_current_playback_progress();
+    void update_playback_progress(QSettings *immediate);
     void restore_playback_progress(bool allow_resume);
     void show_recent_history_menu();
     void play_history_item(const playback_history_item &item);
@@ -349,6 +352,7 @@ class main_window : public QMainWindow
     QString current_playback_playlist_id_;
     int current_playback_row_ = -1;
     QThreadPool progress_writer_;
+    bool closed_ = false;
     int last_saved_progress_second_ = 0;
     bool keep_saved_progress_ = false;
 };

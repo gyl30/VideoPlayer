@@ -22,7 +22,7 @@ void record_playback_open(QSettings &settings, const QString &playlist_id, const
 
 // 播放位置以秒为单位，0 表示应从头播放。
 int load_playback_position(const QString &playlist_id, const QString &path);
-void save_playback_position(const QString &playlist_id, const QString &path, int duration, int position, bool watched_to_end);
+void save_playback_position(QSettings &settings, const QString &playlist_id, const QString &path, int duration, int position, bool watched_to_end);
 void reset_playback_position(const QString &playlist_id, const QString &path);
 
 #endif
