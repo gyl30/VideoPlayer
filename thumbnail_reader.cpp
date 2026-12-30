@@ -1,7 +1,6 @@
 #include <QTransform>
 #include <algorithm>
 #include <cmath>
-#include <chrono>
 #include "deinterlacer.h"
 #include "frame_image.h"
 #include "log.h"
@@ -13,13 +12,6 @@ namespace
 constexpr int k_decoder_threads = 4;
 // 没有索引的文件可能落在离关键帧很远处，不值得为小图一直读下去。
 constexpr int k_max_skipped_packets = 2000;
-
-bool distant_keyframe(const AVStream *stream, int64_t pts, int64_t target)
-{
-    const auto rate = stream->avg_frame_rate;
-    return pts != AV_NOPTS_VALUE && pts < target && rate.num > 0 && rate.den > 0 &&
-           av_compare_ts(av_sat_sub64(target, pts), stream->time_base, 30, av_inv_q(rate)) >= 0;
-}
 }    // namespace
 
 thumbnail_reader::~thumbnail_reader()
@@ -92,7 +84,7 @@ void thumbnail_reader::run()
         {
             return;
         }
-        active_ = thumbnail_.pending ? &thumbnail_ : &exact_;
+        active_ = exact_.pending ? &exact_ : &thumbnail_;
         const double seconds = *active_->pending;
         active_->pending.reset();
         processing_ = active_->serial.load();
@@ -171,14 +163,6 @@ void thumbnail_reader::read_exact(double seconds, seek_preview &preview)
             if (++video_packets > (last == AV_NOPTS_VALUE ? k_max_preroll_packets : k_max_preview_packets) || (packet->flags & AV_PKT_FLAG_CORRUPT))
             {
                 return;
-            }
-            if (video_packets == 1 && !distant_keyframe(stream, packet->pts, target_pts))
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                if (condition_.wait_for(lock, std::chrono::milliseconds(60), [this] { return superseded(); }))
-                {
-                    return;
-                }
             }
             if (video_packets == 1 && avcodec_open2(decoder, codec_->codec, nullptr) < 0)
             {
