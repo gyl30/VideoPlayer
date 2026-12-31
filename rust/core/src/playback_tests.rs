@@ -126,14 +126,10 @@ fn fixture(path: &std::path::Path, source: &str) {
             ]);
         }
     }
-    assert!(
-        command
-            .args(["-f", "matroska"])
-            .arg(path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    if path.extension().is_none_or(|ext| ext != "mp4") {
+        command.args(["-f", "matroska"]);
+    }
+    assert!(command.arg(path).status().unwrap().success());
 }
 
 #[test]
@@ -224,16 +220,26 @@ fn paused_h264_scrub_preserves_the_frame_before_a_keyframe() {
 
 #[test]
 fn reverse_step_does_not_skip_a_frame_at_rounded_matroska_boundaries() {
+    check_steps("step.mkv", false);
+}
+
+#[test]
+fn forward_step_preserves_submicrosecond_boundaries() {
+    check_steps("step.mp4", true);
+}
+
+fn check_steps(file: &str, forward: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("step.mkv");
+    let path = tmp.path().join(file);
     fixture(&path, "blink60");
     let mut p = Player::create("step", tmp.path().to_owned(), vec![path]);
     wait_for(&mut p, |p| p.has_video() && p.times().1 > 1.9);
     p.dispatch(Action::Pause);
     p.seek(1.);
-    for n in (57..=60).rev() {
-        if n != 60 {
-            p.dispatch(Action::Step(false));
+    for i in 0..=6 {
+        let n = if forward { 60 + i } else { 60 - i };
+        if i > 0 {
+            p.dispatch(Action::Step(forward));
         }
         wait_for(&mut p, |p| {
             p.session

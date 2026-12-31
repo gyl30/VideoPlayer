@@ -295,7 +295,7 @@ impl Session {
         if !self.audio_only
             && let Some(video) = &mut self.video
         {
-            video.seek((t * 1e6).round() as u64 * 1000)?;
+            video.seek((t * 1e9).round() as u64)?;
         }
         self.shown_start = None;
         self.position = t;

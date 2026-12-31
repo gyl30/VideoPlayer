@@ -1,4 +1,4 @@
-//! 每次跳转替换结果队列。丢弃旧接收端会唤醒正在等待空间的线程，旧帧不可能进入新队列。
+//! 跳出缓冲范围时替换结果队列。丢弃旧接收端会唤醒正在等待空间的线程，旧帧不可能进入新队列。
 use super::{Picture, Pixels, yuv::Yuv};
 use crossbeam_channel::{self as channel, Receiver, Sender};
 use player_ffmpeg::playback::{Image, Timed, Video};
@@ -100,6 +100,19 @@ impl VideoQueue {
         }
     }
     pub fn seek(&mut self, ns: u64) -> anyhow::Result<()> {
+        for _ in 0..=self.frames.len() {
+            if self.fill().is_err() {
+                break;
+            }
+            let Some(frame) = &self.next else { break };
+            if ns < frame.pts {
+                break;
+            }
+            if ns - frame.pts < frame.duration {
+                return Ok(());
+            }
+            self.next = None;
+        }
         let (tx, rx) = channel::bounded(CAPACITY);
         self.frames = rx;
         self.next = None;
