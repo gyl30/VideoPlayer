@@ -117,20 +117,23 @@ mod tests {
         };
         let mut take = |allow_preview| {
             queue.fill(allow_preview).unwrap();
-            queue.next.take().map(|f| (f.pts, f.data.bgra[0]))
+            queue
+                .next
+                .take()
+                .map(|f| (f.pts, f.data.bgra[0], queue.showing_preview()))
         };
         software.send(picture(100, 1)).unwrap();
         software.send(picture(110, 2)).unwrap();
         software.send(picture(120, 3)).unwrap();
-        assert_eq!(take(true), Some((100, 1)));
+        assert_eq!(take(true), Some((100, 1, true)));
         assert_eq!(take(false), None);
         main.send(Ok(picture(90, 4))).unwrap();
-        assert_eq!(take(true), Some((110, 2)));
+        assert_eq!(take(true), Some((110, 2, true)));
         main.send(Ok(picture(100, 5))).unwrap();
         main.send(Ok(picture(110, 6))).unwrap();
         assert_eq!(take(true), None);
         main.send(Ok(picture(120, 7))).unwrap();
-        assert_eq!(take(true), Some((120, 7)));
+        assert_eq!(take(true), Some((120, 7, false)));
         drop(main);
         assert_eq!(take(true), None);
         assert!(queue.eof);

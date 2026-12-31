@@ -143,6 +143,10 @@ impl VideoQueue {
         }
         Ok(())
     }
+    pub fn showing_preview(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.through.is_some())
+    }
+
     pub fn usage(&self) -> (u32, u32) {
         (self.frames.len() as u32, CAPACITY as u32)
     }

@@ -100,7 +100,7 @@ pub struct Session {
     speed: f64,
     anchor: Option<(Instant, f64)>,
     next_pts: f64,
-    seek_target: Option<(f64, Instant)>,
+    seek_started: Option<Instant>,
     seeked: bool,
     changed: bool,
     last_update: Instant,
@@ -165,7 +165,7 @@ impl Session {
             speed: lib.rate(),
             anchor: None,
             next_pts: 0.,
-            seek_target: None,
+            seek_started: None,
             seeked: false,
             changed: false,
             last_update: Instant::now(),
@@ -280,7 +280,7 @@ impl Session {
     }
     pub fn request_seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.seek(target, speed)?;
-        self.seek_target = Some((self.position, Instant::now()));
+        self.seek_started = Some(Instant::now());
         Ok(())
     }
     fn device_picture(&self) -> Option<&Arc<Picture>> {
@@ -303,13 +303,18 @@ impl Session {
     pub fn awaiting_seek_frame(&self) -> bool {
         self.paused
             && self.picture.is_some()
-            && self.shown_start.is_none()
             && self
-                .seek_target
-                .is_some_and(|(_, sent)| sent.elapsed() < Duration::from_millis(500))
+                .seek_started
+                .is_some_and(|sent| sent.elapsed() < Duration::from_millis(500))
+            && (self.shown_start.is_none()
+                || self
+                    .video
+                    .as_ref()
+                    .is_some_and(worker::VideoQueue::showing_preview))
     }
     pub fn seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.timeline.cancel();
+        self.seek_started = None;
         let t = self.bounded_target(target);
         let previous = self.device_picture().cloned();
         if !self.audio_only
@@ -450,7 +455,10 @@ impl Session {
                 self.picture.clone_from(&self.original);
                 self.details.stats.presented += 1;
                 self.changed = true;
-                self.seek_target = None;
+                // 预览期间继续响应逐帧和续播，主解码器接手后恢复暂停时的低频刷新。
+                if !video.showing_preview() {
+                    self.seek_started = None;
+                }
             }
             if self.shown_start.is_none() && !video.eof {
                 return Ok(None);
