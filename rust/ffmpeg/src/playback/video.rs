@@ -258,7 +258,6 @@ impl Video {
         let Some(pts) = self.reader.receive(&mut frame)? else {
             return Ok(None);
         };
-        download(&mut frame)?;
         if VideoFormat::read(&frame)? != self.format {
             return Err(Error::InputChanged);
         }
@@ -269,7 +268,7 @@ impl Video {
         if self.pending.is_none() {
             self.pending = self.decode()?;
         }
-        while let Some((pts, frame)) = self.pending.take() {
+        while let Some((pts, mut frame)) = self.pending.take() {
             // 以下一帧起点界定显示区间，保留变帧率和非整数毫秒的跳转精度。
             self.pending = self.decode()?;
             let duration = match &self.pending {
@@ -278,6 +277,7 @@ impl Video {
                 None => 1_000_000_000 * self.fps.1 as u64 / self.fps.0 as u64,
             };
             if pts + duration > self.target || self.pending.is_none() {
+                download(&mut frame)?;
                 return Ok(Some(Timed {
                     pts,
                     duration,
