@@ -7,7 +7,10 @@ use ffmpeg_next::{
     format::Pixel,
     frame,
 };
-use std::sync::Arc;
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoFormat {
@@ -203,6 +206,14 @@ pub struct Video {
 
 impl Video {
     pub(super) fn open(source: Source, hardware: bool) -> Result<Self> {
+        Self::open_at(source, hardware, 0, 6)
+    }
+
+    pub fn seek_preview(path: &Path, cancelled: Arc<AtomicBool>, target: u64) -> Result<Self> {
+        Self::open_at(Source::open(path, cancelled)?, false, target, 3)
+    }
+
+    fn open_at(source: Source, hardware: bool, target: u64, max_threads: usize) -> Result<Self> {
         let stream = source
             .input
             .stream(source.index)
@@ -217,8 +228,13 @@ impl Video {
             fps = ffmpeg_next::Rational(25, 1);
         }
         let codec = stream.parameters().id().name();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(6));
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(max_threads);
         let mut reader = Reader::open(source, threads, hardware)?;
+        if target != 0 {
+            reader.seek(target)?;
+        }
         let mut first = frame::Video::empty();
         let pts = reader.receive(&mut first)?.ok_or(Error::InvalidData)?;
         let rotation = first
@@ -242,7 +258,7 @@ impl Video {
             format,
             fps: (fps.0, fps.1),
             pending: Some((pts.max(0) as u64, first)),
-            target: 0,
+            target,
         })
     }
 

@@ -127,7 +127,7 @@ fn decode_and_render() -> Result<()> {
     player.session = Some(session);
     loop {
         ensure!(start.elapsed() < Duration::from_secs(60), "解码超时");
-        queue.fill().map_err(anyhow::Error::msg)?;
+        queue.fill(true).map_err(anyhow::Error::msg)?;
         if let Some(frame) = queue.next.take() {
             frames += 1;
             if !audio_only {

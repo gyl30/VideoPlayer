@@ -179,6 +179,10 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         check(app.wait(timeout=5) == 0, "退出失败")
     if name == "cpp":
         row["decoder"] = detect(folder, name)
+    if name == "slint" and row["hardware"] and not soak:
+        log = (folder / "player.log").read_text(errors="replace")
+        row["software_previews"] = log.count("FFmpeg seek preview software ")
+        row["hardware_handoffs"] = log.count("FFmpeg seek handoff hardware ")
     if row.get("audio"):
         log = (folder / "player.log").read_text(errors="replace")
         check("audio filter graph configured" in log, "没有解码音轨")
@@ -202,6 +206,7 @@ def measure_seek(row, player, props, position, win, cpu, follow_up, process):
     wait_frame(win, 420, start)
     row["seek_ms"] = round((monotonic() - start) * 1000)
     row["paused_pct"], switches = stationary(cpu, process if row.get("audio") else None)
+    row["paused_rss_mib"] = round(process.memory_info().rss / 2**20, 1)
     check(frame_id(win) == 420 and abs(position() - 7_000_000) < 100_000, "暂停位置不符")
     row["stage"] = "drag"
     matched = row.get("matched_drag", False)

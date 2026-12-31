@@ -2,10 +2,14 @@
 use super::{Picture, Pixels, yuv::Yuv};
 use crossbeam_channel::{self as channel, Receiver, Sender};
 use player_ffmpeg::playback::{Image, Timed, Video};
+use preview::{PreviewSource, SeekPreview};
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+mod preview;
 
 #[derive(Default)]
 pub(super) struct Cancel(pub Arc<AtomicBool>);
@@ -33,7 +37,30 @@ impl Drop for Thread {
 const CAPACITY: usize = 3;
 type Frame = Result<Timed<Picture>, String>;
 type Request = (u64, Sender<Frame>);
+
+fn read_picture(video: &mut Video) -> Result<Option<Timed<Picture>>, player_ffmpeg::Error> {
+    let Some(frame) = video.read()? else {
+        return Ok(None);
+    };
+    let mut picture = Picture {
+        width: video.format.width as i32,
+        height: video.format.height as i32,
+        bgra: match frame.data {
+            Image::Yuv(planes) => Pixels::Yuv(Arc::new(Yuv::new(planes, video.format))),
+            Image::Bgra(p) => Pixels::Owned(p),
+        },
+    };
+    picture.rotate(video.rotation);
+    Ok(Some(Timed {
+        data: picture,
+        pts: frame.pts,
+        duration: frame.duration,
+    }))
+}
+
 pub(super) struct VideoQueue {
+    preview_source: Option<PreviewSource>,
+    preview: Option<SeekPreview>,
     requests: Sender<Request>,
     frames: Receiver<Frame>,
     pub next: Option<Timed<Picture>>,
@@ -41,33 +68,14 @@ pub(super) struct VideoQueue {
     _thread: Thread,
 }
 impl VideoQueue {
-    pub fn new(mut video: Video) -> Self {
+    pub fn new(mut video: Video, path: &Path) -> Self {
+        let preview_source = PreviewSource::new(&video, path);
         let (requests, rx) = channel::unbounded::<Request>();
         let (out, frames) = channel::bounded(CAPACITY);
         let thread = Thread::spawn(move || {
             let mut tx = out;
             loop {
-                let item = video.read().map(|opt| {
-                    opt.map(|frame| {
-                        let pixels = match frame.data {
-                            Image::Yuv(planes) => {
-                                Pixels::Yuv(Arc::new(Yuv::new(planes, video.format)))
-                            }
-                            Image::Bgra(p) => Pixels::Owned(p),
-                        };
-                        let mut picture = Picture {
-                            width: video.format.width as i32,
-                            height: video.format.height as i32,
-                            bgra: pixels,
-                        };
-                        picture.rotate(video.rotation);
-                        Timed {
-                            data: picture,
-                            pts: frame.pts,
-                            duration: frame.duration,
-                        }
-                    })
-                });
+                let item = read_picture(&mut video);
                 match item {
                     Ok(Some(frame)) => {
                         if tx.send(Ok(frame)).is_ok() {
@@ -92,6 +100,8 @@ impl VideoQueue {
             }
         });
         Self {
+            preview_source,
+            preview: None,
             _thread: thread,
             requests,
             frames,
@@ -99,9 +109,9 @@ impl VideoQueue {
             eof: false,
         }
     }
-    pub fn seek(&mut self, ns: u64) -> anyhow::Result<()> {
+    pub fn seek(&mut self, ns: u64, paused: bool) -> anyhow::Result<()> {
         for _ in 0..=self.frames.len() {
-            if self.fill().is_err() {
+            if self.fill(true).is_err() {
                 break;
             }
             let Some(frame) = &self.next else { break };
@@ -114,22 +124,50 @@ impl VideoQueue {
             self.next = None;
         }
         let (tx, rx) = channel::bounded(CAPACITY);
+        self.preview = None;
         self.frames = rx;
         self.next = None;
         self.eof = false;
         self.requests
             .send((ns, tx))
-            .map_err(|_| anyhow::anyhow!("视频解码线程已退出"))
+            .map_err(|_| anyhow::anyhow!("视频解码线程已退出"))?;
+        if paused && let Some(source) = &self.preview_source {
+            self.preview = source.start(ns);
+        }
+        Ok(())
     }
     pub fn usage(&self) -> (u32, u32) {
         (self.frames.len() as u32, CAPACITY as u32)
     }
-    pub fn fill(&mut self) -> Result<(), String> {
-        if self.next.is_none() && !self.eof {
+    pub fn fill(&mut self, allow_preview: bool) -> Result<(), String> {
+        while self.next.is_none() && !self.eof {
             match self.frames.try_recv() {
-                Ok(frame) => self.next = Some(frame?),
-                Err(channel::TryRecvError::Disconnected) => self.eof = true,
-                Err(_) => {}
+                Ok(frame) => {
+                    let frame = frame?;
+                    // 主解码器独立定位。追上最后一个预览时间戳时结束辅助解码，避免重复出帧。
+                    let through = self.preview.as_ref().and_then(|p| p.through);
+                    if through.is_some_and(|pts| frame.pts < pts) {
+                        continue;
+                    }
+                    self.preview = None;
+                    if through.is_some() && std::env::var_os("VP_VIDEO_TRACE").is_some() {
+                        eprintln!("FFmpeg seek handoff hardware {}", frame.pts);
+                    }
+                    if through == Some(frame.pts) {
+                        continue;
+                    }
+                    self.next = Some(frame);
+                }
+                Err(channel::TryRecvError::Disconnected) => {
+                    self.eof = true;
+                    self.preview = None;
+                }
+                Err(channel::TryRecvError::Empty) => {
+                    if allow_preview {
+                        self.next = self.preview.as_mut().and_then(SeekPreview::try_next);
+                    }
+                    break;
+                }
             }
         }
         Ok(())

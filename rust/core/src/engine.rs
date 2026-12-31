@@ -220,7 +220,7 @@ impl Session {
                     if v.hardware { "hardware" } else { "software" }
                 );
             }
-            self.video = Some(worker::VideoQueue::new(v));
+            self.video = Some(worker::VideoQueue::new(v, &self.path));
         }
     }
     pub fn change_subtitle(&mut self, sub: Option<ExternalSubtitle>, lib: &Library) {
@@ -295,7 +295,7 @@ impl Session {
         if !self.audio_only
             && let Some(video) = &mut self.video
         {
-            video.seek((t * 1e9).round() as u64)?;
+            video.seek((t * 1e9).round() as u64, self.paused)?;
         }
         self.shown_start = None;
         self.position = t;
@@ -405,11 +405,11 @@ impl Session {
         {
             let mut latest = None;
             for _ in 0..8 {
-                video.fill().map_err(anyhow::Error::msg)?;
+                let has_frame = latest.is_some() || self.shown_start.is_some();
+                let holding = has_frame && self.paused;
+                video.fill(!holding).map_err(anyhow::Error::msg)?;
                 let Some(next) = &video.next else { break };
-                if (latest.is_some() || self.shown_start.is_some())
-                    && (self.paused || next.pts as f64 / 1e9 > self.position)
-                {
+                if holding || (has_frame && next.pts as f64 / 1e9 > self.position) {
                     break;
                 }
                 if latest.is_some() {

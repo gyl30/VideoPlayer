@@ -211,7 +211,9 @@ python3 scripts/check-slint-video.py target/release/player-slint
 python3 scripts/check-slint-video.py target/release/player-slint --hardware
 ```
 
-硬件解码帧通过 FFmpeg 下载到主存后再上传纹理。
+硬件解码帧通过 FFmpeg 下载到主存后再上传纹理。跳转时先用相邻帧的时间戳确定显示区间，跳过目标之前的像素下载。向前逐帧或短距离跳转时，优先使用队列中已有的画面。
+
+暂停定位时，若主解码器输出的是高度至少 1080 像素的 H.264 SDR 硬解视频，且像素格式为 NV12，Slint 会同时尝试用软件解码目标画面。辅助解码最多使用三个解码线程，只覆盖目标起两秒内的帧。主解码器追上预览时间戳时接手，已显示的帧不会重放。预览队列满 300 毫秒后，辅助解码器释放资源。此路径会增加定位时的 CPU 和内存用量。
 
 ## 实际窗口的播放基准
 
@@ -250,6 +252,15 @@ for height in 1080 2160; do
     python3 -B scripts/benchmark-frontends.py --height "$height" --hardware > "hw-$height.jsonl"
 done
 ```
+
+使用 `--slint-baseline` 对照两个 Slint 版本。以下命令需要 NVIDIA 显卡、Cage、Xwayland、`glxinfo` 和 `nvidia-smi`。每个版本先预热一次，然后逐轮交换运行顺序。硬解对照中，主播放回退到软解会导致测试失败。
+
+```sh
+python3 -B scripts/benchmark-frontends.py --players slint --slint-baseline /path/to/old/player-slint \
+    --height 2160 --nvidia --hardware --matched-drag --follow-up --rounds 5
+```
+
+`--matched-drag` 检查暂停定位到第 420 帧、拖动到第 300 帧。`--follow-up` 随后核对第 301 帧和续播一秒内的帧号。`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
 
 单独检查 Slint 音画同步还需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
 

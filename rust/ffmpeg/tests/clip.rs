@@ -33,7 +33,7 @@ fn reordered_frames_and_end_of_stream() {
 #[test]
 #[ignore = "由 scripts/test-rust-ffmpeg.sh 生成含 B 帧和 AAC 音轨的样片"]
 fn playback_keeps_frame_ownership_and_seeks_both_streams() {
-    use player_ffmpeg::playback::{Audio, Image, Playback};
+    use player_ffmpeg::playback::{Audio, Image, Playback, Video};
     fn luma(frame: &Image) -> u8 {
         let Image::Yuv(data) = frame else {
             panic!("要求 YUV 输出")
@@ -64,6 +64,11 @@ fn playback_keeps_frame_ownership_and_seeks_both_streams() {
         let frame = video.read().unwrap().unwrap();
         assert!(frame.pts <= target && target < frame.pts + frame.duration);
         assert_eq!(luma(&frame.data) == red, target < 1_000_000_000);
+        let mut preview = Video::seek_preview(&path, stop.clone(), target).unwrap();
+        let exact = preview.read().unwrap().unwrap();
+        assert_eq!(exact.pts, frame.pts);
+        assert_eq!(exact.duration, frame.duration);
+        assert_eq!(luma(&exact.data), luma(&frame.data));
         let samples = audio.read().unwrap().unwrap();
         assert!(
             (target..=target + 21_000).contains(&samples.pts),
