@@ -72,6 +72,14 @@ impl Player {
             return Duration::from_millis(13);
         }
         if self.state.video && !self.state.paused {
+            if self.state.fullscreen
+                && let Some(delay) = self
+                    .session
+                    .as_ref()
+                    .and_then(crate::engine::Session::until_frame)
+            {
+                return delay;
+            }
             let fps = self
                 .session
                 .as_ref()

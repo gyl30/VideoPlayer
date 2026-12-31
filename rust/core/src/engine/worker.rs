@@ -111,7 +111,12 @@ impl VideoQueue {
             eof: false,
         }
     }
-    pub fn seek(&mut self, ns: u64, paused: bool) -> anyhow::Result<()> {
+    pub fn seek(
+        &mut self,
+        ns: u64,
+        paused: bool,
+        previous: Option<Arc<Picture>>,
+    ) -> anyhow::Result<()> {
         for _ in 0..=self.frames.len() {
             if self.fill(true).is_err() {
                 break;
@@ -134,7 +139,7 @@ impl VideoQueue {
             .send((ns, tx))
             .map_err(|_| anyhow::anyhow!("视频解码线程已退出"))?;
         if paused && let Some(source) = &self.preview_source {
-            self.preview = source.start(ns);
+            self.preview = source.start(ns, previous);
         }
         Ok(())
     }

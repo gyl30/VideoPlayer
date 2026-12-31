@@ -4,6 +4,7 @@ use crossbeam_channel::{self as channel, Receiver};
 use player_ffmpeg::playback::{Timed, Video, VideoFormat};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -34,7 +35,7 @@ impl PreviewSource {
             })
     }
 
-    pub(super) fn start(&self, target: u64) -> Option<SeekPreview> {
+    pub(super) fn start(&self, target: u64, previous: Option<Arc<Picture>>) -> Option<SeekPreview> {
         let (path, format, rotation) = (self.path.clone(), self.format, self.rotation);
         let cancel = Cancel::default();
         let stop = cancel.0.clone();
@@ -55,6 +56,8 @@ impl PreviewSource {
                         break;
                     }
                 }
+                // 旧帧可能持有跳转前的整个解码池。让预览线程在交接或超时后释放它。
+                drop(previous);
             })
             .ok()?;
         Some(SeekPreview {

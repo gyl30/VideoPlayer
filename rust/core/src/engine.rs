@@ -283,6 +283,23 @@ impl Session {
         self.seek_target = Some((self.position, Instant::now()));
         Ok(())
     }
+    fn device_picture(&self) -> Option<&Arc<Picture>> {
+        self.original
+            .as_ref()
+            .filter(|pic| matches!(&pic.bgra, Pixels::Yuv(y) if y.frame.native()))
+    }
+
+    pub fn until_frame(&self) -> Option<Duration> {
+        let (start, base) = self.anchor?;
+        self.shown_start?;
+        self.device_picture()?;
+        let remaining = (self.next_pts - base) / self.speed - start.elapsed().as_secs_f64();
+        // Slint 以整毫秒唤醒。向上取整避免抢在帧边界之前空转，长帧仍需处理音频和输入。
+        Some(Duration::from_millis(
+            (remaining * 1000.).ceil().clamp(2., 33.) as u64,
+        ))
+    }
+
     pub fn awaiting_seek_frame(&self) -> bool {
         self.paused
             && self.picture.is_some()
@@ -294,10 +311,11 @@ impl Session {
     pub fn seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.timeline.cancel();
         let t = self.bounded_target(target);
+        let previous = self.device_picture().cloned();
         if !self.audio_only
             && let Some(video) = &mut self.video
         {
-            video.seek((t * 1e9).round() as u64, self.paused)?;
+            video.seek((t * 1e9).round() as u64, self.paused, previous)?;
         }
         self.shown_start = None;
         self.position = t;
