@@ -179,10 +179,14 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         check(app.wait(timeout=5) == 0, "退出失败")
     if name == "cpp":
         row["decoder"] = detect(folder, name)
-    if name == "slint" and row["hardware"] and not soak:
+    if name == "slint" and row["hardware"]:
         log = (folder / "player.log").read_text(errors="replace")
+        row["cuda_texture"] = "CUDA OpenGL texture upload enabled" in log
+        row["cuda_fallback"] = "CUDA 纹理注册或拷贝失败" in log
         row["software_previews"] = log.count("FFmpeg seek preview software ")
         row["hardware_handoffs"] = log.count("FFmpeg seek handoff hardware ")
+        check("解码器回退" not in log and "hwaccel initialisation returned error" not in log,
+              "硬件解码失败或播放中途发生回退")
     if row.get("audio"):
         log = (folder / "player.log").read_text(errors="replace")
         check("audio filter graph configured" in log, "没有解码音轨")

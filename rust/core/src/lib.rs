@@ -16,6 +16,7 @@ mod view;
 pub use desktop::{is_wayland, x11_id};
 pub use engine::yuv::YuvPlane;
 pub use player::Player;
+pub use player_ffmpeg::playback::TextureUpload;
 pub use presentation::{Overlay, Presentation, Texture, YuvFrame};
 pub use view::TitleBar;
 

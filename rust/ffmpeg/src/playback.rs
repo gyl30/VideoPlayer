@@ -1,6 +1,8 @@
 //! 独立读取各流，以容器起点为零。所有帧时间戳和时长均以纳秒表示。
 mod audio;
 mod hdr;
+mod texture;
+pub use texture::{TextureUpload, YuvData};
 pub mod subtitles;
 pub(crate) mod video;
 pub use audio::{Audio, AudioFormat};
@@ -37,6 +39,16 @@ pub struct Playback {
 
 impl Playback {
     pub fn open(path: &Path, cancelled: Arc<AtomicBool>, hardware: bool) -> Result<Self> {
+        Self::open_with_textures(path, cancelled, hardware, 0)
+    }
+
+    /// retained 为显示端可同时持有的设备帧数。传 0 只交付主存画面。
+    pub fn open_with_textures(
+        path: &Path,
+        cancelled: Arc<AtomicBool>,
+        hardware: bool,
+        retained: usize,
+    ) -> Result<Self> {
         let input = Source::input(path, &cancelled)?;
         let mut media = Media::default();
         let format = input.format();
@@ -99,7 +111,7 @@ impl Playback {
         }
         let video = if has_video {
             let source = Source::select(input, cancelled, Type::Video, 0)?;
-            match Video::open(source, hardware) {
+            match Video::open(source, hardware, retained) {
                 Ok(v) => Some(v),
                 Err(e) if !hardware && !media.audio.is_empty() => {
                     eprintln!("无法解码视频 {e}");

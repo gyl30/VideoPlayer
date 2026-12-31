@@ -1,3 +1,4 @@
+mod ambient;
 use glow::{self as gl, HasContext};
 use player_core::YuvFrame;
 use std::num::NonZeroU32;
@@ -167,9 +168,11 @@ pub(super) struct VideoGl {
     gl: gl::Context,
     program: gl::Program,
     wide: Option<gl::Program>,
+    ambient: Option<gl::Program>,
     vao: Option<gl::VertexArray>,
     framebuffer: Option<gl::Framebuffer>,
     textures: Vec<Texture>,
+    upload: player_core::TextureUpload,
     limit: usize,
 }
 
@@ -183,11 +186,13 @@ impl VideoGl {
             let mut this = Self {
                 program: gl.create_program()?,
                 wide: None,
+                ambient: None,
                 limit: gl.get_parameter_i32(gl::MAX_TEXTURE_SIZE) as usize,
                 gl,
                 vao: None,
                 framebuffer: None,
                 textures: Vec::new(),
+                upload: Default::default(),
             };
             if let Err(error) = this.init() {
                 this.destroy();
@@ -203,7 +208,7 @@ impl VideoGl {
         unsafe {
             self.vao = Some(gl.create_vertex_array()?);
             self.framebuffer = Some(gl.create_framebuffer()?);
-            for _ in 0..6 {
+            for _ in 0..7 {
                 self.textures.push(Texture {
                     name: gl.create_texture()?,
                     layout: None,
@@ -226,11 +231,6 @@ impl VideoGl {
         {
             return Err("视频尺寸超出纹理范围".into());
         }
-        let planes = frame.planes();
-        if !matches!(planes.len(), 2 | 3) {
-            return Err("不支持的视频平面数量".into());
-        }
-        let nv12 = planes.len() == 2;
         let gl = &self.gl;
         let [x, y] = frame.uv_scale();
         let dx = x / width as f32;
@@ -255,6 +255,19 @@ impl VideoGl {
             gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, self.framebuffer);
             self.textures[4].bind(gl, 0, dst, gl::RGBA, None)?;
             let output = self.textures[4].name;
+            let nv12 = upload_planes(gl, &mut self.textures, &mut self.upload, frame)?;
+            if frame.native().is_some() && (x > 1. || y > 1.) {
+                ambient::render(gl, &mut self.ambient, &mut self.textures, &frame.matrix())?;
+            } else if let Some(bg) = frame.background() {
+                let size = bg.size();
+                self.textures[3].bind(
+                    gl,
+                    3,
+                    size.map(|n| n as i32),
+                    gl::RGBA,
+                    Some((bg.as_ref(), size[0] * 4)),
+                )?;
+            }
             gl.framebuffer_texture_2d(
                 gl::DRAW_FRAMEBUFFER,
                 gl::COLOR_ATTACHMENT0,
@@ -266,31 +279,6 @@ impl VideoGl {
                 return Err("无法创建视频渲染目标".into());
             }
             gl.viewport(0, 0, dst[0], dst[1]);
-            for (i, plane) in planes.iter().enumerate() {
-                let dimensions = if i == 0 {
-                    [w, h]
-                } else {
-                    [w.div_ceil(2), h.div_ceil(2)]
-                };
-                let format = if nv12 && i == 1 { gl::RG } else { gl::RED };
-                self.textures[i].bind(
-                    gl,
-                    i as u32,
-                    dimensions.map(|n| n as i32),
-                    format,
-                    Some((plane.data, plane.stride)),
-                )?;
-            }
-            if let Some(bg) = frame.background() {
-                let size = bg.size();
-                self.textures[3].bind(
-                    gl,
-                    3,
-                    size.map(|n| n as i32),
-                    gl::RGBA,
-                    Some((bg.as_ref(), size[0] * 4)),
-                )?;
-            }
             gl.use_program(Some(program));
             let loc = |name| gl.get_uniform_location(program, name);
             for (name, unit) in [("luma", 0), ("chroma", 1), ("vPlane", 2), ("ambient", 3)] {
@@ -312,6 +300,7 @@ impl VideoGl {
 
     // 仅在原 GL 上下文仍为当前上下文时释放。窗口异常销毁时不能在 Drop 中调用 GL。
     pub(super) fn destroy(mut self) {
+        self.upload.clear();
         unsafe {
             for texture in self.textures.drain(..) {
                 self.gl.delete_texture(texture.name);
@@ -322,12 +311,59 @@ impl VideoGl {
             if let Some(vao) = self.vao {
                 self.gl.delete_vertex_array(vao);
             }
-            if let Some(program) = self.wide {
+            for program in [self.ambient, self.wide].into_iter().flatten() {
                 self.gl.delete_program(program);
             }
             self.gl.delete_program(self.program);
         }
     }
+}
+
+fn upload_planes(
+    gl: &gl::Context,
+    textures: &mut [Texture],
+    upload: &mut player_core::TextureUpload,
+    frame: &YuvFrame,
+) -> Result<bool, String> {
+    let [w, h] = frame.size();
+    let full = [w as i32, h as i32];
+    let half = [w.div_ceil(2) as i32, h.div_ceil(2) as i32];
+    if let Some(native) = frame.native() {
+        if textures[0].layout != Some((full, gl::RED)) || textures[1].layout != Some((half, gl::RG))
+        {
+            upload.clear();
+        }
+        textures[0].bind(gl, 0, full, gl::RED, None)?;
+        textures[1].bind(gl, 1, half, gl::RG, None)?;
+        let ids = [textures[0].name.0.get(), textures[1].name.0.get()];
+        // SAFETY: 本上下文独占这两张纹理。切换布局和销毁纹理前先注销。
+        unsafe {
+            if gl.get_error() != gl::NO_ERROR {
+                return Err("分配视频纹理失败".into());
+            }
+            if upload.upload(native, ids) {
+                return Ok(true);
+            }
+        }
+    }
+    upload.clear();
+    let planes = frame.planes();
+    if !matches!(planes.len(), 2 | 3) {
+        return Err("不支持的视频平面数量".into());
+    }
+    let nv12 = planes.len() == 2;
+    for (i, plane) in planes.iter().enumerate() {
+        let dimensions = if i == 0 { full } else { half };
+        let format = if nv12 && i == 1 { gl::RG } else { gl::RED };
+        textures[i].bind(
+            gl,
+            i as u32,
+            dimensions,
+            format,
+            Some((plane.data, plane.stride)),
+        )?;
+    }
+    Ok(nv12)
 }
 
 fn with_saved_state<T>(gl: &gl::Context, draw: impl FnOnce() -> T) -> T {

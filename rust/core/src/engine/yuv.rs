@@ -1,8 +1,8 @@
 use super::{Picture, Pixels};
-use player_ffmpeg::playback::{Plane, VideoFormat};
+use player_ffmpeg::playback::{VideoFormat, YuvData};
 use std::sync::OnceLock;
 pub(crate) struct Yuv {
-    frame: Vec<Plane>,
+    pub(crate) frame: YuvData,
     format: VideoFormat,
     pub matrix: [[f32; 4]; 3],
     rgb: OnceLock<Pixels>,
@@ -12,7 +12,7 @@ pub struct YuvPlane<'a> {
     pub stride: usize,
 }
 impl Yuv {
-    pub(super) fn new(frame: Vec<Plane>, format: VideoFormat) -> Self {
+    pub(super) fn new(frame: YuvData, format: VideoFormat) -> Self {
         let (kr, kb) = if format.bt709 {
             (0.2126, 0.0722)
         } else {
@@ -50,6 +50,7 @@ impl Yuv {
     }
     pub fn planes(&self) -> Vec<YuvPlane<'_>> {
         self.frame
+            .planes()
             .iter()
             .map(|p| YuvPlane {
                 data: p.as_ref(),
@@ -88,7 +89,9 @@ impl Yuv {
 
     pub(super) fn bgra(&self) -> &[u8] {
         self.rgb.get_or_init(|| {
-            if let Ok(data) = self.frame[0].frame_bgra() {
+            if let Some(plane) = self.frame.planes().first()
+                && let Ok(data) = plane.frame_bgra()
+            {
                 return Pixels::Owned(data);
             }
             let sample = self.sampler();

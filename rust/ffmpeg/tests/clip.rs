@@ -38,7 +38,7 @@ fn playback_keeps_frame_ownership_and_seeks_both_streams() {
         let Image::Yuv(data) = frame else {
             panic!("要求 YUV 输出")
         };
-        data[0].as_ref()[0]
+        data.planes()[0].as_ref()[0]
     }
     use std::sync::atomic::{AtomicBool, Ordering};
     let path = PathBuf::from(std::env::var_os("VP_FFMPEG_TEST_VIDEO").unwrap());

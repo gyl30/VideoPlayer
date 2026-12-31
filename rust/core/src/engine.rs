@@ -129,8 +129,10 @@ impl Session {
         let stop = cancel.0.clone();
         let file = path.clone();
         let (tx, rx) = mpsc::sync_channel(1);
+        let retained = if opts.yuv { worker::RETAINED_FRAMES } else { 0 };
         let probe = worker::Thread::spawn(move || {
-            let _ = tx.send(Playback::open(&file, stop, hardware));
+            let playback = Playback::open_with_textures(&file, stop, hardware, retained);
+            let _ = tx.send(playback);
         });
         let mut s = Self {
             details: details::Details {
@@ -392,6 +394,12 @@ impl Session {
             self.install(playback);
             self.ready = true;
             return Ok(Some(Event::Ready));
+        }
+        if let Some(pic) = &self.original
+            && let Pixels::Yuv(yuv) = &pic.bgra
+            && let Some(error) = yuv.frame.download_error()
+        {
+            anyhow::bail!("硬件帧下载失败：{error}");
         }
         if let Some(t) = self.timeline.poll() {
             self.request_seek(t, self.speed)?;

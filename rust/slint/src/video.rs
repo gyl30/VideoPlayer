@@ -33,6 +33,7 @@ enum Mode {
 
 pub(super) struct VideoOutput {
     mode: Cell<Mode>,
+    release: Cell<bool>,
     pending: Cell<Option<(YuvFrame, bool)>>,
     paused_image: Cell<Option<(YuvFrame, [u32; 2])>>,
 }
@@ -41,18 +42,24 @@ impl VideoOutput {
     pub fn attach(ui: &Viewer) -> (Rc<Self>, Player) {
         let output = Rc::new(Self {
             mode: Cell::new(Mode::Texture),
+            release: Cell::new(false),
             pending: Cell::new(None),
             paused_image: Cell::new(None),
         });
         let video = output.clone();
         let weak = ui.as_weak();
-        let mut renderer = None;
+        let mut renderer: Option<VideoGl> = None;
         let trace = std::env::var_os("VP_VIDEO_TRACE").is_some();
         let mut traced = false;
         let result = ui
             .window()
             .set_rendering_notifier(move |state, api| match state {
                 RenderingState::BeforeRendering => {
+                    if video.release.replace(false)
+                        && let Some(gl) = renderer.take()
+                    {
+                        gl.destroy();
+                    }
                     let (Some((frame, paused)), Some(ui)) = (video.pending.take(), weak.upgrade())
                     else {
                         return;
@@ -73,11 +80,12 @@ impl VideoOutput {
                         Ok(image) => {
                             if trace && !traced {
                                 traced = true;
-                                let format = if frame.planes().len() == 2 {
-                                    "NV12"
-                                } else {
-                                    "I420"
-                                };
+                                let format =
+                                    if frame.native().is_some() || frame.planes().len() == 2 {
+                                        "NV12"
+                                    } else {
+                                        "I420"
+                                    };
                                 eprintln!("YUV texture {format} {:?} -> {size:?}", frame.size());
                             }
                             ui.set_picture(image);
@@ -133,10 +141,13 @@ impl VideoOutput {
         let layer = if self.mode.get() == Mode::Texture
             && let Some((frame, layer)) = player.take_yuv_frame()
         {
+            self.release.set(false);
             self.pending.set(Some((frame, player.state().paused)));
             ui.window().request_redraw();
             layer
         } else if let Some(frame) = player.frame() {
+            self.release
+                .set(!player.state().video || self.mode.get() == Mode::Canvas);
             self.pending.take();
             self.paused_image.take();
             ui.set_picture(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(

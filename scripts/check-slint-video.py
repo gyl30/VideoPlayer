@@ -121,7 +121,11 @@ def capture(args, bus, screen, backend, exe):
         check(decoder.endswith(":hardware"), "未使用 NVDEC")
     if backend == "femtovg":
         marker = "YUV texture NV12" if args.hardware else "YUV texture I420"
-        check(marker in (folder / "player.log").read_text(errors="replace"), f"未使用 {marker}")
+        log = (folder / "player.log").read_text(errors="replace")
+        check(marker in log, f"未使用 {marker}")
+        if args.cuda_gl:
+            check("CUDA OpenGL texture upload enabled" in log, "未使用 CUDA 纹理上传")
+            check("CUDA 纹理注册或拷贝失败" not in log and "解码器回退" not in log, "CUDA 播放发生回退")
     return images
 
 
@@ -159,8 +163,10 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("--reference", type=Path, help="软件渲染参照程序，默认与被测程序相同")
     parser.add_argument("--hardware", action="store_true", help="验证硬件解码，默认检查 I420")
+    parser.add_argument("--cuda-gl", action="store_true", help="验证 NVDEC 同时使用 CUDA 纹理上传")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     options = parser.parse_args()
+    options.hardware |= options.cuda_gl
     if not options.isolated:
         sys.exit(isolated_session("vp-slint-video-", nvidia=options.hardware))
     run(options)

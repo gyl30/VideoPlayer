@@ -192,7 +192,11 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 ### Slint 视频纹理
 
-Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 FFmpeg 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。默认构建的硬解帧仍需经过系统内存。
+Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 FFmpeg 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。
+
+Linux 构建时，若 pkg-config 能找到 `ffnvcodec` 和 FFmpeg 开发库，Cargo 会尝试编译 CUDA 与 OpenGL 的互操作模块。也可用 `FFMPEG_DIR` 指定 FFmpeg。运行时动态加载 NVIDIA 驱动，无需安装 CUDA 工具包。其他平台和未编入该模块的构建继续使用主存上传。
+
+开启硬解后，未旋转、未裁剪的逐行 SDR 视频若输出偶数宽高的 CUDA NV12 帧，播放器会把两个平面直接复制到复用的 OpenGL 纹理中。留白也由显卡采样和模糊。此路径仍有显存内复制，解码器会为显示队列预留额外显存。截图和软件画布按需读取主存副本。若纹理注册或复制失败，当前解码会话会改用主存上传。构建或运行时设置 `VP_DISABLE_CUDA_GL=1` 可关闭互操作，保留硬件解码。
 
 媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览、HDR 色调映射和旋转仍使用共享画布。
 
@@ -204,14 +208,15 @@ VP_VIDEO_TRACE=1 target/release/player-slint /path/to/video.mp4
 SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
 ```
 
-下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、支持 libx264 的 FFmpeg。第二条命令另需可用的 NVIDIA 解码设备。可加 `--reference 旧版路径` 使用单独的参照程序。
+下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、支持 libx264 的 FFmpeg。后两条命令另需可用的 NVIDIA 解码设备。`--cuda-gl` 还会检查是否实际启用了 CUDA 纹理上传，遇到回退就报错。可加 `--reference 旧版路径` 使用单独的参照程序。
 
 ```sh
 python3 scripts/check-slint-video.py target/release/player-slint
 python3 scripts/check-slint-video.py target/release/player-slint --hardware
+python3 scripts/check-slint-video.py target/release/player-slint --cuda-gl
 ```
 
-硬件解码帧通过 FFmpeg 下载到主存后再上传纹理。跳转时先用相邻帧的时间戳确定显示区间，跳过目标之前的像素下载。向前逐帧或短距离跳转时，优先使用队列中已有的画面。
+跳转时先用相邻帧的时间戳确定显示区间，跳过目标之前的像素下载。向前逐帧或短距离跳转时，优先使用队列中已有的画面。
 
 暂停定位时，若主解码器输出的是高度至少 1080 像素的 H.264 SDR 硬解视频，且像素格式为 NV12，Slint 会同时尝试用软件解码目标画面。辅助解码最多使用三个解码线程，只覆盖目标起两秒内的帧。主解码器追上预览时间戳时接手，已显示的帧不会重放。预览队列满 300 毫秒后，辅助解码器释放资源。此路径会增加定位时的 CPU 和内存用量。
 
@@ -253,7 +258,7 @@ for height in 1080 2160; do
 done
 ```
 
-使用 `--slint-baseline` 对照两个 Slint 版本。以下命令需要 NVIDIA 显卡、Cage、Xwayland、`glxinfo` 和 `nvidia-smi`。每个版本先预热一次，然后逐轮交换运行顺序。硬解对照中，主播放回退到软解会导致测试失败。
+使用 `--slint-baseline` 对照两个 Slint 版本。以下命令需要 NVIDIA 显卡、Cage、Xwayland、`glxinfo` 和 `nvidia-smi`。每个版本先预热一次，然后逐轮交换运行顺序。硬解对照中，主播放回退到软解会导致测试失败。`cuda_texture` 记录是否成功使用过 CUDA 纹理上传，`cuda_fallback` 记录是否因注册或复制失败而改用主存上传。
 
 ```sh
 python3 -B scripts/benchmark-frontends.py --players slint --slint-baseline /path/to/old/player-slint \

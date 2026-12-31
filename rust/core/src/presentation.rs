@@ -94,6 +94,10 @@ impl YuvFrame {
         self.pixels.size()
     }
 
+    pub fn native(&self) -> Option<&player_ffmpeg::playback::YuvData> {
+        self.pixels.frame.native().then_some(&self.pixels.frame)
+    }
+
     /// 两个平面表示 NV12 的 Y、UV，三个平面表示 I420 的 Y、U、V。
     pub fn planes(&self) -> Vec<crate::YuvPlane<'_>> {
         self.pixels.planes()

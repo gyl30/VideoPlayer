@@ -1,4 +1,4 @@
-use super::{Reader, Result, Source, Timed};
+use super::{Reader, Result, Source, Timed, YuvData, texture};
 use ffmpeg_next::{
     Error,
     chroma::Location,
@@ -9,7 +9,10 @@ use ffmpeg_next::{
 };
 use std::{
     path::Path,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +76,7 @@ impl AsRef<[u8]> for Plane {
     }
 }
 
-fn planes(mut frame: frame::Video) -> Result<Vec<Plane>> {
+pub(super) fn planes(mut frame: frame::Video) -> Result<Vec<Plane>> {
     let count = if frame.format() == Pixel::NV12 { 2 } else { 3 };
     if frame.planes() < count {
         return Err(Error::InvalidData);
@@ -119,7 +122,7 @@ fn planes(mut frame: frame::Video) -> Result<Vec<Plane>> {
 }
 
 pub enum Image {
-    Yuv(Vec<Plane>),
+    Yuv(YuvData),
     Bgra(Vec<u8>),
 }
 
@@ -129,7 +132,7 @@ fn image(frame: frame::Video, format: VideoFormat) -> Result<Image> {
         && !frame.is_interlaced()
         && frame.stride(0) <= i32::MAX as usize
     {
-        return planes(frame).map(Image::Yuv);
+        return planes(frame).map(YuvData::host).map(Image::Yuv);
     }
     scale(&frame, format.width, format.height).map(Image::Bgra)
 }
@@ -200,20 +203,27 @@ pub struct Video {
     pub format: VideoFormat,
     pub fps: (i32, i32),
     pub codec: &'static str,
+    direct: Arc<AtomicBool>,
     pending: Option<(u64, frame::Video)>,
     target: u64,
 }
 
 impl Video {
-    pub(super) fn open(source: Source, hardware: bool) -> Result<Self> {
-        Self::open_at(source, hardware, 0, 6)
+    pub(super) fn open(source: Source, hardware: bool, retained: usize) -> Result<Self> {
+        Self::open_at(source, hardware, 0, 6, retained)
     }
 
     pub fn seek_preview(path: &Path, cancelled: Arc<AtomicBool>, target: u64) -> Result<Self> {
-        Self::open_at(Source::open(path, cancelled)?, false, target, 3)
+        Self::open_at(Source::open(path, cancelled)?, false, target, 3, 0)
     }
 
-    fn open_at(source: Source, hardware: bool, target: u64, max_threads: usize) -> Result<Self> {
+    fn open_at(
+        source: Source,
+        hardware: bool,
+        target: u64,
+        max_threads: usize,
+        retained: usize,
+    ) -> Result<Self> {
         let stream = source
             .input
             .stream(source.index)
@@ -231,7 +241,21 @@ impl Video {
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(max_threads);
-        let mut reader = Reader::open(source, threads, hardware)?;
+        // read() 还保留下一帧来确定当前帧的显示时长。
+        let extra = if cfg!(cuda_gl)
+            && hardware
+            && retained > 0
+            && rotation == 0
+            && std::env::var_os("VP_DISABLE_CUDA_GL").is_none()
+        {
+            i32::try_from(retained)
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .ok_or(Error::InvalidData)?
+        } else {
+            0
+        };
+        let mut reader = Reader::open(source, threads, hardware, extra)?;
         if target != 0 {
             reader.seek(target)?;
         }
@@ -246,10 +270,22 @@ impl Video {
             TransferCharacteristic::ARIB_STD_B67 => Some("HLG"),
             _ => None,
         };
-        let hardware = download(&mut first)?;
+        let hardware = is_hardware(&first);
+        let direct = extra > 0
+            && rotation == 0
+            && hdr.is_none()
+            && !first.is_interlaced()
+            && texture::supported(&first);
+        if hardware && !direct {
+            first = download(&first)?;
+        }
         let format = VideoFormat::read(&first)?;
         Ok(Self {
-            pixel: format!("{:?}", first.format()).to_lowercase(),
+            pixel: if direct {
+                "nv12".into()
+            } else {
+                format!("{:?}", first.format()).to_lowercase()
+            },
             rotation,
             hdr,
             hardware,
@@ -257,6 +293,7 @@ impl Video {
             codec,
             format,
             fps: (fps.0, fps.1),
+            direct: Arc::new(AtomicBool::new(direct)),
             pending: Some((pts.max(0) as u64, first)),
             target,
         })
@@ -293,11 +330,22 @@ impl Video {
                 None => 1_000_000_000 * self.fps.1 as u64 / self.fps.0 as u64,
             };
             if pts + duration > self.target || self.pending.is_none() {
-                download(&mut frame)?;
+                let data = if self.direct.load(Ordering::Relaxed)
+                    && texture::supported(&frame)
+                    && !frame.is_interlaced()
+                    && super::hdr::ToneMap::new(&frame).is_none()
+                {
+                    Image::Yuv(YuvData::device(frame, &self.direct))
+                } else {
+                    if is_hardware(&frame) {
+                        frame = download(&frame)?;
+                    }
+                    image(frame, self.format)?
+                };
                 return Ok(Some(Timed {
                     pts,
                     duration,
-                    data: image(frame, self.format)?,
+                    data,
                 }));
             }
         }
@@ -320,12 +368,14 @@ pub(crate) fn rotation(data: &[u8]) -> Option<i32> {
     Some((-angle.round() as i32).rem_euclid(360))
 }
 
-fn download(frame: &mut frame::Video) -> Result<bool> {
+fn is_hardware(frame: &frame::Video) -> bool {
+    // SAFETY: 帧引用有效，仅读取硬件上下文指针。
+    unsafe { !(*frame.as_ptr()).hw_frames_ctx.is_null() }
+}
+
+pub(super) fn download(frame: &frame::Video) -> Result<frame::Video> {
     // SAFETY: 源帧持有硬件上下文，目标帧独占。下载完成后才释放原帧。
     unsafe {
-        if (*frame.as_ptr()).hw_frames_ctx.is_null() {
-            return Ok(false);
-        }
         let mut cpu = frame::Video::empty();
         let status = ffi::av_hwframe_transfer_data(cpu.as_mut_ptr(), frame.as_ptr(), 0);
         if status < 0 {
@@ -335,7 +385,6 @@ fn download(frame: &mut frame::Video) -> Result<bool> {
         if status < 0 {
             return Err(status.into());
         }
-        *frame = cpu;
+        Ok(cpu)
     }
-    Ok(true)
 }

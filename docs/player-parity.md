@@ -61,6 +61,8 @@ ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=30:d=4 \
     -f lavfi -i anullsrc=r=48000:cl=mono:d=4 -map 0:v -map 1:a -map 1:a \
     -c:v libx264 -threads 3 -preset ultrafast -g 30 -c:a libopus "$VP_HW_VIDEO"
 cargo test --locked -p player-core hardware_then_software -- --ignored --nocapture
+# Linux CUDA 构建可用同一样片验证满队列和解码器关闭后的截图。
+cargo test --locked -p player-core retained_cuda_frames_survive_decoder_shutdown -- --ignored
 ```
 
 读屏检查另需 `python3-gi`、`gir1.2-atspi-2.0` 和 `at-spi2-core`。脚本启动独立的总线与 AT-SPI 服务，不修改桌面读屏设置。

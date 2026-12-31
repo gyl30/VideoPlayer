@@ -155,3 +155,52 @@ fn decode_and_render() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "需要 VP_HW_VIDEO 指定至少 90 帧的 CUDA NV12 视频及支持互操作的构建"]
+fn retained_cuda_frames_survive_decoder_shutdown() {
+    use player_ffmpeg::playback::Image;
+    use std::collections::VecDeque;
+
+    let path = PathBuf::from(std::env::var_os("VP_HW_VIDEO").unwrap());
+    let capacity = worker::RETAINED_FRAMES;
+    let mut video = Playback::open_with_textures(&path, Arc::default(), true, capacity)
+        .unwrap()
+        .video
+        .unwrap();
+    let mut frames = VecDeque::new();
+    for _ in 0..90 {
+        if frames.len() == capacity {
+            frames.pop_front();
+        }
+        let frame = video.read().unwrap().unwrap();
+        let Image::Yuv(data) = frame.data else {
+            panic!("要求 CUDA NV12 输出")
+        };
+        assert!(data.native());
+        frames.push_back((frame.pts, data));
+    }
+    drop(video);
+
+    // 模拟保存截图时已关闭播放器，按同一时间戳对照普通硬解下载的像素。
+    let (pts, data) = frames.pop_back().unwrap();
+    drop(frames);
+    let actual = data.planes();
+    assert_eq!(actual.len(), 2);
+    assert!(std::ptr::eq(actual, data.planes()));
+    let mut reference = Playback::open(&path, Arc::default(), true)
+        .unwrap()
+        .video
+        .unwrap();
+    assert!(reference.hardware);
+    reference.seek(pts).unwrap();
+    let frame = reference.read().unwrap().unwrap();
+    assert_eq!(frame.pts, pts);
+    let Image::Yuv(expected) = frame.data else {
+        panic!("要求硬解 NV12 输出")
+    };
+    assert_eq!(
+        actual[0].frame_bgra().unwrap(),
+        expected.planes()[0].frame_bgra().unwrap()
+    );
+}

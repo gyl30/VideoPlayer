@@ -15,9 +15,14 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn new(source: Source, threads: usize) -> Result<Self> {
-        Self::open(source, threads, false)
+        Self::open(source, threads, false, 0)
     }
-    pub(crate) fn open(source: Source, threads: usize, hardware: bool) -> Result<Self> {
+    pub(crate) fn open(
+        source: Source,
+        threads: usize,
+        hardware: bool,
+        extra_frames: i32,
+    ) -> Result<Self> {
         let mut context = source.context()?;
         context.set_threading(threading::Config {
             kind: threading::Type::Frame,
@@ -27,7 +32,7 @@ impl Reader {
         decoder.set_packet_time_base(source.time_base);
         let codec = decoder::find(decoder.id()).ok_or(Error::DecoderNotFound)?;
         if hardware {
-            configure_hardware(&mut decoder, codec);
+            configure_hardware(&mut decoder, codec, extra_frames);
         }
         Ok(Self {
             source,
@@ -56,6 +61,14 @@ impl Reader {
                     if frame.is_corrupt() {
                         return Err(Error::InvalidData);
                     }
+                    // FFmpeg 可能在打开或跳转后自行改用软件解码。让会话重开多线程软解器。
+                    // SAFETY: 解码器与刚收到的帧均在当前线程独占。
+                    if unsafe {
+                        (*self.decoder.as_ptr()).extra_hw_frames > 0
+                            && (*frame.as_ptr()).hw_frames_ctx.is_null()
+                    } {
+                        return Err(Error::InputChanged);
+                    }
                     let ticks = frame
                         .timestamp()
                         .and_then(|pts| pts.checked_sub(self.source.origin))
@@ -81,7 +94,7 @@ impl Reader {
     }
 }
 
-fn configure_hardware(decoder: &mut decoder::Decoder, codec: av::Codec) {
+fn configure_hardware(decoder: &mut decoder::Decoder, codec: av::Codec, extra_frames: i32) {
     use av::ffi::*;
     let devices: &[&std::ffi::CStr] = if cfg!(target_os = "macos") {
         &[c"videotoolbox"]
@@ -112,6 +125,11 @@ fn configure_hardware(decoder: &mut decoder::Decoder, codec: av::Codec) {
                     ) >= 0
                     {
                         (*decoder.as_mut_ptr()).hw_device_ctx = device;
+                        if kind == AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA && extra_frames > 0 {
+                            // NVDEC 自行排队。避免帧线程再各自保留一组 4K 缓冲区。
+                            (*decoder.as_mut_ptr()).thread_count = 1;
+                            (*decoder.as_mut_ptr()).extra_hw_frames = extra_frames;
+                        }
                         return;
                     }
                 }

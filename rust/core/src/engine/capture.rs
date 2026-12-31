@@ -16,6 +16,12 @@ impl Session {
 }
 impl Capture {
     pub fn picture(self) -> anyhow::Result<Arc<Picture>> {
+        if let super::Pixels::Yuv(yuv) = &self.picture.bgra {
+            yuv.frame.planes();
+            if let Some(error) = yuv.frame.download_error() {
+                return Err(error.into());
+            }
+        }
         Ok(self.picture)
     }
 }

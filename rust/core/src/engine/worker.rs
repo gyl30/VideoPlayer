@@ -35,6 +35,8 @@ impl Drop for Thread {
     }
 }
 const CAPACITY: usize = 3;
+// 队列之外，发送端、next、当前画面、渲染器和截图任务可分别持有一个设备帧。
+pub(super) const RETAINED_FRAMES: usize = CAPACITY + 5;
 type Frame = Result<Timed<Picture>, String>;
 type Request = (u64, Sender<Frame>);
 
