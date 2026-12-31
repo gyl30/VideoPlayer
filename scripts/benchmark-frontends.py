@@ -265,26 +265,30 @@ def run(args):
     with window_manager(root, nvidia=args.nvidia):
         sleep(.8)
         for i in range(0, args.rounds + 1):
-            runs = [(name, args.cpp if name == "cpp" else args.bin_dir / f"player-{name}")
+            runs = [(name, args.cpp if name == "cpp" else args.bin_dir / f"player-{name}", "candidate")
                     for name in order.sample(args.players, len(args.players))]
             if args.cpp_baseline:
-                runs.insert(0, ("cpp", args.cpp_baseline))
-            for j, (name, exe) in enumerate(runs):
-                suffix = "-baseline" if args.cpp_baseline and j == 0 else ""
+                runs.insert(0, ("cpp", args.cpp_baseline, "baseline"))
+            if args.slint_baseline:
+                runs.insert(0, ("slint", args.slint_baseline, "baseline"))
+                if i % 2 == 0:
+                    runs.reverse()
+            for name, exe, variant in runs:
+                suffix = "-baseline" if variant == "baseline" else ""
                 folder = root / f"{i}-{name}{suffix}"
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
                            matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames)
                 if args.audio:
                     row["audio"] = True
-                if args.cpp_baseline:
-                    row["variant"] = "baseline" if j == 0 else "candidate"
+                if args.cpp_baseline or args.slint_baseline:
+                    row["variant"] = variant
                 if args.soak:
                     row["soak_seconds"] = args.soak
                 try:
                     measure(row, folder, exe, clip, bus, screen, nvidia=args.nvidia,
                             soak=args.soak, follow_up=args.follow_up)
-                    if args.cpp_baseline and args.hardware and row["decoder"].endswith(":software"):
+                    if "variant" in row and args.hardware and row["decoder"].endswith(":software"):
                         row["stage"] = "decoder"
                         raise RuntimeError("硬解对照中出现软件解码，本轮不可用于硬解比较")
                 except Exception as error:
@@ -300,6 +304,7 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", type=Path, default=Path("target/release"))
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
     parser.add_argument("--cpp-baseline", type=Path, help="每轮先运行此 C++ 基线，再运行 --cpp")
+    parser.add_argument("--slint-baseline", type=Path, help="与当前 Slint 逐轮交换运行顺序，比较同一段视频")
     parser.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
     parser.add_argument("--audio", action="store_true", help="给逐帧样片加入 PCM 音轨，验证恢复播放")
@@ -312,8 +317,10 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if (args.cpp_baseline or args.follow_up) and args.players != ["cpp"]:
-        parser.error("版本对照和逐帧测试要求 --players cpp")
+    if (args.cpp_baseline or args.audio) and args.players != ["cpp"]:
+        parser.error("C++ 版本对照和带音轨测试要求 --players cpp")
+    if args.slint_baseline and args.players != ["slint"]:
+        parser.error("Slint 版本对照要求 --players slint")
     if args.audio and not args.follow_up:
         parser.error("音轨对照需要 --follow-up")
     if args.follow_up and (not args.matched_drag or args.soak):
