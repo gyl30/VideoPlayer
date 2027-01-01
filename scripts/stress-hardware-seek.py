@@ -30,8 +30,8 @@ FRAMES = 10 * FPS
 FAULTS = {
     "oom": r"CUDA_ERROR_OUT_OF_MEMORY",
     "no_surface": r"No decoder surfaces left",
-    "software": r"decoder software decode enabled name Video",
-    "upload_failed": r"using host transfer",
+    "software": r"decoder software decode enabled name Video|FFmpeg playback \S+ software|解码器回退",
+    "upload_failed": r"using host transfer|CUDA 纹理注册或拷贝失败|CUDA OpenGL texture upload failed|视频纹理不可用",
 }
 
 
@@ -150,7 +150,8 @@ def measure_keys(screen, window, seek):
 
 
 def measure(row, folder, exe, clip, bus, screen, memory, args):
-    env = prepare(folder, "cpp", True)
+    service = bench["common"]["SERVICE"] + ("_slint" if args.slint else "")
+    env = prepare(folder, "slint" if args.slint else "cpp", True)
     if args.profile:
         env["VIDEOPLAYER_PROFILE"] = "1"
     log = folder / "player.log"
@@ -158,8 +159,8 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
     with child(log, exe, clip, env=os.environ | env) as app:
         window = bench["find_window"](screen, app.pid, WINDOW)
         wait(lambda: frame_id(window), lambda n: n is not None)
-        wait(lambda: bus.name_has_owner(bench["common"]["SERVICE"]))
-        obj = bus.get_object(bench["common"]["SERVICE"], "/org/mpris/MediaPlayer2")
+        wait(lambda: bus.name_has_owner(service))
+        obj = bus.get_object(service, "/org/mpris/MediaPlayer2")
         player, props = dbus.Interface(obj, PLAYER), dbus.Interface(obj, dbus.PROPERTIES_IFACE)
         process = psutil.Process(app.pid)
 
@@ -179,7 +180,8 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
         single, bursts, submit = [], [], []
 
         def seek(target):
-            player.SetPosition(track, target * 1_000_000 // FPS)
+            # Matroska 样片按毫秒存储时间戳。向下截到微秒可能仍落在前一帧。
+            player.SetPosition(track, round(target * 1000 / FPS) * 1000)
 
         if args.keys:
             row["keys"] = measure_keys(screen, window, seek)
@@ -265,7 +267,7 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             row["threads"] = process.num_threads()
             sleep(args.settle_ms / 1000)
             state("Paused")
-            row["settled"] = dict(ms=args.settle_ms, threads=process.num_threads(),
+            row["settled"] = dict(ms=args.settle_ms, threads=process.num_threads(), fds=process.num_fds(),
                                   rss_mib=round(process.memory_info().rss / 2**20, 1),
                                   vram_mib=memory.used_mib(app.pid))
         row["sequence_cpu_ms"] = round((bench["cpu_seconds"](process) - cpu_start) * 1000)
@@ -284,7 +286,11 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
             for packets, frames, continued in re.findall(
                 r"preview preroll packets=(\d+) frames=(\d+) continued=(true|false)", events)
         ]
-    row["demux_seeks"] = events.count("demuxer performing seek")
+    if args.slint:
+        row["software_previews"] = events.count("FFmpeg seek preview software ")
+        row["hardware_handoffs"] = events.count("FFmpeg seek handoff hardware ")
+    else:
+        row["demux_seeks"] = events.count("demuxer performing seek")
     row["direct"] = "CUDA OpenGL texture upload enabled" in events
     row["passed"] = not row["wrong"] and not any(row["faults"].values()) and row["direct"]
 
@@ -330,6 +336,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("players", type=Path, nargs="+", help="要对照的 VideoPlayer，每轮依次运行")
+    parser.add_argument("--slint", action="store_true", help="传入的可执行文件均为 Rust Slint 播放器")
     parser.add_argument("--clips", choices=("plain", "bframes"), nargs="+", default=["plain", "bframes"])
     parser.add_argument("--key-seconds", type=int, choices=(1, 2), default=2, help="样片的关键帧间隔，单位为秒")
     parser.add_argument("--stride-frames", type=int, default=0, help="连续向前定位的帧间隔，0 表示随机定位")
@@ -346,6 +353,8 @@ if __name__ == "__main__":
                         help="当前用户不能打开 DRM 设备时改用 Xvfb，播放器启动命令须自行接入 NVIDIA OpenGL")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.slint and args.profile:
+        parser.error("--profile 需要 C++ 播放器")
     if not 0 <= args.stride_frames < FRAMES - 2 * FPS:
         parser.error("步长必须非负且小于可定位的帧数")
     if args.settle_ms < 0:

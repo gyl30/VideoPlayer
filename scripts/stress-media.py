@@ -24,19 +24,28 @@ child, wait, check, PLAYER = (bench[k] for k in ("child", "wait", "check", "PLAY
 def run(args):
     root = args.isolated
     configure_desktop(root, nvidia=args.nvidia)
-    env = os.environ | prepare(root, "cpp", args.hardware)
+    frontend = "slint" if args.slint else "cpp"
+    env = os.environ | prepare(root, frontend, args.hardware)
     env.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb")
     bus, screen = dbus.SessionBus(), display.Display()
-    service = bench["common"]["SERVICE"]
+    service = bench["common"]["SERVICE"] + ("_slint" if args.slint else "")
     with bench["window_manager"](root, nvidia=args.nvidia):
         sleep(.8)
-        with child(root / "player.log", args.cpp, *args.files, env=env) as app:
+        with child(root / "player.log", args.slint or args.cpp, *args.files, env=env) as app:
             win = bench["find_window"](screen, app.pid, WINDOW)
             wait(lambda: bus.name_has_owner(service))
             obj = bus.get_object(service, "/org/mpris/MediaPlayer2")
             player = dbus.Interface(obj, PLAYER)
             props = dbus.Interface(obj, dbus.PROPERTIES_IFACE)
             process = psutil.Process(app.pid)
+
+            def resources():
+                values = dict(rss_mib=round(process.memory_info().rss / 2**20, 1),
+                              threads=process.num_threads(), fds=process.num_fds())
+                if args.nvidia:
+                    memory = bench["graphics_memory"](app.pid)["memory"]
+                    values["vram_mib"] = int(memory.removesuffix(" MiB"))
+                return values
 
             def position():
                 return int(props.Get(PLAYER, "Position")) / 1e6
@@ -63,7 +72,7 @@ def run(args):
                 command_ms = round(1000 * (monotonic() - start), 1)
                 sample(index)
                 print(json.dumps(dict(switch=count + 1, index=index, command_ms=command_ms, ms=round(1000 * (monotonic() - start)),
-                                      rss_mib=round(process.memory_info().rss / 2**20, 1))), flush=True)
+                                      **resources())), flush=True)
 
             if args.seconds:
                 low, high = (float(props.Get(PLAYER, key)) for key in ("MinimumRate", "MaximumRate"))
@@ -84,8 +93,7 @@ def run(args):
                     previous = t
                     print(json.dumps(dict(requested_rate=args.rate, rate=expected,
                                           seconds=round(elapsed, 2), position=round(t, 3),
-                                          rss_mib=round(process.memory_info().rss / 2**20, 1),
-                                          threads=process.num_threads())), flush=True)
+                                          **resources())), flush=True)
             dbus.Interface(obj, bench["ROOT"]).Quit()
             check(app.wait(timeout=5) == 0, "退出失败")
 
@@ -93,7 +101,9 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
-    parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
+    frontend = parser.add_mutually_exclusive_group()
+    frontend.add_argument("--slint", type=Path, help="Rust Slint 可执行文件")
+    frontend.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
     parser.add_argument("--seconds", type=int, default=0)
     parser.add_argument("--switches", type=int, default=0)
     parser.add_argument("--rate", type=float, default=1)
