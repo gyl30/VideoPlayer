@@ -105,13 +105,16 @@ def graphics_memory(pid):
 def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow_up=False):
     name = row["name"]
     env = prepare(folder, name, row["hardware"])
+    command = [exe, clip]
+    if cpus := row.get("player_cpus"):
+        command = ["taskset", "-c", ",".join(map(str, cpus)), *command]
     full = (screen.screen().width_in_pixels, screen.screen().height_in_pixels)
     service = common["SERVICE"] + ("" if name == "cpp" else "_" + name)
     check(not bus.name_has_owner(service), f"{service} 已被占用")
     row["stage"] = "startup"
     sp.run(["xdotool", "mousemove", "1150", "40"], check=True, timeout=3)
     begin = monotonic()
-    with child(folder / "player.log", exe, clip, env=os.environ | env) as app:
+    with child(folder / "player.log", *command, env=os.environ | env) as app:
         win = find_window(screen, app.pid, WINDOW)
         wait(lambda: frame_id(win), lambda n: n is not None, interval=.003)
         row["startup_ms"] = round((monotonic() - begin) * 1000)
@@ -120,6 +123,8 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         player = dbus.Interface(obj, PLAYER)
         props = dbus.Interface(obj, dbus.PROPERTIES_IFACE)
         process = psutil.Process(app.pid)
+        if cpus:
+            check(set(process.cpu_affinity()) == set(cpus), "播放器实际 CPU 范围与请求不符")
 
         def cpu():
             return cpu_seconds(process)
@@ -143,7 +148,11 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
             sp.run(["xdotool", "key", "ctrl+i"], check=True, timeout=3)
             wait(lambda: info_visible(win))
         row["stage"] = "window"
-        row["window"] = playback(win, WINDOW, cpu)
+        seek_only = row.get("seek_only", False)
+        if seek_only:
+            wait(lambda: frame_id(win), lambda n: n is not None and n >= 30)
+        else:
+            row["window"] = playback(win, WINDOW, cpu)
         if row.get("media_info"):
             check(info_visible(win), "窗口播放期间媒体信息消失")
         tree = [process, *process.children(recursive=True)]
@@ -152,20 +161,22 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         if nvidia:
             row["stage"] = "graphics"
             row["nvidia"] = graphics_memory(app.pid)
-        row["full_size"] = full
-        row["stage"] = "fullscreen"
-        full_win = fullscreen(True)
+        if not seek_only:
+            row["full_size"] = full
+            row["stage"] = "fullscreen"
+            full_win = fullscreen(True)
 
-        def sample_memory(seconds):
-            row.setdefault("soak_rss_mib", []).append([seconds, round(process.memory_info().rss / 2**20, 1)])
+            def sample_memory(seconds):
+                row.setdefault("soak_rss_mib", []).append([seconds, round(process.memory_info().rss / 2**20, 1)])
 
-        row["full"] = playback(full_win, full, cpu, row["full_seconds"], soak + 10,
-                               sample_memory if soak else None)
-        if row.get("media_info"):
-            check(info_visible(full_win), "全屏播放期间媒体信息消失")
+            row["full"] = playback(full_win, full, cpu, row["full_seconds"], soak + 10,
+                                   sample_memory if soak else None)
+            if row.get("media_info"):
+                check(info_visible(full_win), "全屏播放期间媒体信息消失")
         player.Pause()
         state("Paused")
-        win = fullscreen(False)
+        if not seek_only:
+            win = fullscreen(False)
         if row.get("media_info"):
             row["stage"] = "close_info"
             wait(lambda: info_visible(win))
@@ -205,9 +216,10 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         row["seek_requests"] = log.count("demuxer seek requested")
         worker = next(line for line in log.splitlines() if "sdl audio backend process loop started" in line)
         row["paused_audio_switches"] = switches[int(worker.split()[2])]
-    for stage in ("window", "full"):
-        row["stage"] = stage
-        check(row[stage]["advanced"] > 0, f"{stage} 帧号未推进")
+    if not seek_only:
+        for stage in ("window", "full"):
+            row["stage"] = stage
+            check(row[stage]["advanced"] > 0, f"{stage} 帧号未推进")
     if soak:
         check(abs(row["full"]["advanced"] - soak * 60) < 60, "长时间全屏播放进度异常")
     del row["stage"]
@@ -319,7 +331,13 @@ def run(args):
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
                            codec=args.codec, key_seconds=key_seconds, video_mbps=video_mbps, detail=args.detail,
                            matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames,
-                           reuse_cache=args.reuse_cache, full_seconds=args.soak or args.full_sample)
+                           reuse_cache=args.reuse_cache)
+                if args.seek_only:
+                    row["seek_only"] = True
+                else:
+                    row["full_seconds"] = args.soak or args.full_sample
+                if args.player_cpus:
+                    row["player_cpus"] = args.player_cpus
                 if args.audio:
                     row["audio"] = True
                 if args.cpp_baseline or args.slint_baseline:
@@ -349,6 +367,7 @@ if __name__ == "__main__":
     sampling = parser.add_mutually_exclusive_group()
     sampling.add_argument("--full-sample", type=float, default=1.3, help="全屏采样秒数，保留跳转和拖动测试（1 至 5）")
     sampling.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
+    sampling.add_argument("--seek-only", action="store_true", help="窗口播放到第 30 帧后直接测定位，跳过连续播放和全屏采样")
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
     parser.add_argument("--audio", action="store_true", help="给逐帧样片加入 PCM 音轨，验证恢复播放")
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
@@ -360,11 +379,16 @@ if __name__ == "__main__":
     parser.add_argument("--b-frames", action="store_true", help="在 H.264 样片中加入连续三张 B 帧，包含参考和非参考帧")
     parser.add_argument("--media-info", action="store_true", help="在窗口和全屏播放时显示媒体信息，跳转前关闭")
     parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--player-cpus", type=int, nargs="+", help="仅限制播放器可用的逻辑 CPU 编号，需要 taskset")
     parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
     parser.add_argument("--reuse-cache", action="store_true", help="为驱动创建本次隔离会话共用的 XDG 缓存目录")
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.player_cpus and not set(args.player_cpus) <= os.sched_getaffinity(0):
+        parser.error("--player-cpus 必须是当前进程可用的 CPU 编号")
+    if args.seek_only and (args.output_4k or args.media_info):
+        parser.error("--seek-only 不执行全屏或媒体信息采样")
     if args.detail and args.media_info:
         parser.error("动态噪声会干扰媒体信息面板的文字检测")
     if args.b_frames and args.codec != "h264":

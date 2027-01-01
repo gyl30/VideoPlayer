@@ -282,9 +282,22 @@ python3 -B scripts/benchmark-frontends.py --players slint --slint-baseline /path
 
 `--matched-drag` 检查暂停定位到第 420 帧、拖动到第 300 帧。`--follow-up` 随后核对第 301 帧和续播一秒内的帧号。其中 `resume_ms` 从逐帧后的播放命令计时，直到窗口帧号推进。随后再暂停 320 至 400 毫秒，各轮错开 20 毫秒，按同一标准记录 `paused_resume_ms`。两次续播均通过 MPRIS 发起。
 
-暂停拖动时，符合条件的 H.264 硬解视频会按缩略图对应的整秒预读。连续停留 35 毫秒后才开始准备。松手时只允许从预读位置向前追赶半秒以内的目标，按实际时间戳和帧时长选帧。反向越过预读位置或预读超时后重新定位。取消拖动会释放待交接的解码任务。
+暂停拖动时，符合条件的 H.264 硬解视频会在同一秒区间内停留 35 毫秒后预读。往回拖时从当前区间的起点解码，往后拖时取最近的整秒。松手后只复用落点之前不到一秒的预读或恰好命中的预读，按实际时间戳和帧时长选帧。反向越过预读位置或预读超时后重新定位。取消拖动会释放待交接的解码任务。
+
+H.264 辅助预览会跳过比目标早 250 毫秒以上的非参考帧。没有显示时间戳的包照常解码。如果目标帧的起点早于完整解码区间，播放器重新从关键帧完整解码，避免变帧率视频中的长帧被误判。主解码器、普通播放和音频不使用这项优化。
 
 `prepared_seeks` 统计松手时接收预读任务的次数。`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
+
+Linux 上可以用 `--player-cpus` 和 `taskset` 只限制播放器及其子线程，脚本会核对实际 CPU 亲和性。先用 `lscpu -e=CPU,CORE,MAXMHZ` 确认本机可用的逻辑 CPU 编号。下面示例使用四个能效核。保存旧版可执行文件后，在仓库根目录运行。
+
+```sh
+python3 -B scripts/benchmark-frontends.py --players slint --bin-dir target/release \
+    --slint-baseline /path/to/old/player-slint --player-cpus 16 17 18 19 \
+    --hardware --nvidia --reuse-cache --seek-only --matched-drag --follow-up \
+    --key-seconds 6 --b-frames --detail --audio --rounds 5
+```
+
+`--seek-only` 在窗口读到第 30 帧或之后的画面时开始定位流程，仍核对暂停位置、目标画面、逐帧和续播。结果中没有连续播放的 `window`、`full` 或 `full_seconds`。去掉该选项可测试完整播放流程。两种结果分开统计，窗口帧号回退仍判为失败。
 
 单独检查 Slint 音画同步还需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
 
