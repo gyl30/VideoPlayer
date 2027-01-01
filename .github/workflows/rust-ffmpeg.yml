@@ -75,7 +75,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
-          rustup target add x86_64-pc-windows-gnu
-          export FFMPEG_DIR="$(cygpath -w "$MINGW_PREFIX")"
-          export LIBCLANG_PATH="$(cygpath -w "$MINGW_PREFIX/bin")"
-          bash scripts/test-rust-ffmpeg.sh --target x86_64-pc-windows-gnu
+          # ffmpeg-sys-next 用 HOST 编译并运行 check.c，宿主也必须使用 GNU 工具链。
+          channel=$(rustc --version | cut -d ' ' -f 2)
+          toolchain="$channel-x86_64-pc-windows-gnu"
+          rustup toolchain install "$toolchain" --profile minimal
+          export RUSTUP_TOOLCHAIN="$toolchain"
+          rustc -vV | grep 'host: x86_64-pc-windows-gnu'
+          FFMPEG_DIR=$(cygpath -w "$MINGW_PREFIX")
+          LIBCLANG_PATH=$(cygpath -w "$MINGW_PREFIX/bin")
+          export FFMPEG_DIR LIBCLANG_PATH
+          bash scripts/test-rust-ffmpeg.sh
