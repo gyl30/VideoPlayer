@@ -18,7 +18,7 @@ fn wait_for(p: &mut Player, check: impl Fn(&Player) -> bool) {
     }
 }
 const RED: &str = "color=red:s=160x90:r=15:d=8";
-fn fixture(path: &std::path::Path, source: &str) {
+pub(crate) fn fixture(path: &std::path::Path, source: &str) {
     let mut command = std::process::Command::new("ffmpeg");
     command.args([
         "-v",

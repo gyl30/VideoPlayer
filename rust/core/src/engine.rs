@@ -110,6 +110,10 @@ pub struct Session {
     last_update: Instant,
 }
 
+fn nanos(seconds: f64) -> u64 {
+    (seconds * 1e9).round() as u64
+}
+
 impl Session {
     pub fn open(
         path: PathBuf,
@@ -293,6 +297,14 @@ impl Session {
             target.clamp(0., i32::MAX as f64)
         }
     }
+    pub fn scrub(&mut self, fraction: Option<f64>, now: Instant) {
+        let target = fraction
+            .filter(|_| self.paused && !self.audio_only)
+            .map(|f| nanos(self.bounded_target(f * self.duration)));
+        if let Some(video) = &mut self.video {
+            video.scrub(target, nanos(self.position), now);
+        }
+    }
     pub fn request_seek(&mut self, target: f64, speed: f64) -> Result<()> {
         self.seek(target, speed)?;
         self.seek_started = Some(Instant::now());
@@ -335,7 +347,7 @@ impl Session {
         if !self.audio_only
             && let Some(video) = &mut self.video
         {
-            video.seek((t * 1e9).round() as u64, self.paused, previous)?;
+            video.seek(nanos(t), self.paused, previous)?;
         }
         self.shown_start = None;
         self.position = t;

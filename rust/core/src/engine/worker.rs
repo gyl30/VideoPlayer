@@ -71,7 +71,7 @@ pub(super) struct VideoQueue {
 }
 impl VideoQueue {
     pub fn new(mut video: Video, path: &Path, mut wake: Option<super::Wake>) -> Self {
-        let preview_source = PreviewSource::new(&video, path);
+        let preview_source = PreviewSource::new(&video, path, wake.clone());
         let (requests, rx) = channel::unbounded::<Request>();
         let (out, frames) = channel::bounded(CAPACITY);
         let thread = Thread::spawn(move || {
@@ -114,6 +114,11 @@ impl VideoQueue {
             eof: false,
         }
     }
+    pub fn scrub(&mut self, target: Option<u64>, position: u64, now: std::time::Instant) {
+        if let Some(source) = &mut self.preview_source {
+            source.scrub(target, position, now);
+        }
+    }
     pub fn seek(
         &mut self,
         ns: u64,
@@ -141,7 +146,7 @@ impl VideoQueue {
         self.requests
             .send((ns, tx))
             .map_err(|_| anyhow::anyhow!("视频解码线程已退出"))?;
-        if paused && let Some(source) = &self.preview_source {
+        if paused && let Some(source) = &mut self.preview_source {
             self.preview = source.start(ns, previous);
         }
         Ok(())

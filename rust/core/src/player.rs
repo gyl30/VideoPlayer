@@ -659,6 +659,7 @@ impl Player {
             self.seek(target);
         }
         if let Some(s) = &mut self.session {
+            s.scrub(self.interaction.scrub, now);
             self.dirty |= s.update_picture();
             if self.info && s.picture.is_some() && !self.opts.audio_only {
                 self.dirty |= s.refresh_statistics();
@@ -1182,7 +1183,7 @@ impl Drop for Player {
 
 #[cfg(test)]
 #[path = "playback_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "ui_tests.rs"]
