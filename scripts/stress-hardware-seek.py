@@ -21,6 +21,7 @@ from Xlib import X, XK, display
 from Xlib.ext import xtest
 
 from benchmark_decoder import prepare
+from benchmark_drag import measure_drag
 from benchmark_video import WINDOW, configure_desktop, fixture, frame_id, isolated_session
 
 bench = runpy.run_path(str(Path(__file__).with_name("benchmark-frontends.py")))
@@ -185,6 +186,15 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
 
         if args.keys:
             row["keys"] = measure_keys(screen, window, seek)
+        if args.drags:
+            row["drags"] = []
+            for _ in range(args.drags):
+                seek(7 * FPS)
+                await_frame(window, 7 * FPS, monotonic())
+                result = measure_drag(window, lambda: int(props.Get(PLAYER, "Position")),
+                                      lambda: bench["cpu_seconds"](process), matched=True, duration=.2)
+                row["drags"].append(result)
+                check(frame_id(window) == 5 * FPS, "拖动后未停在第五秒")
 
         # 包含单步和恢复播放，避免把出画后主解码器的追赶漏掉。
         cpu_start = bench["cpu_seconds"](process)
@@ -228,14 +238,15 @@ def measure(row, folder, exe, clip, bus, screen, memory, args):
                         player.Play()
                         previous = target + (args.stride_frames != 1)
                         initial = previous
-                        while previous <= target + 6:
+                        through = target + (FPS if args.slint else 6)
+                        while previous <= through:
                             value = frame_id(window)
                             check(value is not None and value >= previous, f"续播时帧号回退或消失 {previous} → {value}")
                             if previous == initial and value > initial:
                                 first_ms.append(round((monotonic() - start) * 1000, 2))
                             previous = value
                             check(monotonic() - start < 3, "恢复播放后画面未推进")
-                            if previous <= target + 6:
+                            if previous <= through:
                                 sleep(.003)
                         resume_ms.append(round((monotonic() - start) * 1000, 2))
                         row["resumes"] += 1
@@ -343,6 +354,7 @@ if __name__ == "__main__":
     parser.add_argument("--keys", action="store_true", help="先测快进快退和双向逐帧，样片延长至 21 秒")
     parser.add_argument("--audio", action="store_true", help="给帧号样片封装 PCM 音轨，覆盖有声续播")
     parser.add_argument("--profile", action="store_true", help="记录解码追赶、精确预览、显存等待和纹理上传耗时")
+    parser.add_argument("--drags", type=int, default=0, help="定位前反复用 200 毫秒从第七秒拖回第五秒")
     parser.add_argument("--seeks", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=1, help="对照轮数，偶数轮反转播放器顺序")
     parser.add_argument("--play", type=float, default=1.3, help="定位前连续播放并采样的秒数")
@@ -353,6 +365,8 @@ if __name__ == "__main__":
                         help="当前用户不能打开 DRM 设备时改用 Xvfb，播放器启动命令须自行接入 NVIDIA OpenGL")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.drags < 0 or (args.drags and args.keys):
+        parser.error("拖动次数不能为负数，拖动与按键使用不同长度的样片，需分开运行")
     if args.slint and args.profile:
         parser.error("--profile 需要 C++ 播放器")
     if not 0 <= args.stride_frames < FRAMES - 2 * FPS:

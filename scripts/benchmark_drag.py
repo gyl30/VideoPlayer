@@ -7,7 +7,7 @@ from Xlib.ext import xtest
 from benchmark_video import WINDOW, frame_id
 
 
-def measure_drag(window, position, cpu, *, matched=False):
+def measure_drag(window, position, cpu, *, matched=False, duration=1.):
     box = window.get_geometry()
     origin = box.root.translate_coords(window, 0, 0)
     before = position()
@@ -34,7 +34,7 @@ def measure_drag(window, position, cpu, *, matched=False):
     window.display.flush()
     try:
         for i in range(1, moves + 1):
-            sleep(max(0, started + i / moves - monotonic()))
+            sleep(max(0, started + duration * i / moves - monotonic()))
             move((7 + (seconds - 7) * i / moves) / 10)
         sleep(.05)
         during = position()

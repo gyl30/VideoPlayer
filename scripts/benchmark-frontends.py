@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import runpy
+from statistics import median
 import subprocess as sp
 import sys
 import xml.etree.ElementTree as ET
@@ -292,6 +293,20 @@ def window_manager(root, *, nvidia):
     return child(root / "wm.log", "compiz", "--sm-disable", "core", *plugins, "place")
 
 
+def check_drag_budget(trials, percent):
+    """只比较同一批次完整正式轮的中位数。调用方负责在采样失败时跳过比较。"""
+    passed = True
+    for metric in ("drag_frame_ms", "drag_cpu_ms"):
+        baseline = median(row[metric] for row in trials["baseline"])
+        candidate = median(row[metric] for row in trials["candidate"])
+        limit = baseline * (100 + percent) / 100
+        ok = candidate <= limit
+        print(f"{metric} 中位数 {baseline:.2f} → {candidate:.2f} ms，上限 {limit:.2f} ms，"
+              f"{'通过' if ok else '超限'}", file=sys.stderr)
+        passed &= ok
+    return passed
+
+
 def run(args):
     root = args.isolated
     configure_desktop(root, nvidia=args.nvidia)
@@ -314,6 +329,7 @@ def run(args):
               "未能创建 3840×2160 输出")
     order = random.Random(487)
     failed = False
+    trials = {"baseline": [], "candidate": []}
     with window_manager(root, nvidia=args.nvidia):
         sleep(.8)
         for i in range(0, args.rounds + 1):
@@ -350,10 +366,14 @@ def run(args):
                     if "variant" in row and args.hardware and row["decoder"].endswith(":software"):
                         row["stage"] = "decoder"
                         raise RuntimeError("硬解对照中出现软件解码，本轮不可用于硬解比较")
+                    if args.max_drag_regression_pct is not None and i > 0:
+                        trials[variant].append(row)
                 except Exception as error:
                     row["error"] = str(error)
                     failed = True
                 print(json.dumps(row, ensure_ascii=False), flush=True)
+    if args.max_drag_regression_pct is not None and not failed:
+        failed = not check_drag_budget(trials, args.max_drag_regression_pct)
     return int(failed)
 
 
@@ -382,9 +402,16 @@ if __name__ == "__main__":
     parser.add_argument("--player-cpus", type=int, nargs="+", help="仅限制播放器可用的逻辑 CPU 编号，需要 taskset")
     parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
     parser.add_argument("--reuse-cache", action="store_true", help="为驱动创建本次隔离会话共用的 XDG 缓存目录")
+    parser.add_argument("--max-drag-regression-pct", type=int, metavar="PCT",
+                        help="相对基线允许的松手出画和拖动 CPU 时间中位数增幅，至少测五对")
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.max_drag_regression_pct is not None:
+        if not (args.slint_baseline or args.cpp_baseline) or not args.matched_drag or args.soak:
+            parser.error("拖动回归检查需要基线和 --matched-drag，不能与 --soak 同用")
+        if args.rounds < 5 or args.max_drag_regression_pct < 0:
+            parser.error("拖动回归检查至少需要五对，允许增幅不能为负数")
     if args.player_cpus and not set(args.player_cpus) <= os.sched_getaffinity(0):
         parser.error("--player-cpus 必须是当前进程可用的 CPU 编号")
     if args.seek_only and (args.output_4k or args.media_info):
