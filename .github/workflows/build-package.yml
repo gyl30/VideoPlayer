@@ -71,6 +71,36 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Check ELF hardening
+        run: bash scripts/ci/check-hardening.sh build/VideoPlayer
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang ninja-build ffmpeg qt6-base-dev libqt6opengl6-dev \
+            qt6-svg-dev libass-dev libsdl2-dev libavformat-dev libavcodec-dev \
+            libavutil-dev libavfilter-dev libswresample-dev libswscale-dev
+      - name: Check playback with ASan and UBSan
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          cmake -S . -B address -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON -DENABLE_UBSAN=ON
+          cmake --build address --target player_tests -j2
+          ctest --test-dir address -R '^player_tests$' --output-on-failure
+      - name: Check queue synchronization with TSan
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          cmake -S . -B thread -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Debug -DENABLE_TSAN=ON
+          cmake --build thread --target queue_abort_test -j2
+          ctest --test-dir thread -R '^queue_abort_test$' --output-on-failure
+
   build-linux-musl:
     name: Linux musl / ${{ matrix.arch }} / ${{ matrix.compiler }}
     runs-on: ${{ matrix.runner }}
@@ -131,6 +161,7 @@ jobs:
                 ffmpeg-dev
               cmake -S . -B build-musl -G Ninja -DCMAKE_BUILD_TYPE=Release
               cmake --build build-musl --config Release
+              bash scripts/ci/check-hardening.sh build-musl/VideoPlayer
             '
 
   package-linux:
@@ -195,6 +226,7 @@ jobs:
               fi
               cmake -S . -B build-package -DCMAKE_BUILD_TYPE=Release
               cmake --build build-package -j2
+              bash scripts/ci/check-hardening.sh build-package/VideoPlayer
               ctest --test-dir build-package --output-on-failure
               bash scripts/ci/package-linux.sh build-package dist
             '
@@ -231,15 +263,20 @@ jobs:
 
       - name: Configure
         run: |
-          export PATH="$(brew --prefix qt)/bin:${PATH}"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+          qt_prefix=$(brew --prefix qt)
+          export PATH="$qt_prefix/bin:${PATH}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt_prefix"
 
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Check Mach-O hardening
+        run: bash scripts/ci/check-hardening.sh build/VideoPlayer.app/Contents/MacOS/VideoPlayer
+
       - name: Package
         run: |
-          export PATH="$(brew --prefix qt)/bin:${PATH}"
+          qt_prefix=$(brew --prefix qt)
+          export PATH="$qt_prefix/bin:${PATH}"
           bash scripts/ci/package-macos.sh build dist
 
       - name: Upload artifact
@@ -291,6 +328,10 @@ jobs:
       - name: Build
         shell: msys2 {0}
         run: cmake --build build --config Release
+
+      - name: Check PE hardening
+        shell: msys2 {0}
+        run: bash scripts/ci/check-hardening.sh build/VideoPlayer.exe
 
       - name: Package
         shell: msys2 {0}

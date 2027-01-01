@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths: &media-paths
-      - rust/ffmpeg/**
+      - rust/**
+      - scripts/ci/check-hardening.sh
       - scripts/test-rust-ffmpeg.sh
       - Cargo.toml
       - Cargo.lock
@@ -18,6 +19,24 @@ permissions:
   contents: read
 
 jobs:
+  slint-hardening:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Slint and media dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libffmpeg-nvenc-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libavfilter-dev \
+            libsdl2-dev libass-dev libcairo2-dev libpango1.0-dev libx11-xcb-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-x11-dev libwayland-dev \
+            libfontconfig1-dev libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev
+      - name: Check Slint and the native CUDA bridge
+        run: |
+          cargo build --release --locked -p player-slint
+          bash scripts/ci/check-hardening.sh target/release/player-slint
+          nm target/release/player-slint | grep -E ' T vp_cuda_upload$'
+
   media:
     name: FFmpeg / ${{ matrix.os }}
     strategy:
