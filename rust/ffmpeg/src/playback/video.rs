@@ -322,6 +322,10 @@ impl Video {
         })
     }
 
+    pub fn device_output(&self) -> bool {
+        self.direct.load(Ordering::Relaxed)
+    }
+
     pub fn seek(&mut self, ns: u64) -> Result<()> {
         self.reader.seek(ns)?;
         self.pending = None;
@@ -363,7 +367,7 @@ impl Video {
                     self.pending = self.decode()?;
                     continue;
                 }
-                let data = if self.direct.load(Ordering::Relaxed)
+                let data = if self.device_output()
                     && texture::supported(&frame)
                     && !frame.is_interlaced()
                     && super::hdr::ToneMap::new(&frame).is_none()

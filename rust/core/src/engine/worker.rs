@@ -34,9 +34,11 @@ impl Drop for Thread {
         }
     }
 }
-const CAPACITY: usize = 3;
+const HOST_CAPACITY: usize = 3;
+// 跳转时旧画面可能仍持有整个 CUDA 解码池，新池需要同时分配。
+const DEVICE_CAPACITY: usize = 1;
 // 队列之外，发送端、next、当前画面、渲染器和截图任务可分别持有一个设备帧。
-pub(super) const RETAINED_FRAMES: usize = CAPACITY + 5;
+pub(super) const RETAINED_FRAMES: usize = DEVICE_CAPACITY + 5;
 type Frame = Result<Timed<Picture>, String>;
 type Request = (u64, Sender<Frame>);
 
@@ -73,7 +75,12 @@ impl VideoQueue {
     pub fn new(mut video: Video, path: &Path, mut wake: Option<super::Wake>) -> Self {
         let preview_source = PreviewSource::new(&video, path, wake.clone());
         let (requests, rx) = channel::unbounded::<Request>();
-        let (out, frames) = channel::bounded(CAPACITY);
+        let capacity = if video.device_output() {
+            DEVICE_CAPACITY
+        } else {
+            HOST_CAPACITY
+        };
+        let (out, frames) = channel::bounded(capacity);
         let thread = Thread::spawn(move || {
             let mut tx = out;
             loop {
@@ -138,7 +145,7 @@ impl VideoQueue {
             }
             self.next = None;
         }
-        let (tx, rx) = channel::bounded(CAPACITY);
+        let (tx, rx) = channel::bounded(self.capacity());
         self.preview = None;
         self.frames = rx;
         self.next = None;
@@ -155,8 +162,11 @@ impl VideoQueue {
         self.preview.as_ref().is_some_and(|p| p.through.is_some())
     }
 
+    fn capacity(&self) -> usize {
+        self.frames.capacity().expect("视频队列必须有界")
+    }
     pub fn usage(&self) -> (u32, u32) {
-        (self.frames.len() as u32, CAPACITY as u32)
+        (self.frames.len() as u32, self.capacity() as u32)
     }
     pub fn fill(&mut self, allow_preview: bool) -> Result<(), String> {
         while self.next.is_none() && !self.eof {
