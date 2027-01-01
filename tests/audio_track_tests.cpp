@@ -329,17 +329,27 @@ void audio_track_tests::single_track_disables_menu()
 void audio_track_tests::delay_moves_sound_data()
 {
     QTest::addColumn<double>("delay");
+    QTest::addColumn<int>("fps");
     for (const double delay : {-2.0, -0.5, 0.5, 2.0})
     {
-        QTest::newRow(qPrintable(QString::number(delay))) << delay;
+        QTest::newRow(qPrintable(QString::number(delay))) << delay << 60;
     }
+    QTest::newRow("提前两秒，视频包超过默认队列") << -2.0 << 90;
 }
 
 void audio_track_tests::delay_moves_sound()
 {
     QFETCH(double, delay);
+    QFETCH(int, fps);
+    QString input = path("rising.mkv");
+    if (fps != 60)
+    {
+        const QString converted = path("fast.mkv");
+        media_fixture::run_ffmpeg({"-i", input, "-vf", QString("fps=%1").arg(fps), "-c:v", "mpeg4", "-g", "120", "-c:a", "copy", converted});
+        input = converted;
+    }
     playback_session session;
-    QVERIFY(session.open(path("rising.mkv").toStdString(), {false, 1.0, 100}));
+    QVERIFY(session.open(input.toStdString(), {false, 1.0, 100}));
     int frames = 0;
     connect(&session, &playback_session::frame_ready, [&frames]() { ++frames; });
     QTRY_VERIFY(session.position() > 0.3);
@@ -355,7 +365,7 @@ void audio_track_tests::delay_moves_sound()
     QTest::qWait(2000);
     const double elapsed = static_cast<double>(timer.elapsed()) / 1000.0;
     QVERIFY2(std::abs(session.position() - start - elapsed) < 0.15, qPrintable(QString::number(session.position() - start)));
-    QVERIFY2(frames > 60 * elapsed * 0.9, qPrintable(QString::number(frames)));
+    QVERIFY2(frames > fps * elapsed * 0.9, qPrintable(QString::number(frames)));
     const double expected = rising_frequency(session.position() - 0.1 - delay);
     QVERIFY2(std::abs(heard_frequency() - expected) < 40.0, qPrintable(QString("%1 %2").arg(heard_frequency()).arg(expected)));
 

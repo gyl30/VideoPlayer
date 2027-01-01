@@ -114,11 +114,7 @@ class playback_session : public QObject
         audio_sync_ = audio_sync::reload;
     }
     // 声音相对画面推后的秒数，负数为提前，同样在跳转后生效。
-    void set_audio_delay(double seconds)
-    {
-        demuxer_.set_audio_delay(seconds);
-        audio_sync_ = audio_sync::reload;
-    }
+    void set_audio_delay(double seconds);
 
    signals:
     void frame_ready(std::shared_ptr<media_frame> frame);
@@ -136,8 +132,9 @@ class playback_session : public QObject
     void deliver_video_frame();
 
    private:
+    static constexpr size_t k_video_packets = 100;
     safe_queue<std::shared_ptr<media_packet>> video_packets_{
-        100, 16 * 1024 * 1024, [](const auto &packet) -> size_t { return packet && packet->raw() ? std::max(0, packet->raw()->size) : 0; }};
+        k_video_packets, 16 * 1024 * 1024, [](const auto &packet) -> size_t { return packet && packet->raw() ? std::max(0, packet->raw()->size) : 0; }};
     safe_queue<std::shared_ptr<media_packet>> audio_packets_{100};
     safe_queue<std::shared_ptr<media_frame>> video_frames_{16, video_budget::host_bytes, video_budget::host_size};
     std::shared_ptr<media_frame> pending_video_frame_;

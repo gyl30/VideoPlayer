@@ -1,5 +1,6 @@
 #include <QFileInfo>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include "log.h"
 #include "media_files.h"
@@ -511,6 +512,17 @@ std::optional<double> playback_session::previous_frame_position() const
     // 至少退后一个时间单位，否则取整后仍会落在当前画面。
     const double margin = std::max(0.002, av_q2d(demuxer_.time_base(demuxer_.video_index())));
     return std::max(0.0, *start - margin);
+}
+
+void playback_session::set_audio_delay(double seconds)
+{
+    // 声音提前时，解复用器要先越过相应的视频包才能读到所需音频。队列仍受字节上限约束。
+    const auto rate = demuxer_.frame_rate(demuxer_.video_index());
+    const double fps = rate.num > 0 && rate.den > 0 ? std::min(240.0, av_q2d(rate)) : 60.0;
+    const double lead = seconds < 0.0 ? std::min(-seconds, 2.0) : 0.0;
+    video_packets_.set_capacity(k_video_packets + static_cast<size_t>(std::ceil(lead * fps)));
+    demuxer_.set_audio_delay(seconds);
+    audio_sync_ = audio_sync::reload;
 }
 
 void playback_session::prepare_preview(double target)
