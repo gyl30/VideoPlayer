@@ -91,7 +91,15 @@ pub fn read(
         None
     };
     ctx.set_packet_time_base(src.time_base);
-    let mut decoder = ctx.subtitle()?;
+    // libavcodec 58 默认输出含起止时间的 Dialogue 行，libass 的块接口单独接收时间。
+    let mut decoder = if ffmpeg_next::codec::version() >> 16 < 59 {
+        let codec = ffmpeg_next::decoder::find(ctx.id()).ok_or(Error::DecoderNotFound)?;
+        let mut options = ffmpeg_next::Dictionary::new();
+        options.set("sub_text_format", "ass");
+        ctx.open_as_with(codec, options)?.subtitle()?
+    } else {
+        ctx.subtitle()?
+    };
     while !stop.load(Ordering::Relaxed) {
         let mut packet = Packet::empty();
         match packet.read(&mut src.input) {

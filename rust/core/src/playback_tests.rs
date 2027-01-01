@@ -72,10 +72,20 @@ pub(crate) fn fixture(path: &std::path::Path, source: &str) {
                 "preview" => {
                     command.arg(blink(15, 8));
                 }
-                "variable" => {
+                "tracks" => {
+                    let captions = path.with_file_name("source.srt");
+                    std::fs::write(&captions, "1\n00:00:00,000 --> 00:00:07,000\nCAPTION\n")
+                        .unwrap();
                     command
-                        .arg(format!("{},select='lt(mod(n,4),2)'", blink(10, 12)))
-                        .args(["-vsync", "vfr"]);
+                        .arg(RED)
+                        .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=8"])
+                        .arg("-i")
+                        .arg(captions)
+                        .args(["-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s"])
+                        .args(["-c:a:0", "pcm_s16le", "-c:a:1", "flac", "-c:s", "ass"]);
+                }
+                "variable" => {
+                    command.arg(format!("{},select='lt(mod(n,4),2)'", blink(10, 12)));
                 }
                 "av" | "repeat" => {
                     command
@@ -596,6 +606,50 @@ fn audio_has_no_fullscreen_and_can_change_tracks() {
     assert_eq!(p.state().rate, "1.25x")
 }
 
+fn captions_on_red(p: &Player) -> bool {
+    p.session
+        .as_ref()
+        .and_then(|s| s.picture.as_ref())
+        .is_some_and(|picture| {
+            picture
+                .bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[0] > 100 && px[1] > 100)
+        })
+}
+
+#[test]
+fn track_changes_survive_paused_seeks_and_rate_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tracks.mkv");
+    fixture(&path, "tracks");
+    let mut p = Player::create("tracks", dir.path().into(), vec![path]);
+    wait_for(&mut p, |p| p.times().0 > 0.);
+    p.dispatch(Action::Pause);
+    wait_for(&mut p, captions_on_red);
+    for (track, rate, t) in [(1, 1.5, 4.), (0, 0.5, 1.), (1, 2., 3.)] {
+        p.show(Panel::Audio);
+        p.pick(p.rows()[track].choice.clone());
+        p.dispatch(Action::Subtitles);
+        p.change_rate(rate);
+        p.seek(t);
+        wait_for(&mut p, |p| {
+            p.session.as_ref().unwrap().shown_start == Some(t)
+        });
+        assert!(!captions_on_red(&p));
+        p.dispatch(Action::Subtitles);
+        wait_for(&mut p, captions_on_red);
+        assert!(p.state().paused);
+        assert_eq!(p.session.as_ref().unwrap().selected("audio"), track as i32);
+        assert_eq!(p.times().0, t);
+        assert_eq!(p.lib.rate(), rate);
+    }
+    p.dispatch(Action::Toggle);
+    wait_for(&mut p, |p| p.times().0 > 3.2);
+}
+
 #[test]
 fn speed_resets_on_restart_without_affecting_other_settings() {
     let dir = tempfile::tempdir().unwrap();
@@ -645,14 +699,7 @@ fn external_subtitles_are_composited() {
     .unwrap();
     let mut p = Player::create("test_sub", tmp.path().to_owned(), vec![a]);
     wait_for(&mut p, |p| p.state.progress > 0.02 && p.has_video());
-    let pic = p.session.as_ref().unwrap().picture.as_ref().unwrap();
-    assert!(
-        pic.bgra
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|px| px[0] > 100 && px[1] > 100)
-    );
+    assert!(captions_on_red(&p));
     let capture = p.session.as_ref().unwrap().capture().unwrap();
     let media = capture.media.clone();
     let moved = tmp.path().join("moved.webm");
@@ -1556,27 +1603,14 @@ fn subtitle_language_preference_and_hidden_restart() {
     drop(p);
     let mut p = open();
     wait_for(&mut p, |p| p.has_video() && p.state.progress > 0.02);
-    let text_visible = |p: &Player| {
-        p.session
-            .as_ref()
-            .and_then(|s| s.picture.as_ref())
-            .is_some_and(|picture| {
-                picture
-                    .bgra
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|px| px[0] > 100 && px[1] > 100)
-            })
-    };
-    assert!(!text_visible(&p));
+    assert!(!captions_on_red(&p));
     p.dispatch(Action::Subtitles);
-    wait_for(&mut p, text_visible);
+    wait_for(&mut p, captions_on_red);
     p.dispatch(Action::Pause);
     let broken = dir.path().join("broken.srt");
     std::fs::write(&broken, "bad").unwrap();
     p.dispatch(Action::Files(vec![broken]));
-    assert!(p.state.paused && text_visible(&p));
+    assert!(p.state.paused && captions_on_red(&p));
     assert!(p.hint.as_ref().unwrap().0.contains("字幕载入失败"));
 }
 
