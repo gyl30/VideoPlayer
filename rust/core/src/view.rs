@@ -659,7 +659,7 @@ impl Canvas {
             } else {
                 let hint = if p.opts.audio_only && s.has_video() {
                     "仅音频模式，画面已隐藏"
-                } else if s.ready {
+                } else if s.ready && !s.has_video() {
                     "音频文件"
                 } else {
                     "正在打开…"

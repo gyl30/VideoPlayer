@@ -194,6 +194,7 @@ slint::slint! {
 
         always-on-top: top;
         callback preview-ready();
+        callback wake-player();
         callback send(int);
         callback seek(float);
         callback set-volume(int);
@@ -377,6 +378,12 @@ fn run(output: Rc<video::VideoOutput>, prefer_gl: bool) -> Result<(), slint::Pla
         slint::CloseRequestResponse::KeepWindowShown
     });
     let timer = Rc::new(Timer::default());
+    let wake = timer.clone();
+    viewer.on_wake_player(move || {
+        if wake.interval() > Duration::from_millis(1) {
+            wake.set_interval(Duration::from_millis(1));
+        }
+    });
     let clock = Rc::downgrade(&timer);
     let weak = viewer.as_weak();
     let mut previous = player_core::State::default();

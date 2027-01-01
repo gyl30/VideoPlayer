@@ -58,10 +58,13 @@ impl Picture {
     }
 }
 
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 pub struct Options {
     pub audio_only: bool,
     pub yuv: bool,
+    pub wake: Option<Wake>,
     pub sub_delay: i32,
     pub audio_delay: i32,
 }
@@ -86,6 +89,7 @@ pub struct Session {
     original: Option<Arc<Picture>>,
     media: Media,
     opening: Option<mpsc::Receiver<Result<Playback, player_ffmpeg::Error>>>,
+    first_frame_wake: Option<Wake>,
     _cancel: worker::Cancel,
     _probe: worker::Thread,
     video: Option<worker::VideoQueue>,
@@ -130,9 +134,14 @@ impl Session {
         let file = path.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let retained = if opts.yuv { worker::RETAINED_FRAMES } else { 0 };
+        let wake = opts.wake.clone();
         let probe = worker::Thread::spawn(move || {
             let playback = Playback::open_with_textures(&file, stop, hardware, retained);
-            let _ = tx.send(playback);
+            if tx.send(playback).is_ok()
+                && let Some(wake) = wake
+            {
+                wake();
+            }
         });
         let mut s = Self {
             details: details::Details {
@@ -152,6 +161,7 @@ impl Session {
             original: None,
             media: Media::default(),
             opening: Some(rx),
+            first_frame_wake: opts.wake.clone(),
             _cancel: cancel,
             _probe: probe,
             video: None,
@@ -222,7 +232,11 @@ impl Session {
                     if v.hardware { "hardware" } else { "software" }
                 );
             }
-            self.video = Some(worker::VideoQueue::new(v, &self.path));
+            self.video = Some(worker::VideoQueue::new(
+                v,
+                &self.path,
+                self.first_frame_wake.take(),
+            ));
         }
     }
     pub fn change_subtitle(&mut self, sub: Option<ExternalSubtitle>, lib: &Library) {

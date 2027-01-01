@@ -130,6 +130,7 @@ pub enum Request {
 #[derive(Clone)]
 struct Remote {
     tx: SyncSender<Request>,
+    wake: Option<crate::engine::Wake>,
     snapshot: Arc<Mutex<(Snapshot, i64)>>,
 }
 impl Remote {
@@ -142,7 +143,13 @@ impl Remote {
                 zbus::fdo::Error::LimitsExceeded("播放命令队列已满".into())
             }
             mpsc::TrySendError::Disconnected(_) => zbus::fdo::Error::Failed("播放器已关闭".into()),
-        })
+        })?;
+        if let Some(wake) = &self.wake
+            && self.snapshot.lock().unwrap().0.paused
+        {
+            wake();
+        }
+        Ok(())
     }
     fn command(&self, a: Action) -> zbus::fdo::Result<()> {
         self.send(Request::Action(a))
@@ -349,10 +356,11 @@ pub struct Service {
     requests: Receiver<Request>,
 }
 impl Service {
-    pub fn new(id: &str) -> zbus::Result<Self> {
+    pub fn new(id: &str, wake: Option<crate::engine::Wake>) -> zbus::Result<Self> {
         let (tx, requests) = mpsc::sync_channel(64);
         let remote = Remote {
             tx,
+            wake,
             snapshot: Arc::default(),
         };
         let desktop_entry = format!("player-{id}");

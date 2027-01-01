@@ -120,10 +120,11 @@ impl VideoOutput {
                 eprintln!("渲染回调不可用，使用软件合成：{error}");
             }
             self.mode.set(Mode::Canvas);
-            Player::new("slint")
-        } else {
-            Player::new_with_yuv("slint")
         }
+        let weak = ui.as_weak();
+        Player::with_wakeup("slint", self.mode.get() == Mode::Texture, move || {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_wake_player());
+        })
     }
 
     pub fn update(&self, ui: &Viewer, player: &mut Player) {

@@ -91,6 +91,21 @@ impl Player {
         )
     }
 
+    pub fn with_wakeup(
+        id: &'static str,
+        yuv: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::from_args(
+            id,
+            Options {
+                yuv,
+                wake: Some(std::sync::Arc::new(wake)),
+                ..Default::default()
+            },
+        )
+    }
+
     fn from_args(id: &'static str, opts: Options) -> Self {
         let dir = directories::ProjectDirs::from("org", "gyl30", &format!("VideoPlayer-{id}"))
             .expect("无法确定配置目录")
@@ -109,7 +124,7 @@ impl Player {
         Self::with_options(id, dir, paths, Options::default())
     }
     fn with_options(id: &str, dir: PathBuf, paths: Vec<PathBuf>, opts: Options) -> Self {
-        let desktop = Desktop::new(id, &dir, &paths);
+        let desktop = Desktop::new(id, &dir, &paths, opts.wake.clone());
         let lib = Library::load(&dir);
         let mut p = Self {
             state: State {

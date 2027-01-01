@@ -312,6 +312,35 @@ fn muted_volume_steps_from_silence_and_persists_while_idle() {
 }
 
 #[test]
+fn first_picture_arrives_without_periodic_polling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("first.webm");
+    fixture(&video, RED);
+    let (tx, rx) = mpsc::channel();
+    let mut player = Player::with_options(
+        "first",
+        tmp.path().into(),
+        vec![video],
+        Options {
+            wake: Some(std::sync::Arc::new(move || {
+                let _ = tx.send(());
+            })),
+            ..Default::default()
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !player.state().video {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        player.tick();
+    }
+    assert!(player.state().can_seek);
+    let frame = player.frame().unwrap();
+    let center = (frame.height / 2 * frame.width + frame.width / 2) as usize * 4;
+    assert!(frame.rgba[center] > 210 && frame.rgba[center + 2] < 40);
+}
+
+#[test]
 fn refresh_tracks_video_rate_and_paused_scrubbing() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("60fps.webm");

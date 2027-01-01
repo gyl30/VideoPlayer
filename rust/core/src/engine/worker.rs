@@ -70,7 +70,7 @@ pub(super) struct VideoQueue {
     _thread: Thread,
 }
 impl VideoQueue {
-    pub fn new(mut video: Video, path: &Path) -> Self {
+    pub fn new(mut video: Video, path: &Path, mut wake: Option<super::Wake>) -> Self {
         let preview_source = PreviewSource::new(&video, path);
         let (requests, rx) = channel::unbounded::<Request>();
         let (out, frames) = channel::bounded(CAPACITY);
@@ -81,6 +81,9 @@ impl VideoQueue {
                 match item {
                     Ok(Some(frame)) => {
                         if tx.send(Ok(frame)).is_ok() {
+                            if let Some(wake) = wake.take() {
+                                wake();
+                            }
                             continue;
                         }
                     }

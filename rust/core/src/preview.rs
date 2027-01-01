@@ -1,5 +1,5 @@
 use crate::{
-    engine::{Picture, Pixels},
+    engine::{Picture, Pixels, Wake},
     view,
 };
 use std::{
@@ -17,8 +17,6 @@ enum WorkerState {
     Decoding(u64),
     IdleSince(Instant),
 }
-
-type Wake = Arc<dyn Fn() + Send + Sync>;
 
 struct Worker {
     request: SyncSender<u64>,

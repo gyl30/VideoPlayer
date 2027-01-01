@@ -88,7 +88,12 @@ impl Desktop {
         self.appearance = Some(appearance::Appearance::subscribe());
     }
 
-    pub fn new(_id: &str, dir: &Path, paths: &[PathBuf]) -> Self {
+    pub fn new(
+        _id: &str,
+        dir: &Path,
+        paths: &[PathBuf],
+        _wake: Option<crate::engine::Wake>,
+    ) -> Self {
         // 转发进程必须先退出，不能接管已运行窗口的总线名。
         #[cfg(any(unix, windows))]
         let instance = Instance::acquire(dir, paths).unwrap_or_else(|e| {
@@ -107,7 +112,7 @@ impl Desktop {
             #[cfg(target_os = "linux")]
             tracker: None,
             #[cfg(target_os = "linux")]
-            service: crate::mpris::Service::new(_id).ok(),
+            service: crate::mpris::Service::new(_id, _wake).ok(),
         }
     }
     #[cfg(any(unix, windows))]
