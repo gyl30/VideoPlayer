@@ -35,7 +35,9 @@ struct Prepared {
 
 impl Prepared {
     fn covers(&self, target: u64) -> bool {
-        (self.start..=self.start + SECOND / 2).contains(&target)
+        target
+            .checked_sub(self.start)
+            .is_some_and(|delta| delta < SECOND)
     }
 }
 
@@ -67,7 +69,9 @@ impl PreviewSource {
             self.scrub = None;
             return;
         };
-        let second = (ns + SECOND / 2) / SECOND;
+        // 往回拖时，只有不晚于落点的预读才能复用。越过整秒就准备前一秒。
+        let bias = if ns < position { 0 } else { SECOND / 2 };
+        let second = (ns + bias) / SECOND;
         let mut scrub = self
             .scrub
             .take()
@@ -83,12 +87,9 @@ impl PreviewSource {
             scrub.last = ns;
             scrub.moved = now;
         }
-        // 移动时预读缩略图对应的整秒。精调时从实际落点开始，避免用整秒替代小数秒。
         let start = if now.duration_since(scrub.moved) >= DELAY {
             Some(ns)
-        } else if now.duration_since(scrub.since) >= DELAY
-            && second != (position + SECOND / 2) / SECOND
-        {
+        } else if now.duration_since(scrub.since) >= DELAY && second != (position + bias) / SECOND {
             Some(second * SECOND)
         } else {
             None
@@ -225,14 +226,17 @@ mod tests {
             })),
         };
         let mut start = Instant::now();
-        for (release, expected) in [
-            (None, 0),
-            (Some(1_230_000_000), 12),
-            (Some(999_999_999), 9),
-            (Some(SECOND), 10),
+        for (position, from, release, expected) in [
+            (0, 1_200_000_000, None, 0),
+            (0, 1_200_000_000, Some(1_230_000_000), 12),
+            (0, 1_200_000_000, Some(999_999_999), 9),
+            (0, 1_200_000_000, Some(SECOND), 10),
+            (2 * SECOND, 1_990_000_000, Some(1_850_000_000), 18),
+            (2 * SECOND, 1_990_000_000, Some(SECOND), 10),
+            (2 * SECOND, 1_990_000_000, Some(999_999_999), 9),
         ] {
-            source.scrub(Some(1_200_000_000), 0, start);
-            source.scrub(Some(1_100_000_000), 0, start + DELAY);
+            source.scrub(Some(from), position, start);
+            source.scrub(Some(from - 100_000_000), position, start + DELAY);
             assert!(ready.is_empty());
             start += DELAY * 2;
             if let Some(target) = release {
