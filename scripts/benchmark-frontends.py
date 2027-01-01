@@ -155,7 +155,7 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         row["full_size"] = full
         row["stage"] = "fullscreen"
         full_win = fullscreen(True)
-        row["full"] = playback(full_win, full, cpu, soak or 1.3, soak + 10)
+        row["full"] = playback(full_win, full, cpu, row["full_seconds"], soak + 10)
         if row.get("media_info"):
             check(info_visible(full_win), "全屏播放期间媒体信息消失")
         player.Pause()
@@ -302,7 +302,7 @@ def run(args):
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
                            matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames,
-                           reuse_cache=args.reuse_cache)
+                           reuse_cache=args.reuse_cache, full_seconds=args.soak or args.full_sample)
                 if args.audio:
                     row["audio"] = True
                 if args.cpp_baseline or args.slint_baseline:
@@ -329,7 +329,9 @@ if __name__ == "__main__":
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
     parser.add_argument("--cpp-baseline", type=Path, help="每轮先运行此 C++ 基线，再运行 --cpp")
     parser.add_argument("--slint-baseline", type=Path, help="与当前 Slint 逐轮交换运行顺序，比较同一段视频")
-    parser.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
+    sampling = parser.add_mutually_exclusive_group()
+    sampling.add_argument("--full-sample", type=float, default=1.3, help="全屏采样秒数，保留跳转和拖动测试（1 至 5）")
+    sampling.add_argument("--soak", type=int, default=0, help="延长全屏采样至指定秒数，跳过拖动测试")
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
     parser.add_argument("--audio", action="store_true", help="给逐帧样片加入 PCM 音轨，验证恢复播放")
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
@@ -350,6 +352,8 @@ if __name__ == "__main__":
         parser.error("音轨对照需要 --follow-up")
     if args.follow_up and (not args.matched_drag or args.soak):
         parser.error("逐帧测试需要 --matched-drag，不能与 --soak 同用")
+    if not 1 <= args.full_sample <= 5:
+        parser.error("全屏采样应在 1 到 5 秒内，长时间播放请使用 --soak")
     if not 0 <= args.soak <= 240:
         parser.error("全屏采样时长应在 0 到 240 秒内")
     if len(set(args.players)) != len(args.players):
