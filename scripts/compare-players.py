@@ -54,7 +54,7 @@ def child(log, *args, capture=False, env=None):
                     process.kill()
 
 
-def await_value(query, accept=bool):
+def await_value(query, accept=bool, *, interval=0.03):
     deadline = monotonic() + 8
     while True:
         value = query()
@@ -62,7 +62,7 @@ def await_value(query, accept=bool):
             return value
         if monotonic() > deadline:
             raise RuntimeError(f"等待超时，最后读数为 {value!r}")
-        sleep(0.03)
+        sleep(interval)
 
 
 def check(ok, detail):

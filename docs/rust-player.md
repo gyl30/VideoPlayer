@@ -268,6 +268,8 @@ python3 -B scripts/benchmark-frontends.py --players slint --slint-baseline /path
     --height 2160 --nvidia --hardware --matched-drag --follow-up --rounds 5
 ```
 
+加上 `--reuse-cache` 可在本次隔离会话内创建并共用 `XDG_CACHE_HOME` 目录，让图形驱动有机会复用预热时写入的着色器缓存。脚本记录 `reuse_cache`，实际是否命中取决于驱动。默认沿用历史测试环境，不预建此目录。比较首帧时，两版应使用同一脚本和相同的缓存设置。
+
 `--matched-drag` 检查暂停定位到第 420 帧、拖动到第 300 帧。`--follow-up` 随后核对第 301 帧和续播一秒内的帧号。`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
 
 单独检查 Slint 音画同步还需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
@@ -283,7 +285,7 @@ done
 - `hardware` 是偏好，`decoder` 是日志中实际出帧的解码器。Rust 在打开拖动预览前取样，避免混入预览的软解记录。C++ 在退出后读取刷盘的日志。
 - `window` 和 `full` 分别在 1080×680 和 1200×800 窗口采样约 1.3 秒。`fps` 按观察到的帧号变化计数，`advanced` 是源帧推进量，`max_gap_ms` 是采样内连续未换帧的最长时间。全屏指虚拟桌面全屏，4K 是输入分辨率。
 - `cpu_pct` 和 `rss_mib` 包括播放器的子进程。RSS 求和可能重复计算共享页。单核满载按 100% 计，`paused_pct` 和 `idle_pct` 分别在暂停跳转和停止播放 300 毫秒后测一秒。桌面合成器不计入。
-- `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
+- `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。找到窗口后，脚本每次未读到有效帧号就等待 3 毫秒再采样。旧版脚本在首帧采样时等待 30 毫秒。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
 
 ### 显示媒体信息时的播放性能
 

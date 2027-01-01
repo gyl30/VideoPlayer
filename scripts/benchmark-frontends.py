@@ -113,7 +113,7 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
     begin = monotonic()
     with child(folder / "player.log", exe, clip, env=os.environ | env) as app:
         win = find_window(screen, app.pid, WINDOW)
-        wait(lambda: frame_id(win), lambda n: n is not None)
+        wait(lambda: frame_id(win), lambda n: n is not None, interval=.003)
         row["startup_ms"] = round((monotonic() - begin) * 1000)
         wait(lambda: bus.name_has_owner(service))
         obj = bus.get_object(service, "/org/mpris/MediaPlayer2")
@@ -259,6 +259,8 @@ def window_manager(root, *, nvidia):
 def run(args):
     root = args.isolated
     configure_desktop(root, nvidia=args.nvidia)
+    if args.reuse_cache:
+        (root / "cache").mkdir(exist_ok=True)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb")
     clip = root / "frames.mkv"
     fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1,
@@ -287,7 +289,8 @@ def run(args):
                 folder = root / f"{i}-{name}{suffix}"
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
-                           matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames)
+                           matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames,
+                           reuse_cache=args.reuse_cache)
                 if args.audio:
                     row["audio"] = True
                 if args.cpp_baseline or args.slint_baseline:
@@ -323,6 +326,7 @@ if __name__ == "__main__":
     parser.add_argument("--media-info", action="store_true", help="在窗口和全屏播放时显示媒体信息，跳转前关闭")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--nvidia", action="store_true", help="在隔离 Xwayland 窗口验证 NVIDIA 图形上下文")
+    parser.add_argument("--reuse-cache", action="store_true", help="为驱动创建本次隔离会话共用的 XDG 缓存目录")
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
