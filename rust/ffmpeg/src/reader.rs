@@ -1,9 +1,10 @@
 use super::{Result, Source};
 use ffmpeg_next::{
-    self as av, Error, Frame, Rescale, decoder, error::EAGAIN, media::Type, threading,
+    self as av, Discard, Error, Frame, Rescale, decoder, error::EAGAIN, media::Type, threading,
 };
 use std::sync::atomic::Ordering;
 
+const PREVIEW_TAIL_NS: u64 = 250_000_000;
 const NS: av::Rational = av::Rational(1, 1_000_000_000);
 
 pub(crate) struct Reader {
@@ -11,6 +12,7 @@ pub(crate) struct Reader {
     decoder: decoder::Opened,
     key_required: bool,
     eof: bool,
+    preroll_before: Option<i64>,
 }
 
 impl Reader {
@@ -39,15 +41,45 @@ impl Reader {
             decoder: decoder.open_as(codec)?,
             key_required: false,
             eof: false,
+            preroll_before: None,
         })
     }
 
     pub(crate) fn seek(&mut self, ns: u64) -> Result<()> {
         self.source.seek((ns / 1000) as i64)?;
         self.decoder.flush();
+        self.end_preroll();
         self.key_required = self.decoder.medium() == Type::Video;
         self.eof = false;
         Ok(())
+    }
+
+    pub(crate) fn seek_preview(&mut self, ns: u64) -> Result<()> {
+        self.seek(ns)?;
+        if self.decoder.id() == av::codec::Id::H264 {
+            self.preroll_before = ns
+                .checked_sub(PREVIEW_TAIL_NS)
+                .and_then(|n| n.try_into().ok());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn end_preroll(&mut self) -> Option<i64> {
+        let before = self.preroll_before.take()?;
+        self.decoder.skip_frame(Discard::Default);
+        Some(before)
+    }
+
+    fn select_references(&mut self, packet: &av::Packet, before: i64) {
+        let skip = packet
+            .pts()
+            .and_then(|pts| pts.checked_sub(self.source.origin))
+            .is_some_and(|pts| pts.rescale(self.source.time_base, NS) < before);
+        self.decoder.skip_frame(if skip {
+            Discard::NonReference
+        } else {
+            Discard::Default
+        });
     }
 
     // 每次先收尽解码器输出。文件结束时必须送一次排空包，保留延迟的 B 帧。
@@ -78,7 +110,12 @@ impl Reader {
                 Err(Error::Eof) => return Ok(None),
                 Err(Error::Other { errno: EAGAIN }) if !self.eof => {
                     match self.source.packet(self.key_required) {
-                        Ok(packet) => self.decoder.send_packet(&packet)?,
+                        Ok(packet) => {
+                            if let Some(before) = self.preroll_before {
+                                self.select_references(&packet, before);
+                            }
+                            self.decoder.send_packet(&packet)?;
+                        }
                         Err(Error::Eof) => {
                             self.decoder.send_eof()?;
                             self.eof = true;

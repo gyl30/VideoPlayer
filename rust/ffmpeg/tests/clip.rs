@@ -119,3 +119,51 @@ fn native_decoder_seeks_across_a_scene_change() {
         }
     }
 }
+
+#[test]
+#[ignore = "由 scripts/test-rust-ffmpeg.sh 生成长 GOP 变帧率样片"]
+fn seek_preview_preserves_b_frames_and_long_intervals() {
+    use player_ffmpeg::playback::{Image, Playback, Video};
+    let path = PathBuf::from(std::env::var_os("VP_FFMPEG_VFR").unwrap());
+    let mut full = Playback::open(&path, Arc::default(), false)
+        .unwrap()
+        .video
+        .unwrap();
+    let read = |video: &mut Video| {
+        let frame = video.read().unwrap()?;
+        let Image::Yuv(yuv) = frame.data else {
+            panic!("要求 YUV 输出")
+        };
+        Some((
+            frame.pts,
+            frame.duration,
+            yuv.planes()[0].frame_bgra().unwrap(),
+        ))
+    };
+    let frames: Vec<_> = std::iter::from_fn(|| read(&mut full)).collect();
+    assert_eq!(frames.len(), 90);
+    assert!(frames[33].1 > 1_000_000_000);
+    for target in [
+        0,
+        935_000_000,
+        1_980_000_000,
+        frames[34].0 - 1,
+        frames[34].0,
+        3_095_000_000,
+        frames[89].0,
+    ] {
+        let mut preview = Video::seek_preview(&path, Arc::default(), target).unwrap();
+        let first = frames.partition_point(|frame| frame.0 <= target) - 1;
+        for expected in frames[first..].iter().take(8) {
+            let actual = read(&mut preview).unwrap();
+            assert_eq!((actual.0, actual.1), (expected.0, expected.1));
+            assert!(
+                actual.2 == expected.2,
+                "预览像素与顺序解码不同，时间戳 {}",
+                expected.0
+            );
+        }
+        preview.seek(0).unwrap();
+        assert!(read(&mut preview).unwrap() == frames[0]);
+    }
+}

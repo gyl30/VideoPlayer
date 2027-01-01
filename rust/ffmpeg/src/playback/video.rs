@@ -279,7 +279,7 @@ impl Video {
         };
         let mut reader = Reader::open(source, threads, hardware, extra)?;
         if target != 0 {
-            reader.seek(target)?;
+            reader.seek_preview(target)?;
         }
         let mut first = frame::Video::empty();
         let pts = reader.receive(&mut first)?.ok_or(Error::InvalidData)?;
@@ -353,6 +353,16 @@ impl Video {
                 None => 1_000_000_000 * self.fps.1 as u64 / self.fps.0 as u64,
             };
             if pts + duration > self.target || self.pending.is_none() {
+                // 变帧率视频可能跨过整段预留区。缺少完整的帧间隔时从关键帧重新精确解码。
+                if self
+                    .reader
+                    .end_preroll()
+                    .is_some_and(|before| pts < before as u64)
+                {
+                    self.seek(self.target)?;
+                    self.pending = self.decode()?;
+                    continue;
+                }
                 let data = if self.direct.load(Ordering::Relaxed)
                     && texture::supported(&frame)
                     && !frame.is_interlaced()
