@@ -2,7 +2,7 @@ use super::{Player, VideoOverlay, Viewer, video_gl::VideoGl};
 use player_core::{Overlay, YuvFrame};
 use slint::{
     BorrowedOpenGLTextureBuilder, ComponentHandle, GraphicsAPI, Image, RenderingState,
-    SharedPixelBuffer,
+    SharedPixelBuffer, winit_030::WinitWindowAccessor,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -143,8 +143,14 @@ impl VideoOutput {
             && let Some((frame, layer)) = player.take_yuv_frame()
         {
             self.release.set(false);
-            self.pending.set(Some((frame, player.state().paused)));
-            ui.window().request_redraw();
+            let state = player.state();
+            let timed = state.fullscreen && !state.paused && frame.native().is_some();
+            self.pending.set(Some((frame, state.paused)));
+            // 全屏设备帧已按播放时间调度。再等 Slint 的刷新定时器可能让下一帧覆盖它。
+            let window = ui.window();
+            if !timed || window.with_winit_window(|w| w.request_redraw()).is_none() {
+                window.request_redraw();
+            }
             layer
         } else if let Some(frame) = player.frame() {
             self.release
