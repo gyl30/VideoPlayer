@@ -81,17 +81,15 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang ninja-build ffmpeg qt6-base-dev libqt6opengl6-dev \
+          sudo apt-get install -y clang ninja-build ffmpeg xvfb xauth libgl1-mesa-dri qt6-base-dev libqt6opengl6-dev \
             qt6-svg-dev libass-dev libsdl2-dev libavformat-dev libavcodec-dev \
             libavutil-dev libavfilter-dev libswresample-dev libswscale-dev
       - name: Check playback with ASan and UBSan
-        env:
-          UBSAN_OPTIONS: halt_on_error=1
         run: |
           cmake -S . -B address -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON -DENABLE_UBSAN=ON
           cmake --build address --target player_tests -j2
-          ctest --test-dir address -R '^player_tests$' --output-on-failure
+          bash scripts/ci/check-playback-sanitizers.sh address/tests/player_tests
       - name: Check queue synchronization with TSan
         env:
           TSAN_OPTIONS: halt_on_error=1

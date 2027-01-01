@@ -29,7 +29,7 @@ bash scripts/ci/check-hardening.sh target/release/player-slint
 
 [构建工作流](../.github/workflows/build-package.yml) 在 Linux 用独立 Debug 目录运行 ASan 和 UBSan 的播放测试，以及 TSan 的队列测试。队列测试人为阻塞条件变量等待，在 TSan 下需要把真实等待转交给运行时的拦截器，才能记录等待期间互斥锁的释放和重新获取。
 
-Qt 离屏测试跳过需要 OpenGL 上下文的窗口用例。Linux 下可用 Xvfb 单独检查。
+Ubuntu 24.04 上的 Qt 离屏插件无法为窗口布局用例创建 OpenGL 上下文。[运行脚本](../scripts/ci/check-playback-sanitizers.sh) 将窗口布局和交互用例放在 Xvfb 下运行，保留 ASan 与 UBSan。仅这两个用例关闭退出时的泄漏检查，其他播放用例继续在离屏模式下运行并检查泄漏。Linux 下可单独检查 Release 的窗口交互。
 
 ```sh
 cmake --build build --target player_tests
@@ -37,6 +37,6 @@ QT_QPA_PLATFORM=xcb SDL_AUDIODRIVER=dummy DBUS_SESSION_BUS_ADDRESS=disabled: \
   xvfb-run -a build/tests/player_tests window_interaction
 ```
 
-2027-01-01 在 Ubuntu 22.04、Qt 6.2.4 上，Release 的窗口检查通过。ASan 构建的窗口断言通过，但 LeakSanitizer 在退出时报告两笔各 56 字节的间接泄漏。只显示一个 QOpenGLWidget 并读取其帧缓冲的独立程序也有相同报告，llvmpipe 和 softpipe 均可复现。独立程序退出时，两个分配点都显示为未知模块。对照该程序运行期间的模块映射，两处地址均落在 Mesa 的 `swrast_dri.so` 中。未添加泄漏抑制规则。
+2027-01-01 在 Ubuntu 22.04、Qt 6.2.4 上，Release 的窗口检查通过。ASan 构建的窗口断言通过，但 LeakSanitizer 在退出时报告两笔各 56 字节的间接泄漏。只显示一个 QOpenGLWidget 并读取其帧缓冲的独立程序也有相同报告，llvmpipe 和 softpipe 均可复现。独立程序退出时，两个分配点都显示为未知模块。对照该程序运行期间的模块映射，两处地址均落在 Mesa 的 `swrast_dri.so` 中。未添加全局泄漏抑制规则。
 
 [4K60 对照和快速启动复测](frontend-benchmark.md#openssf-编译加固前后--2027-01-01)记录了加固前后的画面、CPU 和等待时间。
