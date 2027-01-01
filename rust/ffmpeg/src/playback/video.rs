@@ -62,6 +62,14 @@ impl Plane {
     pub fn frame_bgra(&self) -> Result<Vec<u8>> {
         scale(&self.frame, self.frame.width(), self.frame.height())
     }
+    /// 直接上传的 10 位平面只使用有限范围、BT.2020 非恒定亮度矩阵。
+    pub fn hdr10(&self) -> Option<super::ToneMap> {
+        if self.frame.format() == Pixel::YUV420P10LE {
+            super::ToneMap::new(&self.frame)
+        } else {
+            None
+        }
+    }
     pub fn dimensions(&self) -> [u32; 2] {
         [self.frame.width(), self.frame.height()]
     }
@@ -83,9 +91,13 @@ pub(super) fn planes(mut frame: frame::Video) -> Result<Vec<Plane>> {
     }
     for index in 0..count {
         let stride = frame.stride(index);
-        let channels = if count == 2 && index == 1 { 2 } else { 1 };
-        if stride < frame.plane_width(index) as usize * channels
-            || !stride.is_multiple_of(channels)
+        let pixel_bytes = if frame.format() == Pixel::YUV420P10LE || (count == 2 && index == 1) {
+            2
+        } else {
+            1
+        };
+        if stride < frame.plane_width(index) as usize * pixel_bytes
+            || !stride.is_multiple_of(pixel_bytes)
             || stride > i32::MAX as usize
         {
             return Err(Error::InvalidData);
@@ -93,7 +105,7 @@ pub(super) fn planes(mut frame: frame::Video) -> Result<Vec<Plane>> {
         let size = stride
             .checked_mul(frame.plane_height(index) as usize)
             .ok_or(Error::InvalidData)?;
-        // SAFETY: 已确认是 I420 或 NV12。检查每个含行填充的切片都落在持有的 AVBufferRef 内，
+        // SAFETY: 已确认是 YUV420P、YUV420P10LE 或 NV12。检查每个含行填充的切片都落在持有的 AVBufferRef 内，
         // 再允许外部读取。负步长、裁剪后跨越缓冲尾部的画面不直接上传。
         unsafe {
             let buffer = ffi::av_frame_get_plane_buffer(frame.as_mut_ptr(), index as i32);
@@ -126,12 +138,21 @@ pub enum Image {
     Bgra(Vec<u8>),
 }
 
-fn image(frame: frame::Video, format: VideoFormat) -> Result<Image> {
-    if matches!(frame.format(), Pixel::YUV420P | Pixel::NV12)
-        && super::hdr::ToneMap::new(&frame).is_none()
-        && !frame.is_interlaced()
-        && frame.stride(0) <= i32::MAX as usize
-    {
+fn image(frame: frame::Video, format: VideoFormat, hdr_texture: bool) -> Result<Image> {
+    let hdr = super::ToneMap::new(&frame).is_some();
+    let upload = match frame.format() {
+        Pixel::YUV420P | Pixel::NV12 => !hdr,
+        Pixel::YUV420P10LE => {
+            hdr_texture
+                && cfg!(target_endian = "little")
+                && hdr
+                && !format.full_range
+                && frame.color_space() == Space::BT2020NCL
+                && frame.color_primaries() == ffmpeg_next::color::Primaries::BT2020
+        }
+        _ => false,
+    };
+    if upload && !frame.is_interlaced() && frame.stride(0) <= i32::MAX as usize {
         return planes(frame).map(YuvData::host).map(Image::Yuv);
     }
     scale(&frame, format.width, format.height).map(Image::Bgra)
@@ -204,6 +225,7 @@ pub struct Video {
     pub fps: (i32, i32),
     pub codec: &'static str,
     direct: Arc<AtomicBool>,
+    hdr_texture: bool,
     pending: Option<(u64, frame::Video)>,
     target: u64,
 }
@@ -294,6 +316,7 @@ impl Video {
             format,
             fps: (fps.0, fps.1),
             direct: Arc::new(AtomicBool::new(direct)),
+            hdr_texture: retained > 0 && rotation == 0,
             pending: Some((pts.max(0) as u64, first)),
             target,
         })
@@ -340,7 +363,7 @@ impl Video {
                     if is_hardware(&frame) {
                         frame = download(&frame)?;
                     }
-                    image(frame, self.format)?
+                    image(frame, self.format, self.hdr_texture)?
                 };
                 return Ok(Some(Timed {
                     pts,
@@ -386,5 +409,39 @@ pub(super) fn download(frame: &frame::Video) -> Result<frame::Video> {
             return Err(status.into());
         }
         Ok(cpu)
+    }
+}
+
+#[test]
+#[cfg(target_endian = "little")]
+fn hdr_texture_and_software_capture_agree() {
+    use ffmpeg_next::color::Primaries;
+    let sample = |textures, space, range| {
+        let mut frame = frame::Video::new(Pixel::YUV420P10LE, 64, 32);
+        frame.set_color_space(space);
+        frame.set_color_primaries(Primaries::BT2020);
+        frame.set_color_transfer_characteristic(TransferCharacteristic::SMPTE2084);
+        frame.set_color_range(range);
+        for (plane, value) in [466_u16, 512, 512].into_iter().enumerate() {
+            for word in frame.data_mut(plane).as_chunks_mut::<2>().0 {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let format = VideoFormat::read(&frame).unwrap();
+        image(frame, format, textures).unwrap()
+    };
+    let Image::Yuv(data) = sample(true, Space::BT2020NCL, Range::MPEG) else {
+        panic!("未交付 HDR 纹理");
+    };
+    let planes = data.planes();
+    assert_eq!(planes.len(), 3);
+    assert!(!planes[0].hdr10().unwrap().is_hlg());
+    let Image::Bgra(pixels) = sample(false, Space::BT2020NCL, Range::MPEG) else {
+        panic!("软件画布未转换 HDR");
+    };
+    assert_eq!(planes[0].frame_bgra().unwrap(), pixels);
+    assert!(pixels[0].abs_diff(148) <= 3);
+    for (space, range) in [(Space::BT709, Range::MPEG), (Space::BT2020NCL, Range::JPEG)] {
+        assert!(matches!(sample(true, space, range), Image::Bgra(_)));
     }
 }

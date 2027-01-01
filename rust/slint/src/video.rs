@@ -144,9 +144,9 @@ impl VideoOutput {
         {
             self.release.set(false);
             let state = player.state();
-            let immediate = state.paused || (state.fullscreen && frame.native().is_some());
+            let immediate = state.paused || state.fullscreen;
             self.pending.set(Some((frame, state.paused)));
-            // 暂停定位与全屏硬解帧都已就绪，直接通知窗口，省去一次 Slint 刷新等待。
+            // 暂停定位与全屏视频帧都已就绪，直接通知窗口，省去一次 Slint 刷新等待。
             let window = ui.window();
             if !immediate || window.with_winit_window(|w| w.request_redraw()).is_none() {
                 window.request_redraw();

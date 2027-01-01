@@ -61,7 +61,11 @@ void main() {
     if (!nv12) c.y = texture(vPlane, cp).r;
 #endif
     vec4 yuv = vec4(y, c, 1.0);
-    color = vec4(dot(rows[0], yuv), dot(rows[1], yuv), dot(rows[2], yuv), 1.0);
+    vec3 rgb = vec3(dot(rows[0], yuv), dot(rows[1], yuv), dot(rows[2], yuv));
+#ifdef HDR10
+    rgb = toneMap(rgb);
+#endif
+    color = vec4(rgb, 1.0);
 }
 "#;
 
@@ -108,10 +112,11 @@ impl Texture {
         data: Option<(&[u8], usize)>,
     ) -> Result<(), String> {
         let [width, height] = size;
-        let (internal, channels) = match format {
-            gl::RED => (gl::R8, 1),
-            gl::RG => (gl::RG8, 2),
-            gl::RGBA => (gl::RGBA8, 4),
+        let (internal, external, kind, pixel_bytes) = match format {
+            gl::RED => (gl::R8, gl::RED, gl::UNSIGNED_BYTE, 1),
+            gl::R16 => (gl::R16, gl::RED, gl::UNSIGNED_SHORT, 2),
+            gl::RG => (gl::RG8, gl::RG, gl::UNSIGNED_BYTE, 2),
+            gl::RGBA => (gl::RGBA8, gl::RGBA, gl::UNSIGNED_BYTE, 4),
             _ => unreachable!(),
         };
         unsafe {
@@ -129,23 +134,23 @@ impl Texture {
                     width,
                     height,
                     0,
-                    format,
-                    gl::UNSIGNED_BYTE,
+                    external,
+                    kind,
                     gl::PixelUnpackData::Slice(None),
                 );
                 self.layout = Some((size, format));
             }
             if let Some((bytes, stride)) = data {
-                let row = width as usize * channels;
+                let row = width as usize * pixel_bytes;
                 if stride < row
-                    || stride % channels != 0
-                    || stride / channels > i32::MAX as usize
+                    || stride % pixel_bytes != 0
+                    || stride / pixel_bytes > i32::MAX as usize
                     || row > bytes.len()
                     || (height as usize - 1) > (bytes.len() - row) / stride
                 {
                     return Err("视频平面长度或步幅无效".into());
                 }
-                gl.pixel_store_i32(gl::UNPACK_ROW_LENGTH, (stride / channels) as i32);
+                gl.pixel_store_i32(gl::UNPACK_ROW_LENGTH, (stride / pixel_bytes) as i32);
                 gl.tex_sub_image_2d(
                     gl::TEXTURE_2D,
                     0,
@@ -153,8 +158,8 @@ impl Texture {
                     0,
                     width,
                     height,
-                    format,
-                    gl::UNSIGNED_BYTE,
+                    external,
+                    kind,
                     gl::PixelUnpackData::Slice(Some(bytes)),
                 );
             }
@@ -166,8 +171,7 @@ impl Texture {
 // 仅在 Slint 的渲染回调中创建、使用和销毁，期间窗口的 GL 上下文必须保持当前。
 pub(super) struct VideoGl {
     gl: gl::Context,
-    program: gl::Program,
-    wide: Option<gl::Program>,
+    programs: [[Option<gl::Program>; 2]; 2],
     ambient: Option<gl::Program>,
     vao: Option<gl::VertexArray>,
     framebuffer: Option<gl::Framebuffer>,
@@ -201,8 +205,7 @@ impl VideoGl {
             let mut this = Self {
                 trace,
                 last_upload: None,
-                program: gl.create_program()?,
-                wide: None,
+                programs: [[None; 2]; 2],
                 ambient: None,
                 limit: gl.get_parameter_i32(gl::MAX_TEXTURE_SIZE) as usize,
                 gl,
@@ -221,7 +224,6 @@ impl VideoGl {
 
     fn init(&mut self) -> Result<(), String> {
         let gl = &self.gl;
-        link(gl, self.program, FRAGMENT, false)?;
         unsafe {
             self.vao = Some(gl.create_vertex_array()?);
             self.framebuffer = Some(gl.create_framebuffer()?);
@@ -252,17 +254,24 @@ impl VideoGl {
         let [x, y] = frame.uv_scale();
         let dx = x / width as f32;
         let dy = y / height as f32;
-        let program = if dx * w as f32 > 4.001 || dy * h as f32 > 4.001 {
-            if let Some(program) = self.wide {
-                program
-            } else {
-                let program = unsafe { gl.create_program()? };
-                self.wide = Some(program);
-                link(gl, program, FRAGMENT, true)?;
-                program
-            }
+        let wide = dx * w as f32 > 4.001 || dy * h as f32 > 4.001;
+        let hdr = frame.hdr10();
+        let slot = &mut self.programs[hdr.is_some() as usize][wide as usize];
+        let program = if let Some(program) = *slot {
+            program
         } else {
-            self.program
+            let source = if hdr.is_some() {
+                concat!("#define HDR10\n", include_str!("video_gl/hdr.glsl")).to_owned() + FRAGMENT
+            } else {
+                FRAGMENT.to_owned()
+            };
+            let program = unsafe { gl.create_program()? };
+            if let Err(error) = link(gl, program, &source, wide) {
+                unsafe { gl.delete_program(program) };
+                return Err(error);
+            }
+            *slot = Some(program);
+            program
         };
         let dst = size.map(|n| n as i32);
         // Slint 仍可能引用前一张图，交替使用两个输出纹理。
@@ -302,6 +311,10 @@ impl VideoGl {
             for (name, unit) in [("luma", 0), ("chroma", 1), ("vPlane", 2), ("ambient", 3)] {
                 gl.uniform_1_i32(loc(name).as_ref(), unit);
             }
+            if let Some((hlg, peak)) = hdr {
+                gl.uniform_1_f32(loc("peak").as_ref(), peak);
+                gl.uniform_1_i32(loc("hlg").as_ref(), hlg as i32);
+            }
             gl.uniform_1_i32(loc("nv12").as_ref(), nv12 as i32);
             gl.uniform_4_f32_slice(loc("rows[0]").as_ref(), frame.matrix().as_flattened());
             gl.uniform_2_f32(loc("scale").as_ref(), x, y);
@@ -315,6 +328,8 @@ impl VideoGl {
             if self.trace {
                 let upload = if native {
                     "NV12 (CUDA)"
+                } else if hdr.is_some() {
+                    "YUV420P10 (HDR)"
                 } else if nv12 {
                     "NV12 (主存)"
                 } else {
@@ -342,10 +357,15 @@ impl VideoGl {
             if let Some(vao) = self.vao {
                 self.gl.delete_vertex_array(vao);
             }
-            for program in [self.ambient, self.wide].into_iter().flatten() {
+            for program in self
+                .programs
+                .into_iter()
+                .flatten()
+                .flatten()
+                .chain(self.ambient)
+            {
                 self.gl.delete_program(program);
             }
-            self.gl.delete_program(self.program);
         }
     }
 }
@@ -385,7 +405,13 @@ fn upload_planes(
     let nv12 = planes.len() == 2;
     for (i, plane) in planes.iter().enumerate() {
         let dimensions = if i == 0 { full } else { half };
-        let format = if nv12 && i == 1 { gl::RG } else { gl::RED };
+        let format = if frame.hdr10().is_some() {
+            gl::R16
+        } else if nv12 && i == 1 {
+            gl::RG
+        } else {
+            gl::RED
+        };
         textures[i].bind(
             gl,
             i as u32,

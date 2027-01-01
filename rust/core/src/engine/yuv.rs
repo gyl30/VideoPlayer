@@ -1,9 +1,10 @@
 use super::{Picture, Pixels};
-use player_ffmpeg::playback::{VideoFormat, YuvData};
+use player_ffmpeg::playback::{ToneMap, VideoFormat, YuvData};
 use std::sync::OnceLock;
 pub(crate) struct Yuv {
     pub(crate) frame: YuvData,
     format: VideoFormat,
+    pub hdr: Option<ToneMap>,
     pub matrix: [[f32; 4]; 3],
     rgb: OnceLock<Pixels>,
 }
@@ -13,23 +14,34 @@ pub struct YuvPlane<'a> {
 }
 impl Yuv {
     pub(super) fn new(frame: YuvData, format: VideoFormat) -> Self {
-        let (kr, kb) = if format.bt709 {
+        let hdr = if frame.native() {
+            None
+        } else {
+            frame.planes().first().and_then(|p| p.hdr10())
+        };
+        let (kr, kb) = if hdr.is_some() {
+            (0.2627, 0.0593)
+        } else if format.bt709 {
             (0.2126, 0.0722)
         } else {
             (0.299, 0.114)
         };
         let kg = 1. - kr - kb;
-        let (y, uv, black) = if format.full_range {
-            (1., 1., 0.)
+        // 10 位平面按 R16 归一化，黑电平和色度中心分别为 64 和 512。
+        let (y, uv, black, center) = if hdr.is_some() {
+            (65535. / 876., 65535. / 896., 64. / 876., 512. / 65535.)
+        } else if format.full_range {
+            (1., 1., 0., 128. / 255.)
         } else {
-            (255. / 219., 255. / 224., 16. / 219.)
+            (255. / 219., 255. / 224., 16. / 219., 128. / 255.)
         };
-        let row = |u: f64, v: f64| [y, u, v, -black - (u + v) * 128. / 255.].map(|n| n as f32);
+        let row = |u: f64, v: f64| [y, u, v, -black - (u + v) * center].map(|n| n as f32);
         let r = 2. * (1. - kr) * uv;
         let b = 2. * (1. - kb) * uv;
 
         Self {
             frame,
+            hdr,
             format,
             rgb: OnceLock::new(),
             matrix: [row(0., r), row(-kb * b / kg, -kr * r / kg), row(b, 0.)],
@@ -63,6 +75,19 @@ impl Yuv {
         move |x, y| {
             if planes.is_empty() {
                 return [0; 3];
+            }
+            if let Some(map) = self.hdr {
+                let [luma, cb, cr] = [0, 1, 2].map(|i| {
+                    let plane = &planes[i];
+                    let div = if i == 0 { 1 } else { 2 };
+                    let pos = y / div * plane.stride + x / div * 2;
+                    u16::from_le_bytes([plane.data[pos], plane.data[pos + 1]]) as f32
+                });
+                let rgb = self
+                    .matrix
+                    .map(|[a, b, c, d]| (a * luma + b * cb + c * cr + d * 65535.).round() as u16);
+                let [b, g, r, _] = map.bgra(rgb);
+                return [b, g, r];
             }
             let luma = planes[0].data[y * planes[0].stride + x];
             let (x, y) = (x / 2, y / 2);

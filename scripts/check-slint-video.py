@@ -31,11 +31,18 @@ BARS = (
 )
 
 
-def fixture(path):
+def fixture(path, hdr):
     pixels = b"".join(bytes.fromhex(color) * 40 for line in BARS for _ in range(90) for color in line)
+    if hdr:
+        filters = "scale=960:540:flags=neighbor:out_color_matrix=bt2020,format=yuv420p10le,loop=249:1:0"
+        filters += f",setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc={hdr}"
+        encoder = ["-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", hdr,
+                   "-color_range", "tv", "-c:v", "ffv1"]
+    else:
+        filters = "scale=1920:1080:flags=neighbor:out_color_matrix=bt709,format=yuv420p,loop=249:1:0"
+        encoder = ["-colorspace", "bt709", "-c:v", "libx264", "-preset", "ultrafast"]
     sp.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-i", "-",
-            "-vf", "scale=1920:1080:flags=neighbor:out_color_matrix=bt709,format=yuv420p,loop=249:1:0",
-            "-colorspace", "bt709", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "4", path],
+            "-vf", filters, *encoder, "-threads", "4", path],
            input=pixels, check=True, timeout=30)
 
 
@@ -128,6 +135,8 @@ def capture(args, bus, screen, backend, exe):
             check("视频上下文 OpenGL ES 2.0" in log, "未获得 OpenGL ES 2.0 上下文")
             check("视频纹理不可用，改用软件合成" in log and "YUV texture" not in log,
                   "低版本上下文没有退回软件合成")
+        elif args.hdr:
+            check("YUV texture YUV420P10 (HDR)" in log, "未使用 10 位 HDR 纹理")
         else:
             marker = "YUV texture NV12" if args.hardware else "YUV texture I420"
             check(marker in log, f"未使用 {marker}")
@@ -139,7 +148,7 @@ def capture(args, bus, screen, backend, exe):
 
 def run(args):
     configure_desktop(args.isolated, nvidia=args.hardware)
-    fixture(args.isolated / "bars.mkv")
+    fixture(args.isolated / "bars.mkv", args.hdr)
     bus, screen = dbus.SessionBus(), display.Display()
     with bench["window_manager"](args.isolated, nvidia=args.hardware):
         sleep(.8)
@@ -161,9 +170,11 @@ def run(args):
         span = min(width, (height - (0 if fullscreen else 140)) * 16 / 9)
         for y, row in zip((height // 4, height * 2 // 3), BARS):
             for i, color in enumerate(row):
-                rgb = image.getpixel((round(width / 2 + span * (i - 3.5) / 8), y))
-                check(max(abs(x - v) for x, v in zip(rgb, bytes.fromhex(color))) <= 10,
-                      f"{name} 色块 {color} 实际为 {rgb}")
+                pos = (round(width / 2 + span * (i - 3.5) / 8), y)
+                rgb = image.getpixel(pos)
+                target = before[name].getpixel(pos) if args.hdr else bytes.fromhex(color)
+                check(max(abs(x - v) for x, v in zip(rgb, target)) <= 10,
+                      f"{name} 色块 {color} 实际为 {rgb}，预期 {tuple(target)}")
 
 
 if __name__ == "__main__":
@@ -171,11 +182,14 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("--reference", type=Path, help="软件渲染参照程序，默认与被测程序相同")
     parser.add_argument("--hardware", action="store_true", help="验证硬件解码，默认检查 I420")
+    parser.add_argument("--hdr", choices=("smpte2084", "arib-std-b67"), help="对照 10 位 HDR 色块和软件色调映射")
     parser.add_argument("--gles2", action="store_true", help="用 Mesa 限制 OpenGL ES 版本，验证软件合成回退")
     parser.add_argument("--cuda-gl", action="store_true", help="验证 NVDEC 同时使用 CUDA 纹理上传")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     options = parser.parse_args()
     options.hardware |= options.cuda_gl
+    if options.hdr and options.hardware:
+        parser.error("HDR 色块使用 FFV1 软解，不能与 --hardware 或 --cuda-gl 同用")
     if options.gles2 and options.hardware:
         parser.error("--gles2 需要 Mesa 软件渲染，不能与 --hardware 或 --cuda-gl 同用")
     if not options.isolated:

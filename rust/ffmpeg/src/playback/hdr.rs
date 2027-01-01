@@ -34,6 +34,7 @@ static HLG: LazyLock<Vec<f32>> = LazyLock::new(|| {
 static GAMMA: LazyLock<Vec<u8>> =
     LazyLock::new(|| table(|v| (v.powf(1. / 2.2) * 255.).round() as u8));
 
+#[derive(Clone, Copy)]
 pub struct ToneMap {
     decode: &'static [f32],
     hlg: bool,
@@ -64,6 +65,14 @@ impl ToneMap {
             wide,
             peak: nits.clamp(WHITE, MAX_NITS) / WHITE,
         })
+    }
+
+    pub fn is_hlg(&self) -> bool {
+        self.hlg
+    }
+
+    pub fn peak(&self) -> f32 {
+        self.peak
     }
 
     fn scale(&self, level: f32) -> f32 {

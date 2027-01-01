@@ -1,6 +1,7 @@
 //! 独立读取各流，以容器起点为零。所有帧时间戳和时长均以纳秒表示。
 mod audio;
 mod hdr;
+pub use hdr::ToneMap;
 mod texture;
 pub use texture::{TextureUpload, YuvData};
 pub mod subtitles;

@@ -98,7 +98,12 @@ impl YuvFrame {
         self.pixels.frame.native().then_some(&self.pixels.frame)
     }
 
-    /// 两个平面表示 NV12 的 Y、UV，三个平面表示 I420 的 Y、U、V。
+    /// 有值时三个平面均为低 10 位有效的小端 u16，返回 HLG 标志和相对 SDR 白的峰值。
+    pub fn hdr10(&self) -> Option<(bool, f32)> {
+        self.pixels.hdr.map(|m| (m.is_hlg(), m.peak()))
+    }
+
+    /// 两个平面表示 NV12 的 Y、UV，三个平面表示 I420 或 10 位的 Y、U、V。
     pub fn planes(&self) -> Vec<crate::YuvPlane<'_>> {
         self.pixels.planes()
     }

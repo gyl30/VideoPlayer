@@ -206,7 +206,9 @@ Linux 构建时，若 pkg-config 能找到 `ffnvcodec` 和 FFmpeg 开发库，Ca
 
 开启硬解后，未旋转、未裁剪的逐行 SDR 视频若输出偶数宽高的 CUDA NV12 帧，播放器会把两个平面直接复制到复用的 OpenGL 纹理中。留白也由显卡采样和模糊。此路径仍有显存内复制，解码器会为显示队列预留额外显存。截图和软件画布按需读取主存副本。若纹理注册或复制失败，当前解码会话会改用主存上传。构建或运行时设置 `VP_DISABLE_CUDA_GL=1` 可关闭互操作，保留硬件解码。
 
-媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览、HDR 色调映射和旋转仍使用共享画布。
+媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览和旋转仍使用共享画布。
+
+未旋转的逐行 YUV420P10LE 视频使用有限范围、BT.2020 原色、BT.2020 非恒定亮度矩阵且标有 PQ 或 HLG 时，Slint 通过三张 R16 纹理在着色器中映射到 SDR。其他 HDR 输入、截图和软件画布沿用 CPU 色调映射。全屏 YUV 帧和暂停定位直接请求 winit 重绘，取不到原生窗口时仍由 Slint 调度。
 
 窗口已创建但 OpenGL 版本不足、纹理初始化或绘制失败时，播放器在当前窗口内改用软件合成。设置 `VP_VIDEO_TRACE=1` 可查看实际 OpenGL 版本、渲染器、纹理格式、上传来源和回退原因。硬件解码仍由播放器设置控制。
 
@@ -221,6 +223,8 @@ SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
 ```sh
 python3 scripts/check-slint-video.py target/release/player-slint
 python3 scripts/check-slint-video.py target/release/player-slint --gles2
+python3 scripts/check-slint-video.py target/release/player-slint --hdr smpte2084
+python3 scripts/check-slint-video.py target/release/player-slint --hdr arib-std-b67
 python3 scripts/check-slint-video.py target/release/player-slint --hardware
 python3 scripts/check-slint-video.py target/release/player-slint --cuda-gl
 ```
