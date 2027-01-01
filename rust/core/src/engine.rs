@@ -278,14 +278,26 @@ impl Session {
         self.audio
             .reset(&self.path, self.audio_index, self.position, self.speed);
     }
+    fn start_clock(&mut self) {
+        if self.paused || self.anchor.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        if !self.audio.waiting_for_first_block(now) {
+            self.anchor = Some((now, self.position));
+        }
+    }
     pub fn pause(&mut self, paused: bool) -> Result<()> {
         if !paused {
             self.timeline.cancel();
         }
         if self.paused != paused {
             self.paused = paused;
-            self.anchor =
-                (!paused && self.shown_start.is_some()).then(|| (Instant::now(), self.position));
+            if paused {
+                self.anchor = None;
+            } else if self.shown_start.is_some() {
+                self.start_clock();
+            }
             self.audio.pause(paused);
         }
         Ok(())
@@ -492,15 +504,13 @@ impl Session {
             }
             end = video.eof && self.position >= self.next_pts;
         }
-        if !self.paused && self.anchor.is_none() {
-            self.anchor = Some((Instant::now(), self.position));
-        }
         if let Err(e) = self.audio.tick(self.position, self.speed, self.paused) {
             if self.video.is_none() {
                 anyhow::bail!(e);
             }
             eprintln!("音轨解码失败 {e}");
         }
+        self.start_clock();
         if std::mem::take(&mut self.seeked) {
             return Ok(Some(Event::Seeked));
         }

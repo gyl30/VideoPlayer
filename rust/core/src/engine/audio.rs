@@ -7,7 +7,10 @@ use std::{
         OnceLock,
         mpsc::{self, Receiver},
     },
+    time::{Duration, Instant},
 };
+
+const FIRST_BLOCK_WAIT: Duration = Duration::from_millis(100);
 
 struct Device(u32);
 impl Device {
@@ -75,12 +78,17 @@ pub(super) struct Output {
     trace_first: bool,
     cancel: Cancel,
     frames: Option<Receiver<Result<Timed<Vec<f32>>, String>>>,
+    first_block_deadline: Option<Instant>,
     thread: super::worker::Thread,
     next: Option<Timed<Vec<f32>>>,
     pub volume: u32,
     pub delay: i32,
 }
 impl Output {
+    pub fn waiting_for_first_block(&self, now: Instant) -> bool {
+        self.frames.is_some() && self.first_block_deadline.is_some_and(|until| now < until)
+    }
+
     pub fn pause(&self, paused: bool) {
         if let Some(d) = &self.device {
             d.pause(paused);
@@ -90,6 +98,7 @@ impl Output {
         self.trace_first = std::env::var_os("VP_VIDEO_TRACE").is_some();
         self.cancel = Cancel::default();
         self.frames = None;
+        self.first_block_deadline = None;
         self.next = None;
         if let Some(d) = &self.device {
             d.pause(true);
@@ -105,6 +114,7 @@ impl Output {
         let stop = self.cancel.0.clone();
         let (tx, rx) = mpsc::sync_channel(8);
         self.frames = Some(rx);
+        self.first_block_deadline = Some(Instant::now() + FIRST_BLOCK_WAIT);
         self.thread = super::worker::Thread::spawn(move || {
             let result = (|| {
                 let mut audio = Audio::open(&path, stop, index as usize, speed)?;
@@ -141,7 +151,10 @@ impl Output {
             }
             if self.next.is_none() {
                 match rx.try_recv() {
-                    Ok(frame) => self.next = Some(frame?),
+                    Ok(frame) => {
+                        self.first_block_deadline = None;
+                        self.next = Some(frame?);
+                    }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.frames = None;
                         break;
@@ -211,6 +224,51 @@ fn amplify(sample: f32, gain: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_waits_only_for_the_first_decoded_block() {
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let mut output = Output {
+            frames: Some(rx),
+            first_block_deadline: Some(now + FIRST_BLOCK_WAIT),
+            ..Output::default()
+        };
+        output.tick(0., 1., false).unwrap();
+        assert!(output.waiting_for_first_block(now));
+        assert!(!output.waiting_for_first_block(now + FIRST_BLOCK_WAIT));
+
+        tx.send(Ok(Timed {
+            pts: 1_000_000_000,
+            duration: 10_000_000,
+            data: vec![0.; 960],
+        }))
+        .unwrap();
+        output.tick(0., 1., true).unwrap();
+        assert!(!output.waiting_for_first_block(now));
+        output.tick(1., 1., false).unwrap();
+        assert!(output.next.is_none());
+        assert!(!output.waiting_for_first_block(now));
+    }
+
+    #[test]
+    fn missing_audio_does_not_hold_the_clock() {
+        for error in [None, Some("decode error")] {
+            let (tx, rx) = mpsc::channel();
+            let now = Instant::now();
+            let mut output = Output {
+                frames: Some(rx),
+                first_block_deadline: Some(now + FIRST_BLOCK_WAIT),
+                ..Output::default()
+            };
+            if let Some(message) = error {
+                tx.send(Err(message.into())).unwrap();
+            }
+            drop(tx);
+            assert_eq!(output.tick(0., 1., false).is_err(), error.is_some());
+            assert!(!output.waiting_for_first_block(now));
+        }
+    }
 
     #[test]
     fn gain_is_symmetric_monotone_and_limited() {
