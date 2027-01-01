@@ -84,3 +84,38 @@ fn playback_keeps_frame_ownership_and_seeks_both_streams() {
     drop(playback);
     assert_eq!(luma(&first.data), red);
 }
+
+#[test]
+#[ignore = "由 scripts/test-rust-ffmpeg.sh 生成含 B 帧的 H.264 样片"]
+fn native_decoder_seeks_across_a_scene_change() {
+    use player_ffmpeg::playback::{Image, Playback};
+
+    let path = PathBuf::from(std::env::var_os("VP_FFMPEG_H264").unwrap());
+    let mut video = Playback::open(&path, Arc::default(), true)
+        .unwrap()
+        .video
+        .unwrap();
+    println!(
+        "{} H.264 hardware={} pixel={}",
+        std::env::consts::OS,
+        video.hardware,
+        video.pixel
+    );
+    if std::env::var_os("VP_REQUIRE_HARDWARE").is_some() {
+        assert!(video.hardware, "未使用硬件解码器");
+    }
+    for target in [1_250_000_000, 999_999_999, 1_000_000_000, 0] {
+        video.seek(target).unwrap();
+        let frame = video.read().unwrap().unwrap();
+        assert!(frame.pts <= target && target < frame.pts + frame.duration);
+        let Image::Yuv(data) = frame.data else {
+            panic!("要求 YUV 输出")
+        };
+        let luma = data.planes()[0].as_ref()[0];
+        if target < 1_000_000_000 {
+            assert!(luma < 30);
+        } else {
+            assert!(luma > 220);
+        }
+    }
+}
