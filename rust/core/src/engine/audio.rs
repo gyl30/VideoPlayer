@@ -46,15 +46,21 @@ impl Device {
     fn queued(&self) -> f64 {
         unsafe { SDL_GetQueuedAudioSize(self.0) as f64 / (48000. * 8.) }
     }
-    fn push(&self, samples: &[f32]) {
+    fn push(&self, samples: &[f32]) -> Result<(), String> {
         // SAFETY: SDL 在返回前复制切片，块长度由解码器限制。
         unsafe {
-            SDL_QueueAudio(
+            if SDL_QueueAudio(
                 self.0,
                 samples.as_ptr().cast(),
                 std::mem::size_of_val(samples) as u32,
-            );
+            ) != 0
+            {
+                return Err(std::ffi::CStr::from_ptr(SDL_GetError())
+                    .to_string_lossy()
+                    .into_owned());
+            }
         }
+        Ok(())
     }
 }
 impl Drop for Device {
@@ -66,6 +72,7 @@ impl Drop for Device {
 #[derive(Default)]
 pub(super) struct Output {
     device: Option<Device>,
+    trace_first: bool,
     cancel: Cancel,
     frames: Option<Receiver<Result<Timed<Vec<f32>>, String>>>,
     thread: super::worker::Thread,
@@ -80,6 +87,7 @@ impl Output {
         }
     }
     pub fn reset(&mut self, path: &Path, index: i32, position: f64, speed: f64) {
+        self.trace_first = std::env::var_os("VP_VIDEO_TRACE").is_some();
         self.cancel = Cancel::default();
         self.frames = None;
         self.next = None;
@@ -165,7 +173,10 @@ impl Output {
                 *v = amplify(*v, level);
             }
             if let Some(d) = &self.device {
-                d.push(samples);
+                d.push(samples)?;
+                if std::mem::take(&mut self.trace_first) {
+                    eprintln!("SDL audio queued {}", frame.pts);
+                }
             }
         }
         if !paused {
