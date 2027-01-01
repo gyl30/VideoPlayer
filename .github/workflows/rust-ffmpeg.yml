@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &media-paths
       - rust/**
+      - .cargo/config.toml
       - scripts/ci/check-hardening.sh
       - scripts/test-rust-ffmpeg.sh
       - Cargo.toml
