@@ -594,12 +594,21 @@ void subtitle_tests::ass_keeps_style()
     QVERIFY(!text.image.isNull());
     QVERIFY(std::abs(visible_area(text).center().x() - 480) <= 3);
     QVERIFY(text.geometry.top() > 460 && text.geometry.bottom() < 540);
-    int green = 0;
-    for (int x = 0; x < text.image.width(); ++x)
+    // 字体和 libass 的位图留白会改变笔画位置，检查整幅字形的实色部分。
+    int opaque = 0;
+    for (int y = 0; y < text.image.height(); ++y)
     {
-        green += text.image.pixelColor(x, text.image.height() / 2) == QColor(0, 255, 0) ? 1 : 0;
+        for (int x = 0; x < text.image.width(); ++x)
+        {
+            const QColor pixel = text.image.pixelColor(x, y);
+            if (pixel.alpha() == 255)
+            {
+                QCOMPARE(pixel, QColor(0, 255, 0));
+                ++opaque;
+            }
+        }
     }
-    QVERIFY(green > 10);
+    QVERIFY(opaque > 10);
     // 内容不变时沿用同一张图像。
     QCOMPARE(track->image_at(1.6, k_plain_layout).image.cacheKey(), text.image.cacheKey());
 
