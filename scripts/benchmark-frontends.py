@@ -59,11 +59,11 @@ def stationary(cpu, process=None):
     return used, {}
 
 
-def playback(window, size, cpu, seconds=1.3, duration=10):
+def playback(window, size, cpu, seconds=1.3, duration=10, sample_memory=None):
     sleep(.3)
     last = wait(lambda: frame_id(window, size), lambda n: n is not None)
     initial = cpu()
-    data = sample_frames(window, size, last, seconds, 60, duration=duration)
+    data = sample_frames(window, size, last, seconds, 60, duration=duration, sample_memory=sample_memory)
     used = cpu() - initial
     elapsed = data.pop("elapsed")
     return dict(**data, fps=round(data["changes"] / elapsed, 2),
@@ -155,7 +155,12 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         row["full_size"] = full
         row["stage"] = "fullscreen"
         full_win = fullscreen(True)
-        row["full"] = playback(full_win, full, cpu, row["full_seconds"], soak + 10)
+
+        def sample_memory(seconds):
+            row.setdefault("soak_rss_mib", []).append([seconds, round(process.memory_info().rss / 2**20, 1)])
+
+        row["full"] = playback(full_win, full, cpu, row["full_seconds"], soak + 10,
+                               sample_memory if soak else None)
         if row.get("media_info"):
             check(info_visible(full_win), "全屏播放期间媒体信息消失")
         player.Pause()
@@ -179,17 +184,23 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         check(app.wait(timeout=5) == 0, "退出失败")
     if name == "cpp":
         row["decoder"] = detect(folder, name)
-    if row["hardware"]:
+    if row["hardware"] or row.get("audio"):
         log = (folder / "player.log").read_text(errors="replace")
+    if row["hardware"]:
         row["cuda_texture"] = "CUDA OpenGL texture upload enabled" in log
         row["cuda_fallback"] = "CUDA 纹理注册或拷贝失败" in log or "CUDA OpenGL texture upload failed" in log
     if name == "slint" and row["hardware"]:
+        row["prepared_seeks"] = log.count("FFmpeg scrub prepared ")
         row["software_previews"] = log.count("FFmpeg seek preview software ")
         row["hardware_handoffs"] = log.count("FFmpeg seek handoff hardware ")
         check("解码器回退" not in log and "hwaccel initialisation returned error" not in log,
               "硬件解码失败或播放中途发生回退")
-    if row.get("audio"):
-        log = (folder / "player.log").read_text(errors="replace")
+    if row.get("audio") and name == "slint":
+        starts = [int(line.split()[-1]) // 1_000_000 for line in log.splitlines() if line.startswith("SDL audio queued ")]
+        row["audio_starts_ms"] = starts
+        check(len(starts) >= 2 and starts[0] < 100 and abs(starts[-1] - row["drag_target_us"] / 1000) < 100,
+              f"首播或拖动续播时音频入队位置异常 {starts} ms")
+    if row.get("audio") and name == "cpp":
         check("audio filter graph configured" in log, "没有解码音轨")
         row["seek_requests"] = log.count("demuxer seek requested")
         worker = next(line for line in log.splitlines() if "sdl audio backend process loop started" in line)
@@ -210,7 +221,7 @@ def measure_seek(row, player, props, position, win, cpu, follow_up, process):
     player.SetPosition(track, 7_000_000)
     wait_frame(win, 420, start)
     row["seek_ms"] = round((monotonic() - start) * 1000)
-    row["paused_pct"], switches = stationary(cpu, process if row.get("audio") else None)
+    row["paused_pct"], switches = stationary(cpu, process if row.get("audio") and row["name"] == "cpp" else None)
     row["paused_rss_mib"] = round(process.memory_info().rss / 2**20, 1)
     check(frame_id(win) == 420 and abs(position() - 7_000_000) < 100_000, "暂停位置不符")
     row["stage"] = "drag"
@@ -276,14 +287,19 @@ def run(args):
         (root / "cache").mkdir(exist_ok=True)
     os.environ.update(SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="xcb")
     clip = root / "frames.mkv"
-    fixture(clip, 60, args.height, h264=True, key_seconds=2 if args.matched_drag else 1,
-            duration=args.soak + 10, b_frames=args.b_frames)
+    key_seconds = args.key_seconds or (2 if args.matched_drag else 1)
+    fixture(clip, 60, args.height, codec=args.codec, key_seconds=key_seconds,
+            duration=args.soak + 10, b_frames=args.b_frames, detail=args.detail)
+    video_mbps = round(clip.stat().st_size * 8 / (args.soak + 10) / 1e6, 2)
     if args.audio:
         muxed = root / "audio.mkv"
         sp.run(["ffmpeg", "-v", "error", "-i", clip, "-f", "lavfi", "-i", "sine=duration=10:sample_rate=44100",
                 "-c:v", "copy", "-c:a", "pcm_s16le", muxed], check=True, timeout=30)
         clip = muxed
     bus, screen = dbus.SessionBus(), display.Display()
+    if args.output_4k:
+        check((screen.screen().width_in_pixels, screen.screen().height_in_pixels) == (3840, 2160),
+              "未能创建 3840×2160 输出")
     order = random.Random(487)
     failed = False
     with window_manager(root, nvidia=args.nvidia):
@@ -301,6 +317,7 @@ def run(args):
                 folder = root / f"{i}-{name}{suffix}"
                 folder.mkdir(mode=0o700)
                 row = dict(name=name, height=args.height, hardware=args.hardware, trial=i,
+                           codec=args.codec, key_seconds=key_seconds, video_mbps=video_mbps, detail=args.detail,
                            matched_drag=args.matched_drag, media_info=args.media_info, b_frames=args.b_frames,
                            reuse_cache=args.reuse_cache, full_seconds=args.soak or args.full_sample)
                 if args.audio:
@@ -335,6 +352,10 @@ if __name__ == "__main__":
     parser.add_argument("--follow-up", action="store_true", help="目标帧出现后立即逐帧并恢复播放")
     parser.add_argument("--audio", action="store_true", help="给逐帧样片加入 PCM 音轨，验证恢复播放")
     parser.add_argument("--height", type=int, choices=(1080, 2160), default=1080)
+    parser.add_argument("--output-4k", action="store_true", help="使用 3840×2160 虚拟桌面，NVIDIA 模式需要 Sway")
+    parser.add_argument("--codec", choices=("h264", "hevc", "hevc-pq", "av1"), default="h264")
+    parser.add_argument("--key-seconds", type=int, choices=range(1, 11), help="关键帧最大间隔秒数")
+    parser.add_argument("--detail", action="store_true", help="给画面上方四分之一加入动态噪声，提高实际码率")
     parser.add_argument("--matched-drag", action="store_true", help="用两秒关键帧间隔，严格核对拖动到第五秒的第 300 帧")
     parser.add_argument("--b-frames", action="store_true", help="在 H.264 样片中加入连续三张 B 帧，包含参考和非参考帧")
     parser.add_argument("--media-info", action="store_true", help="在窗口和全屏播放时显示媒体信息，跳转前关闭")
@@ -344,8 +365,12 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=5, help="预热一轮后正式运行次数")
     parser.add_argument("--isolated", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if (args.cpp_baseline or args.audio) and args.players != ["cpp"]:
-        parser.error("C++ 版本对照和带音轨测试要求 --players cpp")
+    if args.detail and args.media_info:
+        parser.error("动态噪声会干扰媒体信息面板的文字检测")
+    if args.b_frames and args.codec != "h264":
+        parser.error("--b-frames 仅用于 H.264")
+    if args.cpp_baseline and args.players != ["cpp"]:
+        parser.error("C++ 版本对照要求 --players cpp")
     if args.slint_baseline and args.players != ["slint"]:
         parser.error("Slint 版本对照要求 --players slint")
     if args.audio and not args.follow_up:
@@ -361,5 +386,5 @@ if __name__ == "__main__":
     if args.rounds < 0:
         parser.error("轮数不能为负数")
     if not args.isolated:
-        sys.exit(isolated_session("vp-frontends-", nvidia=args.nvidia))
+        sys.exit(isolated_session("vp-frontends-", nvidia=args.nvidia, output_4k=args.output_4k))
     sys.exit(run(args))

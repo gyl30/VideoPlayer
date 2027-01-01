@@ -33,7 +33,7 @@ cmake --build build --target VideoPlayer
 
 在仓库根目录运行 Cargo。`.cargo/config.toml` 只对 Windows x64 GNU 目标的 bindgen 排除 Clang 23 的 AMX 内部类型，避免生成互斥的 `packed` 和 `align` 属性。FFmpeg 的布局检查保持启用。
 
-安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧和双声道 AAC 的 MP4，检查中文路径、音视频往返定位、样点裁剪、帧引用寿命、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint、SDL2、libass、Cairo 和 Pango。
+安装带 libx264 的 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧和双声道 AAC 的 MP4，检查中文路径、音视频往返定位、样点裁剪、帧引用寿命、预览颜色、显示顺序和片尾排空。另一个 H.264 长 GOP 样片在第一秒从黑变白，测试逐帧核对切换边界两侧的时间戳和亮度。日志里的 `hardware` 表示实际解码路径。需要强制验收硬解时运行 `VP_REQUIRE_HARDWARE=1 bash scripts/test-rust-ffmpeg.sh --release`。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint、SDL2、libass、Cairo 和 Pango。
 
 ## Linux 开发环境
 
@@ -278,7 +278,9 @@ python3 -B scripts/benchmark-frontends.py --players slint --slint-baseline /path
 
 `--matched-drag` 检查暂停定位到第 420 帧、拖动到第 300 帧。`--follow-up` 随后核对第 301 帧和续播一秒内的帧号。其中 `resume_ms` 从逐帧后的播放命令计时，直到窗口帧号推进。随后再暂停 320 至 400 毫秒，各轮错开 20 毫秒，按同一标准记录 `paused_resume_ms`。两次续播均通过 MPRIS 发起。
 
-`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
+暂停拖动时，符合条件的 H.264 硬解视频会按缩略图对应的整秒预读。连续停留 35 毫秒后才开始准备。松手时只允许从预读位置向前追赶半秒以内的目标，按实际时间戳和帧时长选帧。反向越过预读位置或预读超时后重新定位。取消拖动会释放待交接的解码任务。
+
+`prepared_seeks` 统计松手时接收预读任务的次数。`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
 
 单独检查 Slint 音画同步还需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
 
@@ -288,12 +290,33 @@ for ms in 0 200 -200; do
 done
 ```
 
-每种条件使用一段 10 秒、60 fps 的无声 H.264 样片。帧号条带上下是移动的灰阶色块。每个前端使用独立配置，先预热一轮，再按固定种子打乱顺序测五轮。每行记录一次启动，`trial=0` 只用于预热。遇到失败会保留已测字段、阶段和错误，继续测其他前端，最后返回非零。比较时按分辨率、前端和实际解码器分组，报告成功数、失败数、中位数和范围。停帧单独统计，保留零帧率。
+默认使用一段 10 秒、60 fps 的无声 H.264 样片。帧号条带上下是移动的灰阶色块。每个前端使用独立配置，先预热一轮，再按固定种子打乱顺序测五轮。每行记录一次启动，`trial=0` 只用于预热。遇到失败会保留已测字段、阶段和错误，继续测其他前端，最后返回非零。比较时按分辨率、前端和实际解码器分组，报告成功数、失败数、中位数和范围。停帧单独统计，保留零帧率。
 
 - `hardware` 是偏好，`decoder` 是日志中实际出帧的解码器。Rust 在打开拖动预览前取样，避免混入预览的软解记录。C++ 在退出后读取刷盘的日志。
 - `window` 和 `full` 分别在 1080×680 和 1200×800 窗口采样约 1.3 秒。`fps` 按观察到的帧号变化计数，`advanced` 是源帧推进量，`max_gap_ms` 是采样内连续未换帧的最长时间。全屏指虚拟桌面全屏，4K 是输入分辨率。用 `--full-sample` 将全屏采样时间设为 1 至 5 秒，保留交互测试。`full_seconds` 记录计划采样时长。此选项与 `--soak` 互斥。
 - `cpu_pct` 和 `rss_mib` 包括播放器的子进程。RSS 求和可能重复计算共享页。单核满载按 100% 计，`paused_pct` 和 `idle_pct` 分别在暂停跳转和停止播放 300 毫秒后测一秒。桌面合成器不计入。
 - `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。找到窗口后，脚本每次未读到有效帧号就等待 3 毫秒再采样。旧版脚本在首帧采样时等待 30 毫秒。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
+
+### 复测不同编码、输出尺寸和连续播放
+
+下列命令在隔离桌面上各运行一次，用于核对播放和定位。去掉 `--rounds 0` 可多测五轮。需要安装对应的 FFmpeg 编码器。HEVC 使用 libx265，AV1 使用 libaom。测试 HEVC PQ 时还要用 ffprobe 核对 10 位、BT.2020 和 SMPTE 2084 标记。
+
+```sh
+benchmark_slint_scenario() {
+    python3 -B scripts/benchmark-frontends.py --players slint --nvidia --reuse-cache --rounds 0 "$@"
+}
+benchmark_slint_scenario --output-4k --height 2160 --hardware --b-frames --audio --matched-drag --follow-up --full-sample 5
+benchmark_slint_scenario --detail --key-seconds 6 --hardware --b-frames --audio --matched-drag --follow-up
+benchmark_slint_scenario --codec hevc --matched-drag --follow-up --audio
+benchmark_slint_scenario --codec av1 --matched-drag --follow-up --audio
+benchmark_slint_scenario --codec hevc-pq --matched-drag --follow-up
+benchmark_slint_scenario --height 2160 --hardware --soak 120
+```
+
+- `--height` 选择输入高度。`--output-4k` 要求虚拟桌面和全屏窗口均为 3840×2160。NVIDIA 模式使用 Sway 和 swaymsg，其他模式使用 Xvfb。该测试无法测量物理面板刷新或 HDR 输出。
+- `--detail` 在画面上部加入动态噪声，保留中间的帧号。脚本用封装音轨前的文件大小和时长估算 `video_mbps`。`--key-seconds` 覆盖默认的关键帧间隔。
+- `--audio` 加入 PCM 音轨。Slint 的 `audio_starts_ms` 记录各次定位后首个成功送入 SDL 的音频块时间戳。脚本使用 SDL 虚拟设备。要核对实际音画偏差，请运行上面的 PulseAudio 对照。
+- `--soak` 连续采样全屏画面，不执行交互。`soak_rss_mib` 从第一秒起每五秒记录一次播放器主进程的常驻内存，每项为经过秒数与 MiB 数。
 
 ### 显示媒体信息时的播放性能
 

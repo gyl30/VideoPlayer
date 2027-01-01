@@ -94,7 +94,7 @@ def run(args):
     root = args.isolated
     configure_desktop(root)
     clip = root / "frames.mkv"
-    fixture(clip, 60, 2160, h264=True)
+    fixture(clip, 60, 2160, codec="h264")
     bus, screen = dbus.SessionBus(), display.Display()
     with bench["window_manager"](root, nvidia=False):
         sleep(.8)

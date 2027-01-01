@@ -297,7 +297,7 @@ def run(args):
     for kind in args.clips:
         clips[kind] = root / f"{kind}.mkv"
         duration = 21 if args.keys else 10
-        fixture(clips[kind], FPS, 2160, h264=True, key_seconds=args.key_seconds,
+        fixture(clips[kind], FPS, 2160, codec="h264", key_seconds=args.key_seconds,
                 duration=duration, b_frames=kind == "bframes")
         if args.audio:
             muxed = root / f"{kind}-audio.mkv"
