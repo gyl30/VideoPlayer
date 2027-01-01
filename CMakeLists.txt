@@ -9,7 +9,6 @@ if(NOT is_multi_config AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 include(GNUInstallDirs)
-include(CheckCXXCompilerFlag)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,65 +43,7 @@ if(ENABLE_UBSAN)
     list(APPEND SANITIZER_LINK_FLAGS -fsanitize=undefined)
 endif()
 
-set(HARDENING_FLAGS_COMMON
-    -Wall -Wformat -Wformat=2 -Wconversion -Wimplicit-fallthrough
-    -Werror=format-security
-    -fstack-protector-strong
-)
-
-if(UNIX AND NOT APPLE)
-    list(APPEND HARDENING_FLAGS_COMMON
-        -fstack-clash-protection
-        -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
-        -fPIE
-    )
-endif()
-
-list(APPEND HARDENING_FLAGS_COMMON -D_GLIBCXX_ASSERTIONS)
-
-set(HARDENING_LINKER_FLAGS "")
-
-if(UNIX AND NOT APPLE)
-    list(APPEND HARDENING_LINKER_FLAGS
-        -pie
-        -Wl,-z,noexecstack
-        -Wl,-z,relro
-        -Wl,-z,now
-        -Wl,--as-needed
-        -Wl,-z,nodlopen
-        -Wl,--no-copy-dt-needed-entries
-    )
-endif()
-
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
-    list(APPEND HARDENING_FLAGS_COMMON -Wtrampolines)
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0)
-        list(APPEND HARDENING_FLAGS_COMMON -Wbidi-chars=any)
-    endif()
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
-        list(APPEND HARDENING_FLAGS_COMMON -fstrict-flex-arrays=3)
-    endif()
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15.0)
-        list(APPEND HARDENING_FLAGS_COMMON -fzero-init-padding-bits=all)
-    endif()
-endif()
-
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    list(APPEND HARDENING_FLAGS_COMMON -fcf-protection=full)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
-    list(APPEND HARDENING_FLAGS_COMMON -mbranch-protection=standard)
-endif()
-
-set(HARDENING_FLAGS_PRODUCTION
-    -fno-delete-null-pointer-checks
-    -fno-strict-overflow
-    -fno-strict-aliasing
-)
-
-check_cxx_compiler_flag("-ftrivial-auto-var-init=zero" HAS_FLAG_TRIVIAL_AUTO_VAR_INIT_ZERO)
-if(HAS_FLAG_TRIVIAL_AUTO_VAR_INIT_ZERO)
-    list(APPEND HARDENING_FLAGS_PRODUCTION -ftrivial-auto-var-init=zero)
-endif()
+include(cmake/Hardening.cmake)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -214,15 +155,10 @@ add_executable(VideoPlayer
     resources.qrc
 )
 
-target_compile_options(VideoPlayer PRIVATE
-    ${HARDENING_FLAGS_COMMON}
-    $<$<CONFIG:Release,RelWithDebInfo>:${HARDENING_FLAGS_PRODUCTION}>
-    -isystem /usr/local/include
-)
-
-target_link_options(VideoPlayer PRIVATE
-    ${HARDENING_LINKER_FLAGS}
-)
+target_link_libraries(VideoPlayer PRIVATE player_hardening)
+if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+    target_include_directories(VideoPlayer SYSTEM PRIVATE /usr/local/include)
+endif()
 
 if(SANITIZER_COMPILE_FLAGS)
     target_compile_options(VideoPlayer PRIVATE ${SANITIZER_COMPILE_FLAGS})

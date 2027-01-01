@@ -7,8 +7,14 @@
 
 #ifdef __GLIBC__
 
+#ifdef VP_QUEUE_TSAN
+// 直接调用 glibc 会绕过 TSan 对等待期间解锁与重新加锁的跟踪。
+extern "C" int __interceptor_pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);
+constexpr auto real_wait = __interceptor_pthread_cond_wait;
+#else
 using wait_function = int (*)(pthread_cond_t *, pthread_mutex_t *);
 wait_function real_wait = nullptr;
+#endif
 std::atomic<bool> gate{true};
 std::atomic<bool> entering_wait{false};
 std::atomic<bool> release_wait{false};
@@ -197,7 +203,9 @@ bool discard_preserves_new_frames()
 
 int main()
 {
+#ifndef VP_QUEUE_TSAN
     real_wait = reinterpret_cast<wait_function>(dlvsym(RTLD_NEXT, "pthread_cond_wait", "GLIBC_2.3.2"));
+#endif
     for (int capacity : {1, 3, 100})
     {
         for (bool producer : {false, true})
