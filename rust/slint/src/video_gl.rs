@@ -174,16 +174,33 @@ pub(super) struct VideoGl {
     textures: Vec<Texture>,
     upload: player_core::TextureUpload,
     limit: usize,
+    trace: bool,
+    last_upload: Option<&'static str>,
 }
 
 impl VideoGl {
     pub(super) fn new(gl: gl::Context) -> Result<Self, String> {
         let v = gl.version();
+        let api = if v.is_embedded { "OpenGL ES" } else { "OpenGL" };
+        let trace = std::env::var_os("VP_VIDEO_TRACE").is_some();
+        if trace {
+            // SAFETY: Slint 已在当前线程激活此窗口的上下文。
+            let renderer = unsafe { gl.get_parameter_string(gl::RENDERER) };
+            eprintln!(
+                "视频上下文 {api} {}.{}，渲染器 {renderer}",
+                v.major, v.minor
+            );
+        }
         if (v.major, v.minor) < (3, if v.is_embedded { 0 } else { 3 }) {
-            return Err("视频纹理需要 OpenGL 3.3 或 OpenGL ES 3.0".into());
+            return Err(format!(
+                "当前为 {api} {}.{}，视频纹理需要 OpenGL 3.3 或 OpenGL ES 3.0",
+                v.major, v.minor
+            ));
         }
         unsafe {
             let mut this = Self {
+                trace,
+                last_upload: None,
                 program: gl.create_program()?,
                 wide: None,
                 ambient: None,
@@ -256,7 +273,8 @@ impl VideoGl {
             self.textures[4].bind(gl, 0, dst, gl::RGBA, None)?;
             let output = self.textures[4].name;
             let nv12 = upload_planes(gl, &mut self.textures, &mut self.upload, frame)?;
-            if frame.native().is_some() && (x > 1. || y > 1.) {
+            let native = frame.native().is_some();
+            if native && (x > 1. || y > 1.) {
                 ambient::render(gl, &mut self.ambient, &mut self.textures, &frame.matrix())?;
             } else if let Some(bg) = frame.background() {
                 let size = bg.size();
@@ -293,6 +311,19 @@ impl VideoGl {
             let error = gl.get_error();
             if error != gl::NO_ERROR {
                 return Err(format!("视频渲染错误 {error:#x}"));
+            }
+            if self.trace {
+                let upload = if native {
+                    "NV12 (CUDA)"
+                } else if nv12 {
+                    "NV12 (主存)"
+                } else {
+                    "I420 (主存)"
+                };
+                if self.last_upload != Some(upload) {
+                    eprintln!("YUV texture {upload} {w}×{h} -> {size:?}");
+                    self.last_upload = Some(upload);
+                }
             }
             Ok(output.0)
         })

@@ -33,27 +33,35 @@ enum Mode {
 
 pub(super) struct VideoOutput {
     mode: Cell<Mode>,
+    started: Cell<bool>,
     release: Cell<bool>,
     pending: Cell<Option<(YuvFrame, bool)>>,
     paused_image: Cell<Option<(YuvFrame, [u32; 2])>>,
 }
 
 impl VideoOutput {
-    pub fn attach(ui: &Viewer) -> (Rc<Self>, Player) {
-        let output = Rc::new(Self {
+    pub fn rendering_started(&self) -> bool {
+        self.started.get()
+    }
+
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self {
             mode: Cell::new(Mode::Texture),
+            started: Cell::new(false),
             release: Cell::new(false),
             pending: Cell::new(None),
             paused_image: Cell::new(None),
-        });
-        let video = output.clone();
+        })
+    }
+
+    pub fn attach(self: &Rc<Self>, ui: &Viewer) -> Player {
+        let video = self.clone();
         let weak = ui.as_weak();
         let mut renderer: Option<VideoGl> = None;
-        let trace = std::env::var_os("VP_VIDEO_TRACE").is_some();
-        let mut traced = false;
         let result = ui
             .window()
             .set_rendering_notifier(move |state, api| match state {
+                RenderingState::RenderingSetup => video.started.set(true),
                 RenderingState::BeforeRendering => {
                     if video.release.replace(false)
                         && let Some(gl) = renderer.take()
@@ -78,16 +86,6 @@ impl VideoOutput {
                     }
                     match render(&mut renderer, api, &frame, size) {
                         Ok(image) => {
-                            if trace && !traced {
-                                traced = true;
-                                let format =
-                                    if frame.native().is_some() || frame.planes().len() == 2 {
-                                        "NV12"
-                                    } else {
-                                        "I420"
-                                    };
-                                eprintln!("YUV texture {format} {:?} -> {size:?}", frame.size());
-                            }
                             ui.set_picture(image);
                             if paused {
                                 video.paused_image.set(Some((frame, size)));
@@ -117,13 +115,15 @@ impl VideoOutput {
                 }
                 _ => {}
             });
-        let player = if result.is_ok() {
-            Player::new_with_yuv("slint")
-        } else {
-            output.mode.set(Mode::Canvas);
+        if let Err(error) = result {
+            if std::env::var_os("VP_VIDEO_TRACE").is_some() {
+                eprintln!("渲染回调不可用，使用软件合成：{error}");
+            }
+            self.mode.set(Mode::Canvas);
             Player::new("slint")
-        };
-        (output, player)
+        } else {
+            Player::new_with_yuv("slint")
+        }
     }
 
     pub fn update(&self, ui: &Viewer, player: &mut Player) {

@@ -316,9 +316,41 @@ fn bind_input(viewer: &Viewer, player: Rc<RefCell<Player>>) -> Rc<RefCell<winit_
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let prefer_gl = cfg!(windows) && std::env::var_os("SLINT_BACKEND").is_none();
+    let output = video::VideoOutput::new();
+    match run(output.clone(), prefer_gl) {
+        Err(error) if prefer_gl && !output.rendering_started() => {
+            eprintln!("OpenGL 窗口初始化失败，改用软件渲染重新启动：{error}");
+            restart_with_software()
+        }
+        result => result,
+    }
+}
+
+// Slint 在窗口首次显示时才创建上下文，已安装的后端不能在进程内替换。
+// 仅给子进程指定后端，避免再次触发重试。
+fn restart_with_software() -> Result<(), slint::PlatformError> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位播放器：{e}"))?;
+    let status = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("SLINT_BACKEND", "winit-software")
+        .status()
+        .map_err(|e| format!("无法启动软件渲染进程：{e}"))?;
+    if !status.success() {
+        return Err(format!("软件渲染进程异常退出：{status}").into());
+    }
+    Ok(())
+}
+
+fn run(output: Rc<video::VideoOutput>, prefer_gl: bool) -> Result<(), slint::PlatformError> {
+    if prefer_gl {
+        slint::BackendSelector::new()
+            .renderer_name("femtovg".into())
+            .require_opengl_with_version(3, 3)
+            .select()?;
+    }
     let viewer = Viewer::new()?;
-    let (output, player) = video::VideoOutput::attach(&viewer);
-    let player = Rc::new(RefCell::new(player));
+    let player = Rc::new(RefCell::new(output.attach(&viewer)));
     let input = bind_input(&viewer, player.clone());
     // 预览解码完成时唤醒窗口，避免暂停时还要等下一次播放定时器。
     let weak = viewer.as_weak();
@@ -522,5 +554,10 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         previous = state;
     });
-    viewer.run()
+    let result = viewer.run();
+    if prefer_gl && result.is_err() {
+        // 异常退出也要解除窗口对回调和播放器单实例锁的引用。
+        let _ = viewer.hide();
+    }
+    result
 }

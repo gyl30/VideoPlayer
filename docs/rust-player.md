@@ -192,6 +192,8 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 ### Slint 视频纹理
 
+Windows 未设置 `SLINT_BACKEND` 时，播放器优先向 FemtoVG 请求桌面 OpenGL 3.3。Slint 在首次显示窗口时创建上下文，实际版本由驱动决定。若渲染开始前窗口初始化返回错误，播放器保留原始启动参数，用 `winit-software` 子进程重试一次。原进程等待子进程退出。显式设置 `SLINT_BACKEND` 会跳过这套策略。Linux 和 macOS 沿用 Slint 默认选择。
+
 Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上传 FFmpeg 输出的 8 位 I420 或 NV12 平面。着色器按视频的色彩矩阵、范围和色度采样位置转换颜色，并在缩小时合并多个采样点。3840×2160 每帧的有效数据从 BGRA 的 33.18 MB 减至 12.44 MB，未计行填充。
 
 Linux 构建时，若 pkg-config 能找到 `ffnvcodec` 和 FFmpeg 开发库，Cargo 会尝试编译 CUDA 与 OpenGL 的互操作模块。也可用 `FFMPEG_DIR` 指定 FFmpeg。运行时动态加载 NVIDIA 驱动，无需安装 CUDA 工具包。其他平台和未编入该模块的构建继续使用主存上传。
@@ -200,7 +202,7 @@ Linux 构建时，若 pkg-config 能找到 `ffnvcodec` 和 FFmpeg 开发库，Ca
 
 媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览、HDR 色调映射和旋转仍使用共享画布。
 
-视频纹理初始化或绘制失败后，当前窗口退回软件合成。可以用以下命令查看首次使用的纹理格式和尺寸，或强制整个窗口使用软件渲染。硬件解码仍由播放器设置控制。
+窗口已创建但 OpenGL 版本不足、纹理初始化或绘制失败时，播放器在当前窗口内改用软件合成。设置 `VP_VIDEO_TRACE=1` 可查看实际 OpenGL 版本、渲染器、纹理格式、上传来源和回退原因。硬件解码仍由播放器设置控制。
 
 ```sh
 cargo build --release --locked -p player-slint
@@ -208,10 +210,11 @@ VP_VIDEO_TRACE=1 target/release/player-slint /path/to/video.mp4
 SLINT_BACKEND=winit-software target/release/player-slint /path/to/video.mp4
 ```
 
-下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、支持 libx264 的 FFmpeg。后两条命令另需可用的 NVIDIA 解码设备。`--cuda-gl` 还会检查是否实际启用了 CUDA 纹理上传，遇到回退就报错。可加 `--reference 旧版路径` 使用单独的参照程序。
+下列命令对照暂停、开关媒体信息、悬停预览、改变尺寸、进出全屏和调节音量时的实际画面。需要下节所列的隔离桌面环境、python3-pil、python3-psutil、支持 libx264 的 FFmpeg。`--gles2` 使用 Mesa 将 FemtoVG 的上下文限制在 OpenGL ES 2.0，检查当前窗口能否退回软件合成。后两条命令另需可用的 NVIDIA 解码设备。`--cuda-gl` 还会检查是否实际启用了 CUDA 纹理上传，遇到回退就报错。可加 `--reference 旧版路径` 使用单独的参照程序。
 
 ```sh
 python3 scripts/check-slint-video.py target/release/player-slint
+python3 scripts/check-slint-video.py target/release/player-slint --gles2
 python3 scripts/check-slint-video.py target/release/player-slint --hardware
 python3 scripts/check-slint-video.py target/release/player-slint --cuda-gl
 ```
