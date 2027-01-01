@@ -16,6 +16,8 @@ cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --target VideoPlayer
 ```
 
+两套构建的加固选项、产物检查和运行时测试见[播放器构建加固](hardening.md)。
+
 ## 播放内核
 
 播放、预览和逐帧定位都直接调用 FFmpeg。主播放与预览分别打开本地文件，使用独立的解码上下文。播放器无需安装 FFmpeg 命令行工具。生成测试样片需要 `ffmpeg`。
