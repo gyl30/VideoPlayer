@@ -341,6 +341,21 @@ fn first_picture_arrives_without_periodic_polling() {
 }
 
 #[test]
+fn resume_counts_time_before_the_next_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let video = tmp.path().join("resume.webm");
+    fixture(&video, RED);
+    let mut p = Player::create("resume", tmp.path().into(), vec![video]);
+    wait_for(&mut p, |p| p.state().video);
+    p.dispatch(Action::Pause);
+    let at = p.times().0;
+    p.dispatch(Action::Play);
+    std::thread::sleep(Duration::from_millis(10));
+    p.tick();
+    assert!(p.times().0 >= at + 0.009);
+}
+
+#[test]
 fn refresh_tracks_video_rate_and_paused_scrubbing() {
     let tmp = tempfile::tempdir().unwrap();
     let video = tmp.path().join("60fps.webm");

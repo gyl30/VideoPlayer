@@ -227,21 +227,33 @@ def measure_seek(row, player, props, position, win, cpu, follow_up, process):
         row["step_cpu_ms"] = round((cpu() - before) * 1000)
         check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "逐帧后未保持暂停")
         row["stage"] = "resume"
-        start = monotonic()
-        player.Play()
-        while (first := frame_id(win) or 0) <= row["drag_frame"] + 1:
-            check(monotonic() - start < 3, "恢复播放后画面未推进")
-            sleep(.003)
-        row["resume_ms"] = round((monotonic() - start) * 1000, 2)
+        first, row["resume_ms"] = resume(player, win, row["drag_frame"] + 1)
         row["handoff"] = sample_frames(win, WINDOW, first, 1, 60)
         check(row["handoff"]["advanced"] >= 54, "恢复播放后一秒内画面推进不足")
         check(props.Get(PLAYER, "PlaybackStatus") == "Playing", "恢复播放后状态不符")
+        row["stage"] = "paused_resume"
+        player.Pause()
+        wait(lambda: props.Get(PLAYER, "PlaybackStatus"), lambda s: s == "Paused", interval=.003)
+        sleep(.32 + .02 * (row["trial"] % 5))
+        paused = frame_id(win)
+        check(paused is not None, "暂停后无法辨认帧号")
+        _, row["paused_resume_ms"] = resume(player, win, paused)
+        check(props.Get(PLAYER, "PlaybackStatus") == "Playing", "暂停后续播状态不符")
     elif matched:
         sleep(.1)
         check(props.Get(PLAYER, "PlaybackStatus") == "Paused", "拖动后未保持暂停")
         check(frame_id(win) == row["drag_frame"] and abs(position() - row["drag_target_us"]) < 1_000,
               "拖动后画面或位置未稳定在目标帧")
     return switches
+
+
+def resume(player, win, paused):
+    start = monotonic()
+    player.Play()
+    while (first := frame_id(win) or 0) <= paused:
+        check(monotonic() - start < 3, "恢复播放后画面未推进")
+        sleep(.003)
+    return first, round((monotonic() - start) * 1000, 2)
 
 
 def wait_frame(win, target, start):

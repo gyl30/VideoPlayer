@@ -188,6 +188,8 @@ VP_UI_CASES=16384 build/tests/play_order_tests fuzz_shuffle_navigation
 
 ## 播放刷新
 
+打开媒体时，探测线程提交结果和解码线程交付第一张画面后都会通知 Slint。窗口把下一次刷新提前到 1 毫秒后，随后恢复常规调度。Linux 下在暂停时收到 MPRIS 命令也会提前刷新。恢复播放时，若目标画面已经显示，视频时钟随音频一起启动。若还在等待定位结果，时钟等目标画面到达后再启动。
+
 播放时，Rust 版根据视频帧率、倍速和当前操作调整刷新间隔。全屏直接显示 CUDA 画面时，定时器按播放时钟和下一帧时间戳计算等待时间，限制在 2 至 33 毫秒。窗口播放、软件预览和其他后端沿用原有刷新策略。帧率未知时按 30 fps 估算。实际显示帧率受解码、绘制和桌面合成速度限制。
 
 ### Slint 视频纹理
@@ -270,7 +272,9 @@ python3 -B scripts/benchmark-frontends.py --players slint --slint-baseline /path
 
 加上 `--reuse-cache` 可在本次隔离会话内创建并共用 `XDG_CACHE_HOME` 目录，让图形驱动有机会复用预热时写入的着色器缓存。脚本记录 `reuse_cache`，实际是否命中取决于驱动。默认沿用历史测试环境，不预建此目录。比较首帧时，两版应使用同一脚本和相同的缓存设置。
 
-`--matched-drag` 检查暂停定位到第 420 帧、拖动到第 300 帧。`--follow-up` 随后核对第 301 帧和续播一秒内的帧号。`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
+`--matched-drag` 检查暂停定位到第 420 帧、拖动到第 300 帧。`--follow-up` 随后核对第 301 帧和续播一秒内的帧号。其中 `resume_ms` 从逐帧后的播放命令计时，直到窗口帧号推进。随后再暂停 320 至 400 毫秒，各轮错开 20 毫秒，按同一标准记录 `paused_resume_ms`。两次续播均通过 MPRIS 发起。
+
+`software_previews` 和 `hardware_handoffs` 分别统计实际用到的辅助软解和主硬解接手次数。再次跳转可以中止前一次预览。`paused_rss_mib` 在首次跳转后暂停约 1.3 秒采样，`drag_rss_mib` 在拖动目标出现后采样。
 
 单独检查 Slint 音画同步还需 PulseAudio 和 Python 的 dbus、Xlib 绑定。
 

@@ -280,7 +280,8 @@ impl Session {
         }
         if self.paused != paused {
             self.paused = paused;
-            self.anchor = None;
+            self.anchor =
+                (!paused && self.shown_start.is_some()).then(|| (Instant::now(), self.position));
             self.audio.pause(paused);
         }
         Ok(())
