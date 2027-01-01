@@ -154,7 +154,10 @@ void subtitle_tests::initTestCase()
     media_fixture::run_ffmpeg(inputs + maps +
                               QStringList{"-disposition:s:0", "0", "-disposition:s:1", "default", "-c:s", "srt", directory_.filePath("srt.mkv")});
     media_fixture::run_ffmpeg(inputs + maps + QStringList{"-c:s", "ass", directory_.filePath("ass.mkv")});
-    media_fixture::run_ffmpeg(inputs + maps + QStringList{"-c:s", "mov_text", directory_.filePath("text.mp4")});
+    if (media_fixture::has_encoder("mov_text"))
+    {
+        media_fixture::run_ffmpeg(inputs + maps + QStringList{"-c:s", "mov_text", directory_.filePath("text.mp4")});
+    }
 
     const QSize canvas(1920, 1080);
     const QString pictures = write_file(
@@ -299,6 +302,10 @@ void subtitle_tests::embedded_tracks_data()
 void subtitle_tests::embedded_tracks()
 {
     QFETCH(QString, file);
+    if (file == "text.mp4" && !media_fixture::has_encoder("mov_text"))
+    {
+        QSKIP("此项需要 FFmpeg 的 mov_text 编码器");
+    }
     playback_session session;
     QVERIFY(session.open(directory_.filePath(file).toStdString(), {}));
     QCOMPARE(session.subtitles().size(), size_t(2));

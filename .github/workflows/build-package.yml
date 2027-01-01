@@ -211,7 +211,8 @@ jobs:
                 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                   cmake make g++ pkg-config file ffmpeg qt6-base-dev libqt6opengl6-dev \
                   libqt6svg6-dev libass-dev libsdl2-dev libavformat-dev libavcodec-dev \
-                  libavutil-dev libavfilter-dev libswscale-dev
+                  libavutil-dev libavfilter-dev libswscale-dev \
+                  xvfb xauth qt6-qpa-plugins libgl1-mesa-dri
               else
                 if [[ -f /etc/rocky-release ]]; then
                   dnf install -y epel-release dnf-plugins-core
@@ -220,12 +221,13 @@ jobs:
                 dnf install -y cmake make gcc-c++ pkgconf-pkg-config rpm-build ffmpeg-free \
                   qt6-qtbase-devel qt6-qtsvg-devel SDL2-devel libass-devel \
                   libavformat-free-devel libavcodec-free-devel libavutil-free-devel \
-                  libavfilter-free-devel libswscale-free-devel
+                  libavfilter-free-devel libswscale-free-devel \
+                  xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers
               fi
-              cmake -S . -B build-package -DCMAKE_BUILD_TYPE=Release
+              cmake -S . -B build-package -DCMAKE_BUILD_TYPE=Release -DPLAYER_TEST_QPA_PLATFORM=xcb
               cmake --build build-package -j2
               bash scripts/ci/check-hardening.sh build-package/VideoPlayer
-              ctest --test-dir build-package --output-on-failure
+              LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ctest --test-dir build-package --output-on-failure
               bash scripts/ci/package-linux.sh build-package dist
             '
 

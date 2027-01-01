@@ -13,21 +13,6 @@ extern "C"
 
 namespace
 {
-int software_threads(const AVCodecParameters &stream, AVRational rate)
-{
-    const bool h264 = stream.codec_id == AV_CODEC_ID_H264;
-    const int64_t pixels = static_cast<int64_t>(stream.width) * stream.height;
-    constexpr int k_uhd_pixels = 3840 * 2160;
-    if ((h264 || stream.codec_id == AV_CODEC_ID_HEVC) && pixels > 0 && pixels <= k_uhd_pixels &&
-        (stream.format == AV_PIX_FMT_YUV420P || stream.format == AV_PIX_FMT_YUV420P10LE) &&
-        rate.num > 0 && rate.den > 0 && rate.num <= 30LL * rate.den)
-    {
-        const int limit = pixels <= 1920 * 1080 ? 4 : (h264 ? 6 : 8);
-        return std::min(limit, av_cpu_count());
-    }
-    return h264 && pixels >= k_uhd_pixels ? std::min(8, av_cpu_count()) : 0;
-}
-
 // 裁掉目标之前的采样，使音频恰好从目标处开始。
 void trim_audio_start(media_frame &frame, int64_t target, int skipped_samples)
 {
@@ -233,7 +218,7 @@ bool decoder::open_codec_context(bool try_hardware, nvdec_session *previous)
     }
 
     codec_ctx_->pkt_timebase = time_base_;
-    codec_ctx_->thread_count = software_threads(*codec_par_, frame_rate_);
+    codec_ctx_->thread_count = std::min(video_budget::software_thread_limit(*codec_par_, frame_rate_), av_cpu_count());
     if (avcodec_open2(codec_ctx_, codec, nullptr) < 0)
     {
         LOG_ERROR("decoder avcodec open2 failed name {}", name_);

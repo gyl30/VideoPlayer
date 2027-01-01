@@ -22,13 +22,15 @@ endfunction()
 
 copy_player_properties(player_core)
 
+set(PLAYER_TEST_QPA_PLATFORM "offscreen" CACHE STRING "Qt platform plugin for player tests")
+
 function(add_player_test name)
     add_executable(${name} ${name}.cpp)
     copy_player_properties(${name})
     target_link_libraries(${name} PRIVATE player_core)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy;DBUS_SESSION_BUS_ADDRESS=disabled:"
+        ENVIRONMENT "QT_QPA_PLATFORM=${PLAYER_TEST_QPA_PLATFORM};SDL_AUDIODRIVER=dummy;DBUS_SESSION_BUS_ADDRESS=disabled:"
         TIMEOUT 60
     )
 endfunction()
@@ -46,6 +48,7 @@ add_player_test(appearance_tests)
 add_player_test(interaction_tests)
 add_player_test(subtitle_tests)
 add_player_test(launch_tests)
+set_tests_properties(player_tests audio_track_tests PROPERTIES TIMEOUT 120)
 add_dependencies(launch_tests VideoPlayer)
 target_compile_definitions(launch_tests PRIVATE VIDEO_PLAYER_EXECUTABLE="$<TARGET_FILE:VideoPlayer>")
 

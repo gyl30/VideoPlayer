@@ -397,6 +397,7 @@ void interaction_tests::fullscreen_playlist_slides_in()
 
     enter_fullscreen();
     QWidget *fullscreen = video_->window();
+    QTRY_COMPARE(video_->size(), fullscreen->size());
     const QSize video_size = video_->size();
     QCOMPARE(list->window(), fullscreen);
     QVERIFY(!list->isVisible());

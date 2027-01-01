@@ -14,6 +14,7 @@
 #include "media_fixture.h"
 #include "playback_session.h"
 #include "video_widget.h"
+#include "video_budget.h"
 
 #ifdef TEST_FFMPEG_FAILURES
 extern "C"
@@ -677,6 +678,12 @@ void player_tests::software_decode_budget()
         stream.width = width;
         stream.height = width * 9 / 16;
         stream.sample_aspect_ratio = {1, 1};
+        QCOMPARE(video_budget::software_thread_limit(stream, rate), limit);
+        if (!avcodec_find_decoder(codec))
+        {
+            QWARN("系统 FFmpeg 未提供此解码器，已验证线程上限");
+            return;
+        }
         decoder video;
         requested_threads = -1;
         QVERIFY(video.open(&stream, nullptr, nullptr, "Video", false, {1, 1000}, rate));

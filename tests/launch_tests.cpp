@@ -87,7 +87,7 @@ std::unique_ptr<QProcess> launch_tests::start_player(const QStringList &argument
     environment.insert("XDG_CONFIG_HOME", home_->filePath("config"));
     environment.insert("XDG_DATA_HOME", home_->filePath("data"));
     environment.insert("XDG_RUNTIME_DIR", home_->filePath("run"));
-    environment.insert("QT_QPA_PLATFORM", "offscreen");
+    environment.insert("QT_QPA_PLATFORM", QGuiApplication::platformName());
     environment.insert("SDL_AUDIODRIVER", "dummy");
     auto process = std::make_unique<QProcess>();
     process->setProcessEnvironment(environment);
