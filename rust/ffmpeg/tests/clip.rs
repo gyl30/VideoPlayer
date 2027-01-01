@@ -167,3 +167,23 @@ fn seek_preview_preserves_b_frames_and_long_intervals() {
         assert!(read(&mut preview).unwrap() == frames[0]);
     }
 }
+
+#[test]
+fn subtitle_chunks_keep_the_style_and_text_separate_from_timing() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/captions.srt");
+    let mut cues = Vec::new();
+    player_ffmpeg::playback::subtitles::read(&path, 0, Arc::default(), 0, |cue| {
+        cues.push(cue);
+        true
+    })
+    .unwrap();
+    assert_eq!(cues.len(), 2);
+    for (cue, text) in cues.iter().zip(["First, second", "Next"]) {
+        let event = std::str::from_utf8(&cue.text[0]).unwrap();
+        let fields: Vec<_> = event.splitn(9, ',').collect();
+        assert_eq!(fields[2], "Default", "{event}");
+        assert_eq!(fields[8], text);
+    }
+    assert_eq!(cues[0].end - cues[0].start, 1250);
+    assert_eq!(cues[1].start - cues[0].start, 1500);
+}
