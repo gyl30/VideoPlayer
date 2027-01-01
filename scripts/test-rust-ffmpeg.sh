@@ -10,7 +10,7 @@ ffmpeg -loglevel error -f lavfi -i color=red:s=160x90:r=10:d=1 \
     -f lavfi -i sine=sample_rate=48000:duration=3 -c:a aac -ac 2 \
     -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' \
     -r 10 -c:v mpeg4 -g 10 -bf 2 -force_key_frames 1,2 "$VP_FFMPEG_TEST_VIDEO"
-if [[ ${MSYSTEM:-} == MINGW64 ]]; then
+if [[ ${MSYSTEM:-} == MINGW64 || ${MSYSTEM:-} == UCRT64 ]]; then
     VP_FFMPEG_TEST_VIDEO=$(cygpath -w "$VP_FFMPEG_TEST_VIDEO")
 fi
 cargo test --locked -p player-ffmpeg "$@" -- --include-ignored

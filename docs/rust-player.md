@@ -29,7 +29,7 @@ cmake --build build --target VideoPlayer
 
 ## 单独验证 FFmpeg 模块
 
-`cargo test --locked -p player-ffmpeg` 只需要 Rust、C 工具链、libclang 和 FFmpeg 开发库。用 pkg-config 发现系统库，或把 `FFMPEG_DIR` 设为包含 `include` 和 `lib` 的安装目录。测试与运行时动态库需要和头文件匹配。Windows 可使用 MSYS2 MINGW64 环境和 Rust 的 `x86_64-pc-windows-gnu` 目标。
+`cargo test --locked -p player-ffmpeg` 只需要 Rust、C 工具链、libclang 和 FFmpeg 开发库。用 pkg-config 发现系统库，或把 `FFMPEG_DIR` 设为包含 `include` 和 `lib` 的安装目录。测试与运行时动态库需要和头文件匹配。Windows 可使用 MSYS2 UCRT64 环境和 Rust 的 `x86_64-pc-windows-gnu` 目标。
 
 安装 FFmpeg 命令行工具后，运行 `bash scripts/test-rust-ffmpeg.sh`。脚本在临时目录生成带 B 帧和双声道 AAC 的 MP4，检查中文路径、音视频往返定位、样点裁剪、帧引用寿命、预览颜色、显示顺序和片尾排空。跨平台工作流 `.github/workflows/rust-ffmpeg.yml` 分别在 Linux、macOS 和 Windows 上执行这项检查。检查范围限于媒体读取模块，完整播放器还需要 Slint、SDL2、libass、Cairo 和 Pango。
 

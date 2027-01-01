@@ -64,18 +64,18 @@ jobs:
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           path-type: inherit
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-clang
-            mingw-w64-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-ffmpeg
       - name: Test on Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           rustup target add x86_64-pc-windows-gnu
-          export FFMPEG_DIR="$(cygpath -w /mingw64)"
-          export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
+          export FFMPEG_DIR="$(cygpath -w "$MINGW_PREFIX")"
+          export LIBCLANG_PATH="$(cygpath -w "$MINGW_PREFIX/bin")"
           bash scripts/test-rust-ffmpeg.sh --target x86_64-pc-windows-gnu

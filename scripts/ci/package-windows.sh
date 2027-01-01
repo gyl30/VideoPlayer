@@ -20,9 +20,7 @@ find_windeployqt() {
     local candidate
     for candidate in \
         "${MINGW_BIN}/windeployqt6.exe" \
-        "${MINGW_BIN}/windeployqt.exe" \
-        "/mingw64/bin/windeployqt6.exe" \
-        "/mingw64/bin/windeployqt.exe"; do
+        "${MINGW_BIN}/windeployqt.exe"; do
         [[ -x "$candidate" ]] && echo "$candidate" && return
     done
     return 1
@@ -31,7 +29,8 @@ find_windeployqt() {
 should_skip_windows_dep() {
     local dep_path=$1
     local normalized
-    normalized=$(printf '%s' "$dep_path" | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
+    normalized=${dep_path//\\//}
+    normalized=${normalized,,}
 
     case "$normalized" in
         /c/windows/*|/c/windows|c:/windows/*|c:/windows)
