@@ -3029,6 +3029,8 @@ bool main_window::start_playlist_item(const QString &playlist_id, int row, open_
     if (mode != open_mode::automatic && prepared_session_->probing(std::chrono::milliseconds(12)))
     {
         pending_open_ = std::make_unique<pending_open>(pending_open{playlist_id, path, allow_resume, std::move(resources)});
+        duration_ = 0.0;
+        update_seek_display(0.0);
         update_playlist_buttons();
         poll_open();
         return true;

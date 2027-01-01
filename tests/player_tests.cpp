@@ -326,7 +326,7 @@ void player_tests::finish_playback()
     elapsed.start();
     QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_pause", Qt::DirectConnection));
     auto *slider = window.findChild<QSlider *>("seekSlider");
-    QVERIFY(slider->isEnabled());
+    QTRY_VERIFY_WITH_TIMEOUT(slider->isEnabled(), 2000);
     QTRY_VERIFY_WITH_TIMEOUT(!slider->isEnabled(), 6000);
     if (error == 0)
     {
@@ -641,12 +641,17 @@ void player_tests::slow_open_is_superseded()
     main_window window;
     window.execute(player_command::play);
     QTRY_COMPARE(window.status().path, audio_path_);
+    auto *slider = window.findChild<QSlider *>("seekSlider");
+    slider->setValue(2);
+    QCOMPARE(slider->value(), 2);
     block_probe.store(true);
     QElapsedTimer elapsed;
     elapsed.start();
     window.execute(player_command::next);
     QVERIFY(probe_entered.tryAcquire(1, 1000));
     QVERIFY(elapsed.elapsed() < 1000);
+    QCOMPARE(slider->value(), 0);
+    QCOMPARE(window.findChild<QLabel *>("durationLabel")->text(), QString("00:00:00"));
     window.execute(player_command::next);
     probe_release.release();
     QTRY_COMPARE(window.status().path, video_path_);
@@ -825,7 +830,7 @@ void player_tests::stale_seek()
     main_window window;
     QVERIFY(QMetaObject::invokeMethod(&window, "on_toggle_pause", Qt::DirectConnection));
     auto *slider = window.findChild<QSlider *>("seekSlider");
-    QVERIFY(slider->isEnabled());
+    QTRY_VERIFY_WITH_TIMEOUT(slider->isEnabled(), 2000);
     slider->setValue(2);
     QVERIFY(QMetaObject::invokeMethod(&window, "on_slider_released", Qt::DirectConnection));
     QElapsedTimer deadline;
@@ -910,7 +915,7 @@ void player_tests::init_failure()
         QCOMPARE(window.findChild<QLabel *>("durationLabel")->text(), QString("00:00:00"));
     }
     QVERIFY(QMetaObject::invokeMethod(&window, "on_play_next", Qt::DirectConnection));
-    QVERIFY(window.findChild<QSlider *>("seekSlider")->isEnabled());
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QSlider *>("seekSlider")->isEnabled(), 2000);
     QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_pressed", Qt::DirectConnection));
 }
 #endif
