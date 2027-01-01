@@ -179,10 +179,11 @@ def measure(row, folder, exe, clip, bus, screen, *, nvidia=False, soak=0, follow
         check(app.wait(timeout=5) == 0, "退出失败")
     if name == "cpp":
         row["decoder"] = detect(folder, name)
-    if name == "slint" and row["hardware"]:
+    if row["hardware"]:
         log = (folder / "player.log").read_text(errors="replace")
         row["cuda_texture"] = "CUDA OpenGL texture upload enabled" in log
-        row["cuda_fallback"] = "CUDA 纹理注册或拷贝失败" in log
+        row["cuda_fallback"] = "CUDA 纹理注册或拷贝失败" in log or "CUDA OpenGL texture upload failed" in log
+    if name == "slint" and row["hardware"]:
         row["software_previews"] = log.count("FFmpeg seek preview software ")
         row["hardware_handoffs"] = log.count("FFmpeg seek handoff hardware ")
         check("解码器回退" not in log and "hwaccel initialisation returned error" not in log,
@@ -290,10 +291,9 @@ def run(args):
         for i in range(0, args.rounds + 1):
             runs = [(name, args.cpp if name == "cpp" else args.bin_dir / f"player-{name}", "candidate")
                     for name in order.sample(args.players, len(args.players))]
-            if args.cpp_baseline:
-                runs.insert(0, ("cpp", args.cpp_baseline, "baseline"))
-            if args.slint_baseline:
-                runs.insert(0, ("slint", args.slint_baseline, "baseline"))
+            baseline = args.cpp_baseline or args.slint_baseline
+            if baseline:
+                runs.insert(0, (args.players[0], baseline, "baseline"))
                 if i % 2 == 0:
                     runs.reverse()
             for name, exe, variant in runs:
@@ -327,7 +327,7 @@ if __name__ == "__main__":
     parser.add_argument("--players", choices=PLAYERS, nargs="+", default=PLAYERS)
     parser.add_argument("--bin-dir", type=Path, default=Path("target/release"))
     parser.add_argument("--cpp", type=Path, default=Path("build/VideoPlayer"))
-    parser.add_argument("--cpp-baseline", type=Path, help="每轮先运行此 C++ 基线，再运行 --cpp")
+    parser.add_argument("--cpp-baseline", type=Path, help="与 --cpp 逐轮交换运行顺序，比较同一段视频")
     parser.add_argument("--slint-baseline", type=Path, help="与当前 Slint 逐轮交换运行顺序，比较同一段视频")
     sampling = parser.add_mutually_exclusive_group()
     sampling.add_argument("--full-sample", type=float, default=1.3, help="全屏采样秒数，保留跳转和拖动测试（1 至 5）")
