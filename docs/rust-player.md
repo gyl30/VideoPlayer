@@ -204,7 +204,7 @@ Slint 在 OpenGL 3.3 或 OpenGL ES 3.0 及以上的窗口中，可以直接上�
 
 Linux 构建时，若 pkg-config 能找到 `ffnvcodec` 和 FFmpeg 开发库，Cargo 会尝试编译 CUDA 与 OpenGL 的互操作模块。也可用 `FFMPEG_DIR` 指定 FFmpeg。运行时动态加载 NVIDIA 驱动，无需安装 CUDA 工具包。其他平台和未编入该模块的构建继续使用主存上传。
 
-开启硬解后，未旋转、未裁剪的逐行 SDR 视频若输出偶数宽高的 CUDA NV12 帧，播放器会把两个平面直接复制到复用的 OpenGL 纹理中。留白也由显卡采样和模糊。此路径仍有显存内复制，解码器会为显示队列预留额外显存。截图和软件画布按需读取主存副本。若纹理注册或复制失败，当前解码会话会改用主存上传。构建或运行时设置 `VP_DISABLE_CUDA_GL=1` 可关闭互操作，保留硬件解码。
+开启硬解后，未旋转、未裁剪的逐行 SDR 视频若输出偶数宽高的 CUDA NV12 帧，播放器会把两个平面直接复制到复用的 OpenGL 纹理中。留白也由显卡采样和模糊。此路径仍有显存内复制，解码器会为显示队列预留额外显存。CUDA 直传队列只缓冲一帧，降低跳转时前后两个解码池同时驻留的显存峰值。主存队列缓冲三帧。截图和软件画布按需读取主存副本。若纹理注册或复制失败，当前解码会话会改用主存上传。构建或运行时设置 `VP_DISABLE_CUDA_GL=1` 可关闭互操作，保留硬件解码。
 
 媒体信息、进度预览、全屏音量和提示文字使用独立的透明浮层。暂停时，若视频帧、画幅比例和输出尺寸均未改变，Slint 只更新浮层。菜单、文件浏览和旋转仍使用共享画布。
 
@@ -313,6 +313,30 @@ done
 - `window` 和 `full` 分别在 1080×680 和 1200×800 窗口采样约 1.3 秒。`fps` 按观察到的帧号变化计数，`advanced` 是源帧推进量，`max_gap_ms` 是采样内连续未换帧的最长时间。全屏指虚拟桌面全屏，4K 是输入分辨率。用 `--full-sample` 将全屏采样时间设为 1 至 5 秒，保留交互测试。`full_seconds` 记录计划采样时长。此选项与 `--soak` 互斥。
 - `cpu_pct` 和 `rss_mib` 包括播放器的子进程。RSS 求和可能重复计算共享页。单核满载按 100% 计，`paused_pct` 和 `idle_pct` 分别在暂停跳转和停止播放 300 毫秒后测一秒。桌面合成器不计入。
 - `startup_ms` 和 `seek_ms` 以观察到样片和第七秒的画面为准。找到窗口后，脚本每次未读到有效帧号就等待 3 毫秒再采样。旧版脚本在首帧采样时等待 30 毫秒。进度条在一秒内连续移动 60 次，从第七秒拖到第三秒。`drag_ms` 记录松手至 MPRIS 位置进入 100 毫秒容差的时间，`drag_frame_ms` 记录松手至画面进入一帧容差的时间，`drag_cpu_ms` 统计按下到两者都满足的进程树 CPU 毫秒数。
+
+### 长播、快速拖动与显示环境检查
+
+在 Linux 上设置 `PLAYER=target/release/player-slint`。下列命令沿用窗口基准的依赖，显存采样还需要 NVIDIA 驱动的 NVML。把 `A` 和 `B` 指向两段持续运动的视频，`LONG` 至少能播放 610 秒。
+
+```bash
+python3 -B scripts/stress-media.py --slint "$PLAYER" --hardware --nvidia --switches 100 "$A" "$B"
+python3 -B scripts/stress-media.py --slint "$PLAYER" --hardware --nvidia --seconds 600 "$LONG"
+python3 -B scripts/stress-hardware-seek.py "$PLAYER" --slint --clips bframes --audio \
+    --drags 20 --seeks 100 --settle-ms 1600
+```
+
+- `stress-media.py` 在切片后核对文件地址、播放状态、位置和画面变化。长播时约每十秒检查进度和画面，可用 `--rate 1.5` 指定倍速。每次输出进程 RSS、线程数和文件描述符数。`--nvidia` 同时记录该进程显存。比较同一文件在预热后的读数，分开看不同编码和分辨率。
+- `stress-hardware-seek.py` 生成 4K60 帧号样片。在 200 ms 内移动鼠标 60 次，从第七秒拖到第五秒。随机定位每十次连发五个目标，每两次单步一次，每二十次续播一次。Slint 续播检查覆盖至少一秒的媒体时间。`--slint` 要求主播放使用 CUDA 直传，辅助预览允许软解。`--free-mib 1030` 会临时占用多余显存，适合在独占测试机上复现显存压力。
+- `--max-drag-regression-pct 20` 可加到前面的 `benchmark-frontends.py` 同目标对照命令。需要基线、`--matched-drag` 和至少五对正式样本。任一轮失败，脚本返回非零。全部通过后，松手到出画或拖动 CPU 时间的中位数超过基线 20% 也返回非零。预热不计入中位数。20% 是命令示例，可按测试机的重复测量结果调整。
+
+如果窗口读到帧号倒退，先用独立计数器复查显示环境。脚本用系统 C 编译器、pkg-config、SDL2 和 OpenGL 开发包临时构建计数器，不加载播放器或 FFmpeg。
+
+```sh
+python3 -B scripts/check-frame-order.py
+python3 -B scripts/check-frame-order.py --nvidia
+```
+
+第一条使用 Xvfb，第二条使用隔离的 Xwayland。脚本依次读取窗口和根窗口，记录各自的回退序列。两个读数不要求同步。任一处倒退、标记无效或采样不足均返回非零。单次通过不能排除间歇性回退。
 
 ### 复测不同编码、输出尺寸和连续播放
 
